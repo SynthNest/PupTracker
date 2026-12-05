@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#21172d">
+  <title>Pup Tracker</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="paw">🐾</span><div><strong>PUP TRACKER</strong><small>Shared routines • positive reinforcement</small></div></div>
+    <span class="online"><i></i> LOCAL DEMO</span>
+  </header>
+
+  <main>
+    <section class="hero panel">
+      <div class="hero-copy">
+        <p class="eyebrow">TODAY'S CHECK-IN</p>
+        <h1 id="greeting">Welcome, pup!</h1>
+        <p class="muted">Small steps count. Celebrate what gets done.</p>
+      </div>
+      <div class="progress-wrap">
+        <div class="progress-number"><strong id="done-count">0</strong><span>/ <span id="total-count">0</span> tasks</span></div>
+        <div class="track"><div id="progress-bar"></div></div>
+        <p class="muted tiny" id="progress-label">Ready when you are</p>
+      </div>
+    </section>
+
+    <nav class="tabs" aria-label="Main sections">
+      <button class="tab active" data-tab="tasks">🐾 Tasks</button>
+      <button class="tab" data-tab="rewards">🎁 Rewards</button>
+      <button class="tab" data-tab="history">📊 Progress</button>
+      <button class="tab" data-tab="settings">⚙️ Settings</button>
+    </nav>
+
+    <section id="tasks" class="view active">
+      <div class="section-head"><div><p class="eyebrow">YOUR ROUTINE</p><h2>Today's tasks</h2></div><button class="primary" id="add-task-open">＋ Add task</button></div>
+      <div id="task-list" class="task-list"></div>
+      <p class="footnote">Tasks are reminders and agreements, not punishments. Either person can pause or renegotiate an item.</p>
+    </section>
+
+    <section id="rewards" class="view">
+      <div class="section-head"><div><p class="eyebrow">POSITIVE REINFORCEMENT</p><h2>Reward shelf</h2></div></div>
+      <div class="reward-grid">
+        <article class="reward-card"><div class="reward-emoji">🦴</div><h3>Bonus playtime</h3><p>Choose a favorite game or activity.</p><span class="tag">25 points</span></article>
+        <article class="reward-card"><div class="reward-emoji">🎀</div><h3>Pick the playlist</h3><p>Be the DJ for the evening.</p><span class="tag">15 points</span></article>
+        <article class="reward-card"><div class="reward-emoji">🐾</div><h3>Cozy-time choice</h3><p>Choose a relaxing shared activity.</p><span class="tag">30 points</span></article>
+      </div>
+      <p class="footnote">Rewards should be agreed on together and always remain optional.</p>
+    </section>
+
+    <section id="history" class="view">
+      <div class="section-head"><div><p class="eyebrow">A LITTLE PROGRESS</p><h2>Progress snapshot</h2></div></div>
+      <div class="stats-grid">
+        <article class="stat panel"><span>Completed</span><strong id="stat-done">0</strong></article>
+        <article class="stat panel"><span>Points earned</span><strong id="stat-points">0</strong></article>
+        <article class="stat panel"><span>Open tasks</span><strong id="stat-open">0</strong></article>
+      </div>
+      <div class="panel note"><h3>Kind check-ins</h3><p>If a task is missed, use the check-in to record what happened, adjust the deadline, or remove the task. No public shaming or forced penalties.</p></div>
+    </section>
+
+    <section id="settings" class="view">
+      <div class="section-head"><div><p class="eyebrow">MAKE IT YOURS</p><h2>Settings</h2></div></div>
+      <div class="panel settings-panel">
+        <label for="display-name">Participant display name</label>
+        <input id="display-name" maxlength="32" value="Pup">
+        <label class="check"><input type="checkbox" id="clicker-toggle" checked> Play a soft clicker sound on completion</label>
+        <label class="check"><input type="checkbox" id="notification-toggle" checked> Send Android reminders before task deadlines</label>
+        <button class="secondary" id="save-settings">Save settings</button>
+        <button class="secondary" id="export-data">Export backup</button>
+        <label class="secondary import-label" for="import-file">Import backup JSON</label><input id="import-file" type="file" accept="application/json,.json">
+        <button class="danger-outline" id="reset-demo">Reset demo data</button>
+        <p class="footnote">Tasks are stored on this device. Reminders are local Android notifications; shared accounts and cloud sync are not connected yet.</p>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="task-dialog">
+    <form method="dialog" id="task-form">
+      <div class="dialog-head"><div><p class="eyebrow">NEW AGREEMENT</p><h2>Add a task</h2></div><button class="icon-button" value="cancel" aria-label="Close">✕</button></div>
+      <label for="task-title">Task name</label><input id="task-title" required maxlength="70" placeholder="e.g. Put away laundry">
+      <label for="task-due">Due time</label><input id="task-due" type="datetime-local" required>
+      <label for="task-points">Points for completion</label><input id="task-points" type="number" min="0" max="100" value="10">
+      <label for="task-repeat">Repeat</label>
+      <select id="task-repeat"><option value="none">Does not repeat</option><option value="daily">Every day</option><option value="weekly">Every week</option></select>
+      <label for="task-note">Optional note</label><textarea id="task-note" maxlength="180" placeholder="Helpful details or encouragement"></textarea>
+      <div class="dialog-actions"><button class="secondary" value="cancel">Cancel</button><button class="primary" id="save-task" value="default">Add task</button></div>
+    </form>
+  </dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>
