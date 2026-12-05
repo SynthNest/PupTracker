@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.3.0 (`versionCode 4`)
+**Project snapshot:** v1.3.1 (`versionCode 5`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.

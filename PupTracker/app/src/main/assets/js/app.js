@@ -208,6 +208,12 @@
     $("#quick-checkin-label").textContent = mine
       ? `How are you right now? Last check-in: ${COLOR_LABEL[mine.color].toLowerCase()}, ${fmtWhen(mine.at)}.`
       : "How are you right now?";
+    // Highlight the colour you last checked in with, so the current state is never ambiguous.
+    $$("[data-quick]").forEach((b) => {
+      const cur = !!mine && b.dataset.quick === mine.color;
+      b.classList.toggle("current", cur);
+      b.setAttribute("aria-pressed", cur ? "true" : "false");
+    });
   }
 
   function renderPartnerAlert() {

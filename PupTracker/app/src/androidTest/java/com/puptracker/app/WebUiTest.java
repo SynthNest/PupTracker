@@ -194,8 +194,16 @@ public class WebUiTest {
         js("const s = JSON.parse(localStorage.getItem('pup_state_v2'));" +
            "return s.settings.paused === true && s.checkins.length === 1 && s.checkins[0].color === 'red'" +
            " && !document.getElementById('pause-banner').hidden && !document.querySelector('dialog[open]');");
+        js("return document.querySelector('[data-quick=red]').getAttribute('aria-pressed') === 'true'" +
+           " && !document.querySelector('[data-quick=green]').classList.contains('current');");
         click("#pause-resume");
         js("return JSON.parse(localStorage.getItem('pup_state_v2')).settings.paused === false;");
+        // After a later green check-in, green is the highlighted one and red is not.
+        click("[data-quick=green]");
+        click("#checkin-color input[value=green]");
+        click("#checkin-save");
+        js("return document.querySelector('[data-quick=green]').classList.contains('current')" +
+           " && document.querySelector('[data-quick=red]').getAttribute('aria-pressed') === 'false';");
     }
 
     @Test public void checkinNoteAndAgreementThroughTheUi() {
