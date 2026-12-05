@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.6.2 (`versionCode 11`)
+**Project snapshot:** v1.7.0 (`versionCode 12`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -878,3 +878,48 @@ The owner asked to rename two pages and move some panels:
   - Opening Settings refreshes the pairing status, as opening Together used to.
 - **Wording:** "in Together" became "in Settings" (pairing hints, Live status, the role-lock reason "unlink in Settings").
 - **Tests:** the device tests check the new labels and where each panel sits.
+
+---
+
+## 21. Feature pass: v1.7.0 countdown reminders and missed tasks (2026-12-05)
+
+**Asked for by the owner:**
+- reminders at 1 hour, 30 minutes and 10 minutes before, then at the due time;
+- a minute after the deadline, an unfinished task should take points off automatically, lock, and be marked failed.
+
+Following the project's consent rules (§4.8b–c), the automatic part only runs under a shared agreement both people accepted.
+
+**Countdown** (`settings.countdown`, default true; old backups get it too):
+- `computeReminders` emits steps at `COUNTDOWN = [60, 30, 10, 0]` minutes, plus `leadMinutes` when it's over 60. Ids are `<task>_60`, `<task>_30`, `<task>_10` and `<task>`. Each reminder has a `task` field.
+- Steps that have passed or fall in quiet hours are dropped or moved. Duplicates are removed.
+- In owner/pup mode, the owner's phone gets only the due-time reminder for the pup's tasks.
+- With countdown off, the old single lead time applies.
+- **Native side:**
+  - `ReminderScheduler.clean` keeps `task` and `kind`.
+  - The notification id, the Done and Snooze buttons, and the `shown` list use the task id, so countdown steps update one notification.
+  - `kind: "missed"` notices have no buttons.
+
+**Missed tasks:**
+- **Agreement:** kind `missed` (shared); `points` 0–50 are taken per missed task. `missedAgreement`, plus `agreedSince` (when the last person agreed to the current version).
+- **Who is charged** (`missTarget`): in owner/pup mode, the task's assignee or the pup; solo, yourself; equals, nobody.
+- **`processMissed(state, ctx)`** handles each task due on or after `agreedSince`, at least `MISS_GRACE_MS` (60 s) ago, that isn't done or already handled:
+  - **Excused** (`missExcused`: the person is paused, or checked in yellow/red from 24 h before the deadline until now): ledger `excuse` `l-exc-<task>`, 0 points. The task stays open and is never missed later.
+  - **Otherwise:** ledger `miss` `l-miss-<task>`, dated deadline + 60 s, points `-min(agreed, balance)`. It also adds activity `task-missed` and the routine's next occurrence (`addNextOccurrence`, shared with `completeTask`).
+  - The ids are fixed per task, so whichever phone records it, merges agree.
+- **`foldLedger` additions:**
+  - `failed` (task → miss in effect) and `handled`.
+  - A miss is ignored when the task was already completed (a completion dated earlier, e.g. on the unsynced other phone) or excused.
+  - A completion after a miss doesn't count (locked).
+  - `forgive` (`forgiveMiss`, owner only, or solo) refunds and unlocks; the task can't be missed again.
+- **`completeTask`** refuses a missed task, except a completion dated before the miss (a notification Done queued while closed). The app applies pending actions before `checkMissed`.
+- **App:**
+  - `checkMissed()` runs at start, on resume and every 15 s.
+  - The Tasks page has a **Missed** list (locked rows, −pts, Forgive).
+  - Toasts and a buzz announce misses, also misses arriving by sync.
+  - `alertsFor` adds kind `missed`, so Live notifications tell the partner.
+- **The missed notice** (`<task>_miss`, `kind: "missed"`) is scheduled at deadline + 60 s, when the agreement applies and the person isn't excused at scheduling time.
+- **Sync format `pup-tracker-sync-v4`** (new ledger types). v1–v3 get "older version".
+
+**Tests:**
+- `npm test`: 72/72. New: countdown; miss, lock, forgive and the grace minute; the other phone's in-time completion winning; routines; the zero floor; excuses; withdrawal; equals; solo. The four old reminder tests now set `countdown: false`.
+- New device tests: `countdownStepsShareTheTasksNotificationAndMissedHasNoButtons` and `aMissedTaskLocksCostsTheAgreedPointsAndCanBeForgiven`.

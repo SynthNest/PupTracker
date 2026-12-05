@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v1.6.2)
+# Pup Tracker — Android (v1.7.0)
 
 A puppy-themed routine tracker for one person or two partners. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Two phones can pair and sync directly
@@ -46,6 +46,13 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
 - **Role names:** choose what the two roles are called on your phone: Organizer/Participant, Handler/Pup, Dom/sub, Owner/Pet or Trainer/Pup. Both people keep equal controls whatever the labels.
 - **Progress:** streaks, a weekly summary, badges and an activity history.
 - **Personalization:** puppy avatar, collar colour, four colour themes and three completion sounds (a recorded dog-training clicker, chime, pop).
+- **Countdown reminders** (the default): 1 hour, 30 minutes and 10 minutes before a task is due, then when it's due. They update one notification per task. You can still pick a single reminder time instead. On the owner's phone, the pup's tasks get one reminder when they're due.
+- **Missed tasks** (optional, agreed in Agreements → "Missed tasks", 0–50 points):
+  - A task that isn't done a minute after it's due is marked **missed**: it's locked (it can't be ticked any more), the agreed points come off, and a repeating task moves on to its next time. A "missed" notification says so, even with the app closed.
+  - Only tasks due after you both agreed count. Points never go below zero.
+  - Never while the pup is paused, or within a day of their yellow or red check-in: those tasks are excused and stay open.
+  - The owner can **Forgive** a missed task: the points come back, and it can still be done late. Either of you can withdraw the agreement at any time. On your own, you can agree with yourself.
+  - A tick made in time on one phone wins over a "missed" recorded on the other before they synced.
 - **Reminders:**
   - Remind at the due time or up to 1 day before, with optional quiet hours.
   - Notification text can be generic (the default) or show the task title.
@@ -120,7 +127,8 @@ Some networks block devices from talking to each other, such as guest Wi-Fi with
 - Live notifications can be delayed while a phone is in deep sleep. Some phones (Samsung especially) stop background apps unless the app's Battery setting is "Unrestricted".
 - Due times follow the phone's local time. If the time zone changes, reminders move to the same local time automatically, even while the app is closed.
 - Only English is available; the UI strings are not yet set up for translation.
-- Both paired phones must run the same version. The sync format changed in 1.4 and again in 1.6: a 1.6 phone refuses to sync with 1.5 or older and says so.
+- Both paired phones must run the same version. The sync format changed in 1.4, 1.6 and 1.7: a 1.7 phone refuses to sync with 1.6 or older and says so.
+- A missed task is recorded when the app runs (a minute after the deadline if it's open, otherwise the next time it opens), dated at the deadline. The "missed" notification comes on time either way.
 
 See `PHONE_TESTING.md` for installing on real phones and a test checklist, and `CLAUDE_HANDOFF_AND_TEST_PLAN.md` for the architecture, data model, security model and test results.
 

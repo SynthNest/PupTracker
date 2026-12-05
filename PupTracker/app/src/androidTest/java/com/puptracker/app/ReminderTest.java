@@ -114,6 +114,48 @@ public class ReminderTest {
         if (Build.VERSION.SDK_INT >= 26) assertEquals(ReminderReceiver.CHANNEL_ID, n.getChannelId());
     }
 
+    private StatusBarNotification waitFor(int id) {
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        for (int attempt = 0; attempt < 50; attempt++) {
+            for (StatusBarNotification s : nm.getActiveNotifications()) if (s.getId() == id) return s;
+            android.os.SystemClock.sleep(100);
+        }
+        return null;
+    }
+
+    @Test public void countdownStepsShareTheTasksNotificationAndMissedHasNoButtons() throws Exception {
+        // "In 30 min" then "in 10 min" for task t-cd: one notification (the task's), updated, and Done ticks the task.
+        for (String step : new String[]{"t-cd_30", "t-cd_10"}) {
+            new ReminderReceiver().onReceive(c, new Intent(c, ReminderReceiver.class).setData(ReminderScheduler.uri("reminder", step))
+                    .putExtra("kind", "reminder").putExtra("taskId", step).putExtra("task", "t-cd").putExtra("title", "Pup Tracker").putExtra("text", "Due " + step));
+        }
+        android.os.SystemClock.sleep(500);
+        StatusBarNotification n = waitFor(ReminderScheduler.notificationId("t-cd"));
+        assertNotNull(n);
+        assertNull("no separate notification per step", waitForQuick(ReminderScheduler.notificationId("t-cd_30")));
+        assertEquals("Due t-cd_10", n.getNotification().extras.getString(Notification.EXTRA_TEXT));
+        assertEquals(2, n.getNotification().actions.length);
+        assertTrue(ReminderScheduler.prefs(c).getString("shown", "").contains("\"t-cd\""));
+        // The missed notice replaces it, without Done or Snooze.
+        new ReminderReceiver().onReceive(c, new Intent(c, ReminderReceiver.class).setData(ReminderScheduler.uri("reminder", "t-cd_miss"))
+                .putExtra("kind", "reminder").putExtra("taskId", "t-cd_miss").putExtra("task", "t-cd").putExtra("reminderKind", "missed").putExtra("title", "Pup Tracker").putExtra("text", "A task was missed"));
+        android.os.SystemClock.sleep(500);
+        StatusBarNotification m = waitFor(ReminderScheduler.notificationId("t-cd"));
+        assertNotNull(m);
+        assertEquals("A task was missed", m.getNotification().extras.getString(Notification.EXTRA_TEXT));
+        assertTrue(m.getNotification().actions == null || m.getNotification().actions.length == 0);
+        // The task's id and kind survive storage.
+        JSONObject r = ReminderScheduler.clean(new JSONObject().put("id", "t-x_60").put("task", "t-x").put("kind", "missed").put("at", System.currentTimeMillis() + 60000), System.currentTimeMillis());
+        assertEquals("t-x", r.getString("task"));
+        assertEquals("missed", r.getString("kind"));
+    }
+
+    private StatusBarNotification waitForQuick(int id) {
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        for (StatusBarNotification s : nm.getActiveNotifications()) if (s.getId() == id) return s;
+        return null;
+    }
+
     @Test public void checkinReminderHasOnlyTheLaterAction() throws Exception {
         Intent fire = new Intent(c, ReminderReceiver.class).setData(ReminderScheduler.uri("reminder", "checkin-20261204"))
                 .putExtra("kind", "reminder").putExtra("taskId", "checkin-20261204").putExtra("title", "Pup Tracker").putExtra("text", "Time for a quick check-in");

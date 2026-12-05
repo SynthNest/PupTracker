@@ -58,6 +58,10 @@ public final class ReminderScheduler {
             o.put("at", at);
             o.put("title", trim(r.optString("title", "Pup Tracker"), 80));
             o.put("text", trim(r.optString("text", "You have a task due"), 160));
+            // Several reminders (a countdown) can belong to one task: they share its notification and its Done button.
+            String task = r.optString("task", id);
+            o.put("task", ID.matcher(task).matches() ? task : id);
+            if ("missed".equals(r.optString("kind"))) o.put("kind", "missed");
             return o;
         } catch (JSONException e) { return null; }
     }
@@ -171,8 +175,8 @@ public final class ReminderScheduler {
         } catch (JSONException ignored) { }
     }
 
-    /** Called when a reminder fires: it is no longer pending, and it is now visible. */
-    static synchronized void markFired(Context c, String kind, String id) {
+    /** Called when a reminder fires: it is no longer pending, and its task's notification is now visible. */
+    static synchronized void markFired(Context c, String kind, String id, String task) {
         SharedPreferences p = prefs(c);
         String key = "snooze".equals(kind) ? KEY_SNOOZES : KEY_SET;
         JSONArray arr = readArray(p, key), keep = new JSONArray();
@@ -182,8 +186,8 @@ public final class ReminderScheduler {
         }
         JSONArray shown = readArray(p, KEY_SHOWN);
         boolean present = false;
-        for (int i = 0; i < shown.length(); i++) if (id.equals(shown.optString(i))) present = true;
-        if (!present && shown.length() < 500) shown.put(id);
+        for (int i = 0; i < shown.length(); i++) if (task.equals(shown.optString(i))) present = true;
+        if (!present && shown.length() < 500) shown.put(task);
         p.edit().putString(key, keep.toString()).putString(KEY_SHOWN, shown.toString()).apply();
     }
 
@@ -215,6 +219,8 @@ public final class ReminderScheduler {
                 .setData(uri(kind, r.optString("id")))
                 .putExtra("kind", kind)
                 .putExtra("taskId", r.optString("id"))
+                .putExtra("task", r.optString("task", r.optString("id")))
+                .putExtra("reminderKind", r.optString("kind", ""))
                 .putExtra("title", r.optString("title"))
                 .putExtra("text", r.optString("text"));
         return PendingIntent.getBroadcast(c, 0, i, PendingIntent.FLAG_IMMUTABLE | extraFlags);

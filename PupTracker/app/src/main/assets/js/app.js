@@ -395,8 +395,22 @@
     </article>`;
   }
 
+  function missedRow(t, folded) {
+    const e = folded.failed.get(t.id);
+    const pts = e && e.points ? `−${Math.abs(e.points)} pts` : "0 pts";
+    return `<article class="task missed">
+      <span class="task-lock" aria-hidden="true">⏰</span>
+      <div class="task-main">
+        <span class="task-title">${esc(t.title)}</span>
+        <div class="task-meta"><span class="chip-soft">Missed</span> was ${esc(fmtDue(t.due))}</div>
+      </div>
+      <span class="points minus">${pts}</span>
+      ${C.canForgive(state, state.deviceId) ? `<div class="task-actions"><button class="task-action" data-forgive="${esc(t.id)}" aria-label="Forgive ${esc(t.title)}">Forgive</button></div>` : ""}
+    </article>`;
+  }
+
   function renderTasks() {
-    const { open, done } = C.visibleTasks(state);
+    const { open, done, missed, folded } = C.visibleTasks(state);
     const r = R();
     $("#add-task-open").hidden = !canManage();
     $("#tasks-eyebrow").textContent = iAmOwner() ? `OVERSEEING ${personName(r.pup).toUpperCase()}` : iAmPup() ? `FROM ${personName(r.owner).toUpperCase()}` : "YOUR ROUTINE";
@@ -406,6 +420,13 @@
       : "Tasks are reminders and agreements, not punishments. Either person can pause, reschedule or remove an item at any time.";
     $("#task-list").innerHTML = open.length ? open.map((t) => taskRow(t, false)).join("")
       : `<div class="empty">🐾 ${iAmPup() ? "No open tasks right now. Good pup!" : "No open tasks. Add a small goal when you're ready."}</div>`;
+    $("#missed-section").hidden = !missed.length;
+    $("#missed-total").textContent = `(${missed.length})`;
+    $("#missed-list").innerHTML = missed.slice(0, 30).map((t) => missedRow(t, folded)).join("");
+    const ma = C.missedAgreement(state, Date.now());
+    if (ma && (iAmPup() || iAmOwner() || R().mode === "solo")) {
+      $("#tasks-foot").textContent = `Agreed: a task not done a minute after it's due is missed and locked${ma.points ? `, and costs ${ma.points} pts` : ""}. Never while paused or after a yellow or red check-in. ${C.canForgive(state, state.deviceId) ? "You can forgive a missed task." : `Only your ${ownerWord().toLowerCase()} can forgive one.`}`;
+    }
     $("#done-total").textContent = `(${done.length})`;
     $("#done-list").innerHTML = done.slice(0, 30).map((t) => taskRow(t, true)).join("") || `<div class="empty small">Completed tasks show up here.</div>`;
   }
@@ -472,7 +493,7 @@
   }
 
   const ACTIVITY_VERBS = {
-    "task-added": "added", "task-edited": "updated", "task-deleted": "removed", "task-completed": "completed",
+    "task-added": "added", "task-missed": "missed", "task-forgiven": "forgave the missed task", "task-edited": "updated", "task-deleted": "removed", "task-completed": "completed",
     "task-reopened": "reopened", "reward-added": "added the reward", "reward-edited": "updated the reward",
     "reward-deleted": "removed the reward", "reward-redeemed": "enjoyed", "paused": "paused participation",
     "resumed": "resumed participation", "clicked": "clicked", "self-click": "clicked themselves", "paired": "paired with", "unpaired": "unlinked from",
@@ -628,6 +649,17 @@
   document.addEventListener("click", async (e) => {
     const edit = e.target.closest("[data-edit]");
     if (edit) { const t = state.tasks.find((x) => x.id === edit.dataset.edit && !x.deleted); if (t) openTaskDialog(t); return; }
+    const fg = e.target.closest("[data-forgive]");
+    if (fg) {
+      const t = state.tasks.find((x) => x.id === fg.dataset.forgive);
+      const f = C.foldLedger(state.ledger).failed.get(fg.dataset.forgive);
+      if (!t || !f) return;
+      const pts = Math.abs(f.points);
+      if (!await ask(`Forgive "${t.title}"?`, `${pts ? `The ${pts} points go back and ` : ""}the task opens again so it can still be done. It won't count as missed again.`, "Forgive")) return;
+      const r = C.forgiveMiss(state, t.id, ctx());
+      if (r.ok) { save(); renderAll(); toast(`Forgiven${pts ? `: +${pts} pts back` : ""} 💞`); } else toast(r.reason);
+      return;
+    }
     const del = e.target.closest("[data-delete]");
     if (del) {
       const t = state.tasks.find((x) => x.id === del.dataset.delete && !x.deleted);
@@ -643,6 +675,7 @@
     if (e.target.checked) {
       const r = C.completeTask(state, id, ctx());
       if (r.ok) { playSound(); toast(r.next ? `Good job! +${r.points} pts · next one is ready 🐾` : `Good job! +${r.points} pts 🐾`); }
+      else if (r.reason === "missed") toast("That task was missed, so it's locked.");
     } else {
       const r = C.reopenTask(state, id, ctx());
       if (r.ok) toast("Task reopened");
@@ -822,6 +855,7 @@
 
   const KIND_INFO = {
     rule: { title: "Rules and protocols", hint: "Counts only when both of you agree. Either of you can withdraw at any time." },
+    missed: { title: "Missed tasks", hint: "A task that isn't done a minute after it's due is marked missed and locked, and this many points come off (0–50, never below zero). Only tasks due after you both agree count. Never while the pup is paused or after a yellow or red check-in. Either of you can withdraw at any time, and the owner can forgive a missed task." },
     selfclick: { title: "Self-click price", hint: "What one self-click costs the pup (0–50 points). The pup can then click themselves from the home screen. Both of you agree, and either can withdraw." },
     deduction: { title: "Point deductions", hint: "How many points the owner may take off at once, without asking, for a broken rule. Only works while the pup agrees, and never while either of you is paused or after a yellow or red check-in. At most 3 a day." },
     consequence: { title: "Agreed consequences", hint: "Something you both agree, in advance, can follow a broken rule. Only usable when both of you agree to it. The person receiving it can always decline." },
@@ -866,6 +900,7 @@
       ${a.kind === "consequence" && a.points ? `<p class="task-meta">Costs ${a.points} pts when accepted</p>` : ""}
       ${a.kind === "deduction" ? `<p class="task-meta">Up to ${a.points} pts per deduction</p>` : ""}
       ${a.kind === "selfclick" ? `<p class="task-meta">${a.points ? `${a.points} pts per self-click` : "Self-clicks are free"}</p>` : ""}
+      ${a.kind === "missed" ? `<p class="task-meta">${a.points ? `−${a.points} pts per missed task` : "Missed tasks lock, no points taken"}</p>` : ""}
       <p class="task-meta">${esc(status)}${st.needsReview ? ` <span class="chip-soft">Time to review</span>` : a.reviewOn ? ` · review ${esc(C.parseDateKey(a.reviewOn) ? new Date(a.reviewOn + "T00:00").toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }) : a.reviewOn)}` : ""}</p>
       <div class="task-actions">${buttons.join("")}</div>
     </article>`;
@@ -933,8 +968,8 @@
     let hint = KIND_INFO[k].hint;
     if (C.SHARED_KINDS.includes(k) && editingAgreementId) hint += " Saving a change asks your partner to agree again.";
     $("#agreement-kind-hint").textContent = hint;
-    $("#agreement-points-row").hidden = k !== "consequence" && k !== "deduction" && k !== "selfclick";
-    $("#agreement-points-label").textContent = k === "deduction" ? "Most points one deduction can take (1–50)" : k === "selfclick" ? "Points per self-click (0–50)" : "Points it costs when accepted (0–50)";
+    $("#agreement-points-row").hidden = k !== "consequence" && k !== "deduction" && k !== "selfclick" && k !== "missed";
+    $("#agreement-points-label").textContent = k === "deduction" ? "Most points one deduction can take (1–50)" : k === "selfclick" ? "Points per self-click (0–50)" : k === "missed" ? "Points a missed task costs (0–50)" : "Points it costs when accepted (0–50)";
   }
   $("#agreement-kind").addEventListener("change", syncKindHint);
   $("#add-agreement-open").addEventListener("click", () => openAgreementDialog(null));
@@ -1108,7 +1143,7 @@
     $("#theme-select").value = p.theme;
     $("#sound-select").value = s.sound; $("#volume-range").value = Math.round(s.volume * 100);
     $("#notification-toggle").checked = s.notifications;
-    $("#lead-select").value = String(C.LEAD_TIMES.includes(s.leadMinutes) ? s.leadMinutes : 15);
+    $("#lead-select").value = s.countdown ? "countdown" : String(C.LEAD_TIMES.includes(s.leadMinutes) ? s.leadMinutes : 15);
     $("#quiet-toggle").checked = s.quietEnabled; $("#quiet-start").value = s.quietStart; $("#quiet-end").value = s.quietEnd;
     $("#quiet-times").hidden = !s.quietEnabled;
     $("#privacy-select").value = s.notificationPrivacy;
@@ -1218,7 +1253,12 @@
     settingsChanged(e.target.checked ? "Reminders on" : "Reminders off");
     renderNotifStatus();
   });
-  $("#lead-select").addEventListener("change", (e) => { state.settings.leadMinutes = Number(e.target.value); settingsChanged("Reminder timing saved"); });
+  $("#lead-select").addEventListener("change", (e) => {
+    const v = e.target.value;
+    state.settings.countdown = v === "countdown";
+    if (v !== "countdown") state.settings.leadMinutes = Number(v);
+    settingsChanged("Reminder timing saved");
+  });
   $("#quiet-toggle").addEventListener("change", (e) => { state.settings.quietEnabled = e.target.checked; $("#quiet-times").hidden = !e.target.checked; settingsChanged(); });
   for (const id of ["quiet-start", "quiet-end"]) {
     $("#" + id).addEventListener("change", (e) => {
@@ -1497,6 +1537,8 @@
     if (asked.length) { playSound("chime"); toast(`🙋 ${memberName(asked[asked.length - 1].by)} asked: ${C.requestLabel(asked[asked.length - 1])}`); return; }
     const answered = state.requests.filter((q) => !q.deleted && q.by === state.deviceId && before.requests.get(q.id) === "pending" && (q.status === "approved" || q.status === "declined"));
     if (answered.length) { const q = answered[answered.length - 1]; playSound("chime"); toast(`${q.status === "approved" ? "✅ Approved" : "Declined"}: ${C.requestLabel(q)}`); return; }
+    const missedNow = state.ledger.filter((x) => x.type === "miss" && !before.ledger.has(x.id) && C.foldLedger(state.ledger).failed.get(x.taskId) === x);
+    if (missedNow.length) { announceMissed(missedNow); return; }
     const taken = state.ledger.filter((x) => x.id.startsWith("l-d-") && x.for === state.deviceId && !before.ledger.has(x.id));
     if (taken.length) { const x = taken[taken.length - 1]; toast(`${x.title} (${x.points} pts)`); return; }
     const given = state.consequences.filter((q) => !q.deleted && q.to === state.deviceId && q.status === "pending" && !before.consequences.has(q.id));
@@ -1515,6 +1557,23 @@
     return false;
   }
 
+  /** Record tasks missed under a "missed tasks" agreement (a minute after their deadline). */
+  function checkMissed() {
+    const missed = C.processMissed(state, ctx());
+    if (!missed.length) return;
+    save(); renderAll();
+    announceMissed(missed);
+  }
+  function announceMissed(list) {
+    const pts = list.reduce((a, e) => a + Math.abs(e.points), 0);
+    const x = list[list.length - 1];
+    const who = x.for === state.deviceId ? "" : `${memberName(x.for)} `;
+    const title = String(x.title || "").replace(/^⏰ Missed:\s*/, "");
+    buzz(2);
+    const verb = who ? `${who}missed` : "Missed";
+    toast(list.length === 1 ? `⏰ ${verb}: ${title}${pts ? ` (−${pts} pts)` : ""}` : `⏰ ${verb} ${list.length} tasks${pts ? ` (−${pts} pts)` : ""}`);
+  }
+
   function applyPendingActions() {
     const actions = nativeJson("takePendingActions");
     if (actions && actions.length) {
@@ -1528,7 +1587,7 @@
     switch (type) {
       case "resume":
         takeInbox();
-        applyPendingActions(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync();
+        applyPendingActions(); checkMissed(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync();
         break;
       case "notificationPermission":
         renderNotifStatus(); pushReminders();
@@ -1602,6 +1661,7 @@
   takeInbox();
   pushLive();
   applyPendingActions();
+  checkMissed();
   renderAll();
   save({ noSync: true });
   if (native && state.settings.notifications && !storageGet("pup_asked_notifications")) {
@@ -1610,4 +1670,5 @@
   }
   if (startupNotice) setTimeout(() => toast(startupNotice), 400);
   setInterval(() => { renderHeader(C.summary(state, Date.now())); }, 60000);
+  setInterval(checkMissed, 15000);
 })();
