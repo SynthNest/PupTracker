@@ -21,6 +21,12 @@
     <button class="secondary small" id="pause-resume">Resume</button>
   </div>
 
+  <div class="alert-banner" id="partner-alert" role="alert" hidden>
+    <span class="light-dot" id="partner-alert-dot" aria-hidden="true"></span>
+    <span id="partner-alert-text"></span>
+    <button class="secondary small" id="partner-alert-seen">Seen</button>
+  </div>
+
   <main id="main">
     <section class="hero panel" aria-label="Today">
       <div class="hero-copy">
@@ -36,11 +42,22 @@
         <div class="track" role="progressbar" aria-label="Today's progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-track"><div id="progress-bar"></div></div>
         <p class="muted tiny" id="progress-label">Ready when you are</p>
       </div>
+      <div class="quick-checkin" role="group" aria-labelledby="quick-checkin-label">
+        <p class="muted tiny" id="quick-checkin-label">How are you right now?</p>
+        <div class="light-row">
+          <button class="light" data-quick="green"><span class="light-dot green" aria-hidden="true"></span> Green</button>
+          <button class="light" data-quick="yellow"><span class="light-dot yellow" aria-hidden="true"></span> Yellow</button>
+          <button class="light red" data-quick="red" aria-describedby="red-hint"><span class="light-dot red" aria-hidden="true"></span> Red · stop</button>
+        </div>
+        <p class="muted tiny" id="red-hint">Red pauses everything for you right away. Only you can resume.</p>
+      </div>
     </section>
 
     <nav class="tabs" role="tablist" aria-label="Main sections">
       <button class="tab active" role="tab" id="tab-tasks" aria-controls="tasks" aria-selected="true" data-tab="tasks"><span aria-hidden="true">🐾</span> Tasks</button>
       <button class="tab" role="tab" id="tab-rewards" aria-controls="rewards" aria-selected="false" tabindex="-1" data-tab="rewards"><span aria-hidden="true">🎁</span> Rewards</button>
+      <button class="tab" role="tab" id="tab-connect" aria-controls="connect" aria-selected="false" tabindex="-1" data-tab="connect"><span aria-hidden="true">💞</span> Connect</button>
+      <button class="tab" role="tab" id="tab-agreements" aria-controls="agreements" aria-selected="false" tabindex="-1" data-tab="agreements"><span aria-hidden="true">📜</span> Agreements</button>
       <button class="tab" role="tab" id="tab-history" aria-controls="history" aria-selected="false" tabindex="-1" data-tab="history"><span aria-hidden="true">📊</span> Progress</button>
       <button class="tab" role="tab" id="tab-together" aria-controls="together" aria-selected="false" tabindex="-1" data-tab="together"><span aria-hidden="true">🤝</span> Together</button>
       <button class="tab" role="tab" id="tab-settings" aria-controls="settings" aria-selected="false" tabindex="-1" data-tab="settings"><span aria-hidden="true">⚙️</span> Settings</button>
@@ -65,6 +82,65 @@
       <h3 class="subhead">Treats enjoyed</h3>
       <ul class="plain-list" id="redeem-history"></ul>
       <p class="footnote">Rewards are agreed on together and always optional. Redeeming one simply records that you enjoyed it.</p>
+    </section>
+
+    <!-- CONNECT: check-ins and kind notes -->
+    <section id="connect" class="view" role="tabpanel" aria-labelledby="tab-connect" hidden>
+      <div class="section-head"><div><p class="eyebrow">STAYING IN TOUCH</p><h2>Check in</h2></div></div>
+      <form class="panel card checkin-form" id="checkin-form" novalidate>
+        <fieldset>
+          <legend>How are you?</legend>
+          <div class="segmented lights" id="checkin-color">
+            <label><input type="radio" name="checkin-color" value="green"> <span class="light-dot green" aria-hidden="true"></span> Green: all good</label>
+            <label><input type="radio" name="checkin-color" value="yellow"> <span class="light-dot yellow" aria-hidden="true"></span> Yellow: slow down</label>
+            <label><input type="radio" name="checkin-color" value="red"> <span class="light-dot red" aria-hidden="true"></span> Red: stop</label>
+          </div>
+          <p class="field-error" id="err-checkin-color" role="alert"></p>
+        </fieldset>
+        <fieldset>
+          <legend>Mood (optional)</legend>
+          <div class="mood-picker" id="mood-picker"></div>
+        </fieldset>
+        <fieldset>
+          <legend>What would help? (optional)</legend>
+          <div class="weekday-picker" id="needs-picker"></div>
+        </fieldset>
+        <label for="checkin-note">Anything to share? (optional)</label>
+        <textarea id="checkin-note" maxlength="200" placeholder="A few words about how you're doing"></textarea>
+        <label class="check"><input type="checkbox" id="checkin-private"> Keep this one private (stays on this phone)</label>
+        <div class="row wrap"><button type="submit" class="primary" id="checkin-save">Save check-in</button></div>
+      </form>
+
+      <div class="panel card">
+        <h3>How we're doing</h3>
+        <div id="checkin-people" class="people-grid"></div>
+        <details class="done-section"><summary>Recent check-ins</summary><ul class="plain-list" id="checkin-list"></ul></details>
+      </div>
+
+      <div class="panel card">
+        <h3>Kind notes</h3>
+        <p class="muted">Praise, thanks or encouragement. You can add a few bonus points as a treat.</p>
+        <form id="note-form" class="note-form" novalidate>
+          <label for="note-text">Your note</label>
+          <textarea id="note-text" maxlength="200" placeholder="e.g. Thank you for being so patient today" aria-describedby="err-note-text"></textarea>
+          <p class="field-error" id="err-note-text" role="alert"></p>
+          <div class="two-col">
+            <div><label for="note-emoji">Sticker</label><select id="note-emoji"></select></div>
+            <div><label for="note-points">Bonus points (0–50)</label><input id="note-points" type="number" min="0" max="50" inputmode="numeric" value="0" aria-describedby="err-note-points"></div>
+          </div>
+          <p class="field-error" id="err-note-points" role="alert"></p>
+          <div class="row wrap"><button type="submit" class="primary" id="note-send">Send note</button></div>
+        </form>
+        <ul class="plain-list notes-list" id="note-list"></ul>
+      </div>
+      <p class="footnote">Red always means stop, for either of you, at any time and for any reason. Calling red pauses your reminders and shows your partner a gentle note the next time your phones sync. Nobody else can undo it.</p>
+    </section>
+
+    <!-- AGREEMENTS -->
+    <section id="agreements" class="view" role="tabpanel" aria-labelledby="tab-agreements" hidden>
+      <div class="section-head"><div><p class="eyebrow">WHAT WE AGREED</p><h2>Agreements</h2></div><button class="primary" id="add-agreement-open">＋ Add</button></div>
+      <div id="agreement-groups"></div>
+      <p class="footnote">A rule counts only when both of you agree to its current wording. Changing a rule asks for fresh agreement, and either of you can withdraw at any time. Limits and aftercare needs belong to the person who sets them: they apply straight away, and only that person can change or remove them.</p>
     </section>
 
     <!-- PROGRESS -->
@@ -104,6 +180,9 @@
           <label><input type="radio" name="role" value="organizer"> Organizer</label>
           <label><input type="radio" name="role" value="participant"> Participant</label>
         </div>
+        <label for="role-names">What you call the roles</label>
+        <select id="role-names"><option value="organizer">Organizer and Participant</option><option value="handler">Handler and Pup</option><option value="dom">Dom and sub</option><option value="owner">Owner and Pet</option><option value="trainer">Trainer and Pup</option></select>
+        <p class="muted tiny">Names are shown on this phone only.</p>
       </div>
       <div class="panel card" id="pair-card">
         <h3>Pair two phones</h3>
@@ -160,6 +239,8 @@
           <div><label for="quiet-start">From</label><input type="time" id="quiet-start"></div>
           <div><label for="quiet-end">Until</label><input type="time" id="quiet-end"></div>
         </div>
+        <label class="check"><input type="checkbox" id="checkin-reminder-toggle"> Daily check-in reminder</label>
+        <div id="checkin-time-row"><label for="checkin-time">Check-in time</label><input type="time" id="checkin-time"></div>
         <label for="privacy-select">Notification text</label>
         <select id="privacy-select"><option value="generic">Private: "You have a task due"</option><option value="detailed">Show the task name</option></select>
         <p class="muted tiny" id="notif-status" role="status"></p>
@@ -223,6 +304,30 @@
       <label for="reward-desc">Description (optional)</label>
       <textarea id="reward-desc" maxlength="120"></textarea>
       <div class="dialog-actions"><button type="button" class="danger-outline" id="reward-delete" hidden>Remove</button><span class="spacer"></span><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="save-reward">Add reward</button></div>
+    </form>
+  </dialog>
+
+  <!-- Agreement dialog -->
+  <dialog id="agreement-dialog" aria-labelledby="agreement-dialog-title">
+    <form method="dialog" id="agreement-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">TALKED THROUGH TOGETHER</p><h2 id="agreement-dialog-title">Add an agreement</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <label for="agreement-kind">Kind</label>
+      <select id="agreement-kind">
+        <option value="rule">Rule or protocol (both agree)</option>
+        <option value="limit">Hard limit (never)</option>
+        <option value="soft-limit">Soft limit (only after talking first)</option>
+        <option value="aftercare">Aftercare and care needs</option>
+      </select>
+      <p class="muted tiny" id="agreement-kind-hint"></p>
+      <label for="agreement-title">Short name</label>
+      <input id="agreement-title" maxlength="70" autocomplete="off" aria-describedby="err-agreement-title">
+      <p class="field-error" id="err-agreement-title" role="alert"></p>
+      <label for="agreement-details">Details (optional)</label>
+      <textarea id="agreement-details" maxlength="400"></textarea>
+      <label for="agreement-review">Review together on (optional)</label>
+      <input id="agreement-review" type="date" aria-describedby="err-agreement-review">
+      <p class="field-error" id="err-agreement-review" role="alert"></p>
+      <div class="dialog-actions"><button type="button" class="danger-outline" id="agreement-delete" hidden>Remove</button><span class="spacer"></span><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="save-agreement">Add</button></div>
     </form>
   </dialog>
 

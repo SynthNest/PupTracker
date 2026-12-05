@@ -28,7 +28,9 @@
     title: 70, note: 180, name: 32, pointsMax: 100,
     rewardTitle: 40, rewardDescription: 120, rewardCostMax: 1000,
     tasks: 5000, ledger: 50000, rewards: 200, activity: 500, reminders: 200,
-    interval: 99, idLength: 64
+    interval: 99, idLength: 64,
+    checkinNote: 200, checkins: 1000, noteText: 200, notes: 500, praiseMax: 50,
+    agreementTitle: 70, agreementDetails: 400, agreements: 200
   });
 
   const REPEAT_FREQS = ["none", "daily", "weekdays", "weekly", "monthly"];
@@ -40,6 +42,17 @@
   const COLLARS = ["pink", "purple", "mint", "gold", "blue", "red"];
   const AVATARS = ["🐶", "🐕", "🐩", "🦮", "🐾", "🐺", "🦊", "🐱"];
   const LEAD_TIMES = [0, 5, 10, 15, 30, 60, 120, 1440];
+  // Traffic-light check-ins: green = all good, yellow = slow down / need something, red = stop.
+  const CHECKIN_COLORS = ["green", "yellow", "red"];
+  const NEEDS = ["attention", "reassurance", "space", "rest", "structure", "play", "aftercare", "talk"];
+  const NOTE_EMOJI = ["💖", "🐾", "🦴", "⭐", "🌟", "🎀", "🏅", "🤗", "😊", "🌈"];
+  // rule = needs both people's agreement; the others belong to the person who sets them.
+  const AGREEMENT_KINDS = ["rule", "limit", "soft-limit", "aftercare"];
+  // Display names for the two roles. Only labels: both people keep equal rights in the app.
+  const ROLE_NAMES = Object.freeze({
+    organizer: ["Organizer", "Participant"], handler: ["Handler", "Pup"], dom: ["Dom", "sub"],
+    owner: ["Owner", "Pet"], trainer: ["Trainer", "Pup"]
+  });
   const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
   const LOCAL_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
   const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -228,7 +241,8 @@
       notifications: true, leadMinutes: 15,
       quietEnabled: false, quietStart: "22:00", quietEnd: "07:00",
       notificationPrivacy: "generic",
-      paused: false, pausedAt: 0
+      paused: false, pausedAt: 0,
+      roleNames: "organizer", checkinReminder: false, checkinTime: "20:00"
     };
   }
 
@@ -273,6 +287,9 @@
       ledger: [],
       rewards: defaultRewards(now, deviceId),
       activity: [],
+      checkins: [],
+      notes: [],
+      agreements: [],
       members: { [deviceId]: memberFromProfile(profile, defaultSettings(), now) },
       partner: null
     };
@@ -534,7 +551,25 @@
       });
     }
     out.sort((a, b) => a.at - b.at);
-    return out.slice(0, LIMITS.reminders);
+    const checkin = checkinReminder(state, now);
+    return checkin ? [checkin, ...out.slice(0, LIMITS.reminders - 1)] : out.slice(0, LIMITS.reminders);
+  }
+
+  /** Reminder id for the daily check-in of a given local date (no dashes, so it stays a valid id). */
+  function checkinReminderId(key) { return "checkin-" + key.replace(/-/g, ""); }
+
+  /** The next daily check-in reminder: today at the chosen time unless already checked in, else tomorrow. */
+  function checkinReminder(state, now) {
+    const s = state.settings;
+    if (!s.checkinReminder || !s.notifications || s.paused) return null;
+    const t = parseHHMM(s.checkinTime);
+    if (t === null) return null;
+    const d = new Date(now);
+    let when = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(t / 60), t % 60);
+    if (when.getTime() <= now || hasCheckinOn(state, state.deviceId, dateKey(d))) {
+      when = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, Math.floor(t / 60), t % 60);
+    }
+    return { id: checkinReminderId(dateKey(when)), at: when.getTime(), title: "Pup Tracker", text: "Time for a quick check-in 🐾" };
   }
 
   function describeLead(min) {
@@ -613,6 +648,234 @@
     return BADGES.map((b) => ({ id: b.id, emoji: b.emoji, name: b.name, hint: b.hint, earned: !!b.test(s) }));
   }
 
+  // ------------------------------------------------------------ check-ins (traffic light)
+
+  /** Device ids whose agreement counts: this phone, plus the paired partner if any. */
+  function consentMembers(state) {
+    const ids = [state.deviceId];
+    if (state.partner && state.partner.deviceId && state.partner.deviceId !== state.deviceId) ids.push(state.partner.deviceId);
+    return ids;
+  }
+
+  function trimNewest(list, max) {
+    const sorted = list.slice().sort((a, b) => (a.at - b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    return sorted.length > max ? sorted.slice(sorted.length - max) : sorted;
+  }
+
+  function validateCheckinInput(input, opts) {
+    const strict = !!(opts && opts.strict);
+    const errors = [];
+    const i = input || {};
+    if (!CHECKIN_COLORS.includes(i.color)) errors.push({ field: "color", message: "Choose green, yellow or red." });
+    const mood = i.mood === undefined || i.mood === null || i.mood === "" ? 0 : Number(i.mood);
+    if (!Number.isInteger(mood) || mood < 0 || mood > 5) errors.push({ field: "mood", message: "Mood must be 1–5." });
+    if (i.needs !== undefined && !Array.isArray(i.needs)) errors.push({ field: "needs", message: "Needs must be a list." });
+    const rawNeeds = Array.isArray(i.needs) ? i.needs : [];
+    if (strict && (rawNeeds.length > NEEDS.length || rawNeeds.some((n) => !NEEDS.includes(n)))) errors.push({ field: "needs", message: "Unknown need." });
+    const needs = NEEDS.filter((n) => rawNeeds.includes(n));
+    if (strict && typeof i.note !== "string") errors.push({ field: "note", message: "Note must be text." });
+    if (strict && typeof i.note === "string" && i.note.length > LIMITS.checkinNote) errors.push({ field: "note", message: "Note is too long." });
+    const note = cleanText(i.note, LIMITS.checkinNote);
+    if (strict && typeof i.private !== "boolean") errors.push({ field: "private", message: "must be true/false" });
+    return { ok: errors.length === 0, errors, value: { color: i.color, mood: Number.isInteger(mood) ? mood : 0, needs, note, private: i.private === true } };
+  }
+
+  /**
+   * Record how this person is doing. Red means stop: it pauses this person's participation
+   * immediately (reminders stop, the partner sees it) and only they can resume.
+   */
+  function addCheckin(state, input, ctx) {
+    const v = validateCheckinInput(input);
+    if (!v.ok) return { ok: false, errors: v.errors };
+    const c = { id: newId("c"), at: ctx.now, by: ctx.by, ...v.value, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
+    state.checkins.push(c);
+    state.checkins = trimNewest(state.checkins, LIMITS.checkins);
+    if (!c.private) addActivity(state, { at: ctx.now, by: ctx.by, type: "checkin", ref: c.id, text: c.color });
+    let paused = false;
+    if (c.color === "red" && !state.settings.paused) {
+      state.settings.paused = true; state.settings.pausedAt = ctx.now; paused = true;
+      touchMember(state, ctx.now);
+      addActivity(state, { at: ctx.now, by: ctx.by, type: "paused", ref: c.id, text: "" });
+    }
+    return { ok: true, checkin: c, paused };
+  }
+
+  /** Only the author can remove a check-in. The tombstone keeps no note or needs. */
+  function deleteCheckin(state, id, ctx) {
+    const c = state.checkins.find((x) => x.id === id && !x.deleted);
+    if (!c || c.by !== ctx.by) return { ok: false };
+    Object.assign(c, { deleted: true, note: "", needs: [], mood: 0, updatedAt: Math.max(ctx.now, c.updatedAt + 1), updatedBy: ctx.by });
+    return { ok: true };
+  }
+
+  function hasCheckinOn(state, by, key) {
+    return (state.checkins || []).some((c) => !c.deleted && c.by === by && dateKey(new Date(c.at)) === key);
+  }
+
+  function latestCheckin(state, by) {
+    let best = null;
+    for (const c of state.checkins || []) if (!c.deleted && c.by === by && (!best || c.at > best.at || (c.at === best.at && c.id > best.id))) best = c;
+    return best;
+  }
+
+  /** One entry per day for the last `days` days: the most serious colour that person reported that day. */
+  function checkinHistory(state, by, now, days) {
+    const rank = { green: 1, yellow: 2, red: 3 };
+    const t = new Date(now);
+    const out = [];
+    for (let i = days - 1; i >= 0; i--) {
+      const d = new Date(t.getFullYear(), t.getMonth(), t.getDate() - i);
+      out.push({ key: dateKey(d), date: d, color: null, count: 0 });
+    }
+    const idx = new Map(out.map((o, i) => [o.key, i]));
+    for (const c of state.checkins || []) {
+      if (c.deleted || c.by !== by) continue;
+      const i = idx.get(dateKey(new Date(c.at)));
+      if (i === undefined) continue;
+      out[i].count++;
+      if (!out[i].color || rank[c.color] > rank[out[i].color]) out[i].color = c.color;
+    }
+    return out;
+  }
+
+  /** The partner's latest yellow/red check-in from the last 24 hours, if any. */
+  function partnerAlert(state, now) {
+    if (!state.partner) return null;
+    const c = latestCheckin(state, state.partner.deviceId);
+    return c && c.color !== "green" && now - c.at < 24 * 3600000 ? c : null;
+  }
+
+  // ------------------------------------------------------------ kind notes (praise)
+
+  function sendNote(state, input, ctx) {
+    const i = input || {};
+    const errors = [];
+    const text = cleanText(i.text, LIMITS.noteText);
+    if (!text) errors.push({ field: "text", message: "Write a few kind words." });
+    const points = i.points === undefined || i.points === null || i.points === "" ? 0 : Number(i.points);
+    if (!Number.isInteger(points) || points < 0 || points > LIMITS.praiseMax) errors.push({ field: "points", message: `Bonus points must be 0–${LIMITS.praiseMax}.` });
+    if (errors.length) return { ok: false, errors };
+    const note = {
+      id: newId("n"), at: ctx.now, by: ctx.by, to: state.partner ? state.partner.deviceId : "",
+      text, emoji: NOTE_EMOJI.includes(i.emoji) ? i.emoji : NOTE_EMOJI[0], points,
+      updatedAt: ctx.now, updatedBy: ctx.by, deleted: false
+    };
+    state.notes.push(note);
+    state.notes = trimNewest(state.notes, LIMITS.notes);
+    // Bonus points use the existing "adjust" ledger type, so older app versions can still read the ledger.
+    if (points > 0) state.ledger.push({ id: "l-" + note.id, type: "adjust", points, at: ctx.now, by: ctx.by, title: cleanText(`${note.emoji} ${text}`, 140) });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "praise", ref: note.id, text });
+    return { ok: true, note };
+  }
+
+  /** Only the sender can remove a note. Bonus points already given stay in the ledger. */
+  function deleteNote(state, id, ctx) {
+    const n = state.notes.find((x) => x.id === id && !x.deleted);
+    if (!n || n.by !== ctx.by) return { ok: false };
+    Object.assign(n, { deleted: true, text: "", updatedAt: Math.max(ctx.now, n.updatedAt + 1), updatedBy: ctx.by });
+    return { ok: true };
+  }
+
+  // ------------------------------------------------------------ agreements (rules, limits, aftercare)
+
+  function validateAgreementInput(input, opts) {
+    const strict = !!(opts && opts.strict);
+    const errors = [];
+    const i = input || {};
+    if (!AGREEMENT_KINDS.includes(i.kind)) errors.push({ field: "kind", message: "Choose what kind of agreement this is." });
+    const title = cleanText(i.title, LIMITS.agreementTitle);
+    if (!title) errors.push({ field: "title", message: "Give it a short name." });
+    if (strict && typeof i.title === "string" && i.title.length > LIMITS.agreementTitle) errors.push({ field: "title", message: "Too long." });
+    if (strict && i.details !== undefined && (typeof i.details !== "string" || i.details.length > LIMITS.agreementDetails)) errors.push({ field: "details", message: "Too long." });
+    const details = cleanText(i.details, LIMITS.agreementDetails);
+    const reviewOn = i.reviewOn ? String(i.reviewOn) : "";
+    if (reviewOn && !parseDateKey(reviewOn)) errors.push({ field: "reviewOn", message: "Choose a valid date." });
+    return { ok: errors.length === 0, errors, value: { kind: i.kind, title, details, reviewOn } };
+  }
+
+  /** Limits and aftercare needs belong to the person who set them; rules are shared. */
+  function canEditAgreement(a, by) { return a.kind === "rule" || a.createdBy === by; }
+
+  function setConsent(a, by, yes, now) {
+    const prev = a.consents && a.consents[by];
+    a.consents = { ...(a.consents || {}), [by]: { v: a.updatedAt, yes, at: Math.max(now, prev ? prev.at + 1 : 0) } };
+  }
+
+  /**
+   * Add or change an agreement. Any change to the wording is a new version: earlier agreement
+   * no longer counts, so a changed rule needs both people to agree again.
+   */
+  function saveAgreement(state, id, input, ctx) {
+    const v = validateAgreementInput(input);
+    if (!v.ok) return { ok: false, errors: v.errors };
+    let a = id ? state.agreements.find((x) => x.id === id && !x.deleted) : null;
+    if (id && !a) return { ok: false, errors: [{ field: "title", message: "Agreement not found." }] };
+    if (a && !canEditAgreement(a, ctx.by)) return { ok: false, errors: [{ field: "title", message: "Only the person who set this can change it." }] };
+    if (a && a.kind !== v.value.kind && a.createdBy !== ctx.by) return { ok: false, errors: [{ field: "kind", message: "Only the person who added this can change its kind." }] };
+    if (a && ["kind", "title", "details", "reviewOn"].every((k) => a[k] === v.value[k])) return { ok: true, agreement: a, unchanged: true };
+    if (!a) {
+      if (state.agreements.filter((x) => !x.deleted).length >= LIMITS.agreements) return { ok: false, errors: [{ field: "title", message: "Too many agreements." }] };
+      a = { id: newId("g"), createdAt: ctx.now, createdBy: ctx.by, deleted: false, consents: {} };
+      state.agreements.push(a);
+    }
+    Object.assign(a, v.value, { updatedAt: Math.max(ctx.now, (a.updatedAt || 0) + 1), updatedBy: ctx.by });
+    setConsent(a, ctx.by, true, ctx.now);
+    addActivity(state, { at: ctx.now, by: ctx.by, type: id ? "agreement-edited" : "agreement-added", ref: a.id, text: a.title });
+    return { ok: true, agreement: a };
+  }
+
+  /** Agree to (or acknowledge) the current wording, or withdraw agreement. Anyone may withdraw at any time. */
+  function respondAgreement(state, id, yes, ctx) {
+    const a = state.agreements.find((x) => x.id === id && !x.deleted);
+    if (!a) return { ok: false };
+    setConsent(a, ctx.by, !!yes, ctx.now);
+    const type = !yes ? "agreement-withdrawn" : a.kind === "rule" ? "agreement-agreed" : "agreement-acknowledged";
+    addActivity(state, { at: ctx.now, by: ctx.by, type, ref: a.id, text: a.title });
+    return { ok: true };
+  }
+
+  function deleteAgreement(state, id, ctx) {
+    const a = state.agreements.find((x) => x.id === id && !x.deleted);
+    if (!a || !canEditAgreement(a, ctx.by)) return { ok: false };
+    Object.assign(a, { deleted: true, updatedAt: Math.max(ctx.now, a.updatedAt + 1), updatedBy: ctx.by });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "agreement-deleted", ref: a.id, text: a.title });
+    return { ok: true };
+  }
+
+  /**
+   * Where an agreement stands. A rule is active only when everyone currently paired has agreed
+   * to its current wording. Limits and aftercare needs are in effect as soon as they are set;
+   * for them, "agreed" means the partner has acknowledged them.
+   */
+  function agreementStatus(state, a, now) {
+    const ids = consentMembers(state);
+    const c = a.consents || {};
+    const current = (id) => c[id] && c[id].v === a.updatedAt;
+    const agreed = ids.filter((id) => current(id) && c[id].yes);
+    const withdrawn = ids.filter((id) => current(id) && !c[id].yes);
+    const waiting = ids.filter((id) => !current(id));
+    return {
+      active: a.kind === "rule" ? agreed.length === ids.length : true,
+      agreed, withdrawn, waiting,
+      needsReview: !!a.reviewOn && a.reviewOn <= dateKey(new Date(now))
+    };
+  }
+
+  function mergeConsents(x, y) {
+    const out = { ...(x || {}) };
+    for (const [id, c] of Object.entries(y || {})) {
+      const o = out[id];
+      if (!o || c.at > o.at || (c.at === o.at && (c.v > o.v || (c.v === o.v && o.yes && !c.yes)))) out[id] = c;
+    }
+    return out;
+  }
+
+  /** Wording is last-writer-wins; each person's agreement is kept separately (latest decision wins). */
+  function mergeAgreement(a, b) {
+    const w = newer(a, b);
+    return { ...w, consents: mergeConsents(a.consents, b.consents) };
+  }
+
   // ------------------------------------------------------------ validation & migration
 
   function fail(errors, path, message) { errors.push(`${path}: ${message}`); }
@@ -667,6 +930,61 @@
     return { id: r.id, ...validateRewardInput(r, { strict: true }).value, updatedAt: r.updatedAt, updatedBy: String(r.updatedBy || "").slice(0, LIMITS.idLength), deleted: r.deleted };
   }
 
+  function validateMeta(x, path, errors, keys) {
+    if (typeof x.id !== "string" || !ID_RE.test(x.id)) fail(errors, `${path}.id`, "invalid id");
+    for (const k of keys) if (!Number.isFinite(x[k]) || x[k] < 0) fail(errors, `${path}.${k}`, "invalid timestamp");
+    for (const k of ["by", "updatedBy", "createdBy"]) if (x[k] !== undefined && (typeof x[k] !== "string" || x[k].length > LIMITS.idLength)) fail(errors, `${path}.${k}`, "invalid");
+    if (typeof x.deleted !== "boolean") fail(errors, `${path}.deleted`, "must be true/false");
+  }
+
+  function validateCheckinRecord(c, path, errors) {
+    if (!isObj(c)) return fail(errors, path, "must be an object");
+    validateMeta(c, path, errors, ["at", "updatedAt"]);
+    if (typeof c.by !== "string") fail(errors, `${path}.by`, "invalid");
+    validateCheckinInput(c, { strict: true }).errors.forEach((e) => fail(errors, `${path}.${e.field}`, e.message));
+  }
+
+  function cleanCheckin(c) {
+    return { id: c.id, at: c.at, by: c.by, ...validateCheckinInput(c, { strict: true }).value, updatedAt: c.updatedAt, updatedBy: String(c.updatedBy || c.by), deleted: c.deleted };
+  }
+
+  function validateNoteRecord(n, path, errors) {
+    if (!isObj(n)) return fail(errors, path, "must be an object");
+    validateMeta(n, path, errors, ["at", "updatedAt"]);
+    if (typeof n.by !== "string") fail(errors, `${path}.by`, "invalid");
+    if (typeof n.to !== "string" || (n.to && !ID_RE.test(n.to))) fail(errors, `${path}.to`, "invalid");
+    if (typeof n.text !== "string" || n.text.length > LIMITS.noteText || (!n.deleted && !cleanText(n.text, LIMITS.noteText))) fail(errors, `${path}.text`, "invalid");
+    if (!NOTE_EMOJI.includes(n.emoji)) fail(errors, `${path}.emoji`, "unsupported value");
+    if (!Number.isInteger(n.points) || n.points < 0 || n.points > LIMITS.praiseMax) fail(errors, `${path}.points`, "invalid");
+  }
+
+  function cleanNote(n) {
+    return { id: n.id, at: n.at, by: n.by, to: n.to, text: cleanText(n.text, LIMITS.noteText), emoji: n.emoji, points: n.points, updatedAt: n.updatedAt, updatedBy: String(n.updatedBy || n.by), deleted: n.deleted };
+  }
+
+  function validateConsents(cs, path, errors) {
+    if (!isObj(cs)) return fail(errors, path, "must be an object");
+    const entries = Object.entries(cs);
+    if (entries.length > 8) fail(errors, path, "too many entries");
+    for (const [id, c] of entries) {
+      if (!ID_RE.test(id) || !isObj(c) || !Number.isFinite(c.v) || !Number.isFinite(c.at) || typeof c.yes !== "boolean") fail(errors, `${path}.${id}`, "invalid");
+    }
+  }
+
+  function validateAgreementRecord(a, path, errors) {
+    if (!isObj(a)) return fail(errors, path, "must be an object");
+    validateMeta(a, path, errors, ["createdAt", "updatedAt"]);
+    if (typeof a.createdBy !== "string") fail(errors, `${path}.createdBy`, "invalid");
+    validateAgreementInput(a, { strict: true }).errors.forEach((e) => fail(errors, `${path}.${e.field}`, e.message));
+    validateConsents(a.consents, `${path}.consents`, errors);
+  }
+
+  function cleanAgreement(a) {
+    const consents = {};
+    for (const [id, c] of Object.entries(a.consents)) consents[id] = { v: c.v, yes: c.yes, at: c.at };
+    return { id: a.id, ...validateAgreementInput(a, { strict: true }).value, createdAt: a.createdAt, createdBy: a.createdBy, updatedAt: a.updatedAt, updatedBy: String(a.updatedBy || a.createdBy), deleted: a.deleted, consents };
+  }
+
   function cleanActivity(a) {
     if (!isObj(a) || typeof a.id !== "string" || !ID_RE.test(a.id) || !Number.isFinite(a.at)) return null;
     return { id: a.id, at: a.at, by: String(a.by || "").slice(0, LIMITS.idLength), type: cleanText(a.type, 32), ref: cleanText(a.ref, LIMITS.idLength), text: cleanText(a.text, 140) };
@@ -679,8 +997,9 @@
     const out = { ...d };
     const bool = (k) => { if (s[k] !== undefined) { if (typeof s[k] !== "boolean") fail(errors, `${path}.${k}`, "must be true/false"); else out[k] = s[k]; } };
     const pick = (k, list) => { if (s[k] !== undefined) { if (!list.includes(s[k])) fail(errors, `${path}.${k}`, "unsupported value"); else out[k] = s[k]; } };
-    bool("notifications"); bool("quietEnabled"); bool("paused");
-    pick("sound", SOUNDS); pick("notificationPrivacy", PRIVACY);
+    bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder");
+    pick("sound", SOUNDS); pick("notificationPrivacy", PRIVACY); pick("roleNames", Object.keys(ROLE_NAMES));
+    if (s.checkinTime !== undefined) { if (parseHHMM(s.checkinTime) === null) fail(errors, `${path}.checkinTime`, "must be HH:mm"); else out.checkinTime = s.checkinTime; }
     if (s.volume !== undefined) { if (typeof s.volume !== "number" || !(s.volume >= 0 && s.volume <= 1)) fail(errors, `${path}.volume`, "must be 0–1"); else out.volume = s.volume; }
     if (s.leadMinutes !== undefined) { if (!Number.isInteger(s.leadMinutes) || s.leadMinutes < 0 || s.leadMinutes > 10080) fail(errors, `${path}.leadMinutes`, "invalid"); else out.leadMinutes = s.leadMinutes; }
     for (const k of ["quietStart", "quietEnd"]) if (s[k] !== undefined) { if (parseHHMM(s[k]) === null) fail(errors, `${path}.${k}`, "must be HH:mm"); else out[k] = s[k]; }
@@ -712,8 +1031,18 @@
     const errors = [];
     if (!isObj(d)) return { ok: false, errors: ["data: must be an object"] };
     for (const k of ["tasks", "ledger", "rewards"]) if (!Array.isArray(d[k])) fail(errors, k, "must be a list");
-    if (d.activity !== undefined && !Array.isArray(d.activity)) fail(errors, "activity", "must be a list");
+    // activity, checkins, notes and agreements are optional so older backups and partners still work.
+    for (const k of ["activity", "checkins", "notes", "agreements"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
     if (errors.length) return { ok: false, errors };
+    const checkins = d.checkins || [], notes = d.notes || [], agreements = d.agreements || [];
+    if (checkins.length > LIMITS.checkins * 2) fail(errors, "checkins", "too many entries");
+    if (notes.length > LIMITS.notes * 2) fail(errors, "notes", "too many entries");
+    if (agreements.length > LIMITS.agreements * 5) fail(errors, "agreements", "too many entries");
+    if (errors.length) return { ok: false, errors };
+    checkins.forEach((c, i) => validateCheckinRecord(c, `checkins[${i}]`, errors));
+    notes.forEach((n, i) => validateNoteRecord(n, `notes[${i}]`, errors));
+    agreements.forEach((a, i) => validateAgreementRecord(a, `agreements[${i}]`, errors));
+    checkUnique(checkins, "checkins", errors); checkUnique(notes, "notes", errors); checkUnique(agreements, "agreements", errors);
     if (d.tasks.length > LIMITS.tasks) fail(errors, "tasks", "too many tasks");
     if (d.ledger.length > LIMITS.ledger) fail(errors, "ledger", "too many entries");
     if (d.rewards.length > LIMITS.rewards * 5) fail(errors, "rewards", "too many rewards");
@@ -731,7 +1060,10 @@
         tasks: d.tasks.map(cleanTask),
         ledger: d.ledger.map(cleanLedgerEntry),
         rewards: d.rewards.map(cleanReward),
-        activity: (d.activity || []).map(cleanActivity).filter(Boolean).slice(-LIMITS.activity)
+        activity: (d.activity || []).map(cleanActivity).filter(Boolean).slice(-LIMITS.activity),
+        checkins: trimNewest(checkins.map(cleanCheckin), LIMITS.checkins),
+        notes: trimNewest(notes.map(cleanNote), LIMITS.notes),
+        agreements: agreements.map(cleanAgreement)
       }
     };
   }
@@ -792,7 +1124,8 @@
       exportedAt: new Date(now).toISOString(),
       data: {
         profile: state.profile, settings: state.settings,
-        tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity
+        tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity,
+        checkins: state.checkins, notes: state.notes, agreements: state.agreements
       }
     };
   }
@@ -801,6 +1134,7 @@
   function applyData(state, data, now) {
     state.profile = data.profile; state.settings = data.settings;
     state.tasks = data.tasks; state.ledger = data.ledger; state.rewards = data.rewards; state.activity = data.activity;
+    state.checkins = data.checkins || []; state.notes = data.notes || []; state.agreements = data.agreements || [];
     touchMember(state, now);
     return state;
   }
@@ -866,7 +1200,11 @@
     touchMember(state, now);
     return {
       format: SYNC_FORMAT, schemaVersion: SCHEMA_VERSION, from: state.deviceId, sentAt: now,
-      data: { tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity, members: state.members }
+      data: {
+        tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity, members: state.members,
+        // Private check-ins never leave this phone.
+        checkins: (state.checkins || []).filter((c) => !c.private), notes: state.notes || [], agreements: state.agreements || []
+      }
     };
   }
 
@@ -907,7 +1245,10 @@
     for (const [id, m] of Object.entries(remote.members || {})) {
       if (!members[id] || (m.updatedAt || 0) > (members[id].updatedAt || 0)) members[id] = m;
     }
-    return { tasks, rewards, ledger, activity, members };
+    const checkins = trimNewest(mergeById(local.checkins || [], remote.checkins || [], newer), LIMITS.checkins);
+    const notes = trimNewest(mergeById(local.notes || [], remote.notes || [], newer), LIMITS.notes);
+    const agreements = mergeById(local.agreements || [], remote.agreements || [], mergeAgreement).sort(byCreation);
+    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements };
   }
 
   /** Validate a partner's sync payload before merging. */
@@ -925,6 +1266,18 @@
     state.rewards = merged.rewards.map((r) => ({ ...r }));
     state.ledger = merged.ledger.map((e) => ({ ...e }));
     state.activity = merged.activity.map((a) => ({ ...a }));
+    state.checkins = (merged.checkins || []).map((c) => ({ ...c, needs: c.needs.slice() }));
+    state.notes = (merged.notes || []).map((n) => ({ ...n }));
+    // This phone is the authority for its own person: their agreement decisions and the limits
+    // and care needs they set can't be changed by data arriving from the partner.
+    const mine = new Map((state.agreements || []).map((a) => [a.id, a]));
+    state.agreements = (merged.agreements || []).map((a) => {
+      const local = mine.get(a.id);
+      let out = { ...a, consents: { ...a.consents } };
+      if (local && local.kind !== "rule" && local.createdBy === state.deviceId) out = { ...local, consents: { ...a.consents } };
+      if (local && local.consents && local.consents[state.deviceId]) out.consents[state.deviceId] = { ...local.consents[state.deviceId] };
+      return out;
+    });
     state.members = { ...merged.members };
     // Our own profile is authoritative for our own member record.
     touchMember(state, Math.max(now, (state.members[state.deviceId] && state.members[state.deviceId].updatedAt) || 0));
@@ -947,13 +1300,17 @@
   return {
     SCHEMA_VERSION, BACKUP_FORMAT, LEGACY_BACKUP_FORMAT, SYNC_FORMAT, LIMITS,
     REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, LEAD_TIMES,
+    CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, ROLE_NAMES,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
     defaultRepeat, normalizeRepeat, nextDue, repeatLabel,
     createState, defaultSettings, defaultProfile, touchMember,
     foldLedger, isDone, visibleTasks,
     validateTaskInput, addTask, updateTask, deleteTask, completeTask, reopenTask,
     validateRewardInput, saveReward, deleteReward, redeemReward,
-    computeReminders, applyQuietHours, describeLead,
+    computeReminders, applyQuietHours, describeLead, checkinReminderId,
+    validateCheckinInput, addCheckin, deleteCheckin, hasCheckinOn, latestCheckin, checkinHistory, partnerAlert,
+    sendNote, deleteNote,
+    validateAgreementInput, saveAgreement, respondAgreement, deleteAgreement, agreementStatus, canEditAgreement, consentMembers,
     dailyCounts, streaks, summary, badges,
     validateData, migrateV1, parseBackup, serializeBackup, applyData, loadState, serializeState,
     syncPayload, mergeShared, validateSyncPayload, applyMerge, applyNativeActions

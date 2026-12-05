@@ -104,7 +104,7 @@ public class WebUiTest {
     }
 
     @Test public void tabsSwitchAndBackReturnsToTasks() {
-        for (String tab : new String[]{"rewards", "history", "together", "settings"}) {
+        for (String tab : new String[]{"rewards", "connect", "agreements", "history", "together", "settings"}) {
             click("#tab-" + tab);
             js("return !document.getElementById('" + tab + "').hidden && document.getElementById('tasks').hidden;");
         }
@@ -187,6 +187,39 @@ public class WebUiTest {
         js("return !document.getElementById('pause-banner').hidden && PupCore.computeReminders(JSON.parse(localStorage.getItem('pup_state_v2')), Date.now()).length === 0;");
         click("#pause-resume");
         js("return document.getElementById('pause-banner').hidden;");
+    }
+
+    @Test public void redQuickCheckinPausesImmediatelyWithoutADialog() {
+        click("[data-quick=red]");
+        js("const s = JSON.parse(localStorage.getItem('pup_state_v2'));" +
+           "return s.settings.paused === true && s.checkins.length === 1 && s.checkins[0].color === 'red'" +
+           " && !document.getElementById('pause-banner').hidden && !document.querySelector('dialog[open]');");
+        click("#pause-resume");
+        js("return JSON.parse(localStorage.getItem('pup_state_v2')).settings.paused === false;");
+    }
+
+    @Test public void checkinNoteAndAgreementThroughTheUi() {
+        click("[data-quick=yellow]");
+        js("return !document.getElementById('connect').hidden && document.querySelector('#checkin-color input[value=yellow]').checked;");
+        click("#needs-picker input[value=rest]");
+        type("#checkin-note", "<b>tired</b>");
+        click("#checkin-save");
+        js("const s = JSON.parse(localStorage.getItem('pup_state_v2'));" +
+           "return s.checkins.length === 1 && s.checkins[0].needs.join() === 'rest' && s.checkins[0].note === '<b>tired</b>';");
+        js("return !document.querySelector('#checkin-people b') && document.getElementById('checkin-people').textContent.includes('<b>tired</b>');");
+        type("#note-text", "Proud of you");
+        type("#note-points", "7");
+        click("#note-send");
+        expectText("#balance-chip", "7 pts");
+        expectText("#note-list", "Proud of you");
+        click("#tab-agreements");
+        click("#add-agreement-open");
+        click("#save-agreement");
+        js("return document.getElementById('agreement-title').getAttribute('aria-invalid') === 'true';");
+        type("#agreement-title", "Check in every evening");
+        click("#save-agreement");
+        js("return document.querySelectorAll('#agreement-groups .agreement').length === 1;");
+        expectText("#agreement-groups", "In effect");
     }
 
     @Test public void invalidBackupIsRejectedWithoutChanges() {

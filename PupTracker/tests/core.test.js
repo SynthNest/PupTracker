@@ -481,3 +481,215 @@ test("notification 'Done' actions queued while closed are applied once", () => {
   assert.equal(C.applyNativeActions(s, actions, ctx("2026-03-02T09:00")), 1);
   assert.equal(C.foldLedger(s.ledger).balance, 10);
 });
+
+// ------------------------------------------------------------------ check-ins, kind notes, agreements
+
+function linked() {
+  const { a, b } = pair();
+  a.partner = { deviceId: "d-b", name: "B", role: "participant", pairedAt: 1 };
+  b.partner = { deviceId: "d-a", name: "A", role: "organizer", pairedAt: 1 };
+  return { a, b };
+}
+const as = (who, when) => ({ now: at(when), by: who });
+
+test("check-ins validate input; red pauses only the person who called it", () => {
+  const { a, b } = linked();
+  assert.equal(C.addCheckin(a, { color: "blue" }, as("d-a", "2026-03-01T10:00")).ok, false);
+  assert.equal(C.addCheckin(a, { color: "green", mood: 9 }, as("d-a", "2026-03-01T10:00")).ok, false);
+  const g = C.addCheckin(a, { color: "green", mood: 4, needs: ["play", "bogus", "attention", "play"], note: "  good day " }, as("d-a", "2026-03-01T10:00"));
+  assert.ok(g.ok);
+  assert.deepEqual(g.checkin.needs, ["attention", "play"], "unknown needs dropped, order fixed");
+  assert.equal(g.checkin.note, "good day");
+  assert.equal(g.paused, false);
+  const r = C.addCheckin(b, { color: "red", note: "need to stop" }, as("d-b", "2026-03-01T11:00"));
+  assert.ok(r.ok && r.paused);
+  assert.equal(b.settings.paused, true);
+  assert.equal(b.members["d-b"].paused, true);
+  assert.deepEqual(C.computeReminders(b, at("2026-03-01T11:01")), [], "no reminders after red");
+  syncBoth(a, b, at("2026-03-01T11:05"));
+  assert.equal(a.settings.paused, false, "red never pauses the partner");
+  assert.equal(a.members["d-b"].paused, true, "partner sees the pause");
+  const alert = C.partnerAlert(a, at("2026-03-01T12:00"));
+  assert.equal(alert && alert.color, "red");
+  assert.equal(C.partnerAlert(a, at("2026-03-02T12:00")), null, "alerts fade after 24 hours");
+  assert.equal(C.partnerAlert(b, at("2026-03-01T12:00")), null, "a green check-in is not an alert");
+});
+
+test("private check-ins stay on the phone; only the author can delete one", () => {
+  const { a, b } = linked();
+  const p = C.addCheckin(a, { color: "yellow", note: "just for me", private: true }, as("d-a", "2026-03-01T10:00")).checkin;
+  const s = C.addCheckin(a, { color: "green" }, as("d-a", "2026-03-01T10:05")).checkin;
+  assert.ok(!a.activity.some((x) => x.ref === p.id), "private check-ins are not in the shared activity log");
+  syncBoth(a, b, at("2026-03-01T10:10"));
+  assert.deepEqual(b.checkins.map((c) => c.id), [s.id]);
+  assert.deepEqual(a.checkins.map((c) => c.id), [p.id, s.id], "merge keeps the local private one");
+  assert.equal(C.deleteCheckin(b, s.id, as("d-b", "2026-03-01T10:20")).ok, false);
+  assert.ok(C.deleteCheckin(a, s.id, as("d-a", "2026-03-01T10:20")).ok);
+  syncBoth(a, b, at("2026-03-01T10:30"));
+  assert.equal(b.checkins[0].deleted, true);
+  assert.equal(C.latestCheckin(b, "d-a"), null);
+});
+
+test("check-in history keeps the most serious colour per day", () => {
+  const s = emptyState();
+  C.addCheckin(s, { color: "green" }, ctx("2026-03-01T09:00"));
+  C.addCheckin(s, { color: "yellow" }, ctx("2026-03-01T12:00"));
+  C.addCheckin(s, { color: "green" }, ctx("2026-03-03T09:00"));
+  const h = C.checkinHistory(s, DEV, at("2026-03-03T20:00"), 3);
+  assert.deepEqual(h.map((d) => d.color), ["yellow", null, "green"]);
+  assert.equal(C.latestCheckin(s, DEV).color, "green");
+});
+
+test("daily check-in reminder: today until done, then tomorrow; never while paused", () => {
+  const s = emptyState();
+  s.settings.checkinReminder = true; s.settings.checkinTime = "20:00";
+  let r = C.computeReminders(s, at("2026-03-01T09:00"));
+  assert.equal(r.length, 1);
+  assert.equal(r[0].id, "checkin-20260301");
+  assert.equal(r[0].at, at("2026-03-01T20:00"));
+  assert.match(r[0].id, /^[A-Za-z0-9_-]{1,64}$/);
+  C.addCheckin(s, { color: "green" }, ctx("2026-03-01T10:00"));
+  r = C.computeReminders(s, at("2026-03-01T10:01"));
+  assert.equal(r[0].id, "checkin-20260302");
+  assert.equal(r[0].at, at("2026-03-02T20:00"));
+  r = C.computeReminders(s, at("2026-03-07T21:00"));
+  assert.equal(r[0].at, at("2026-03-08T20:00"), "DST day keeps 20:00 local");
+  s.settings.paused = true;
+  assert.deepEqual(C.computeReminders(s, at("2026-03-01T10:01")), []);
+});
+
+test("kind notes can add bonus points through the existing ledger types", () => {
+  const { a, b } = linked();
+  assert.equal(C.sendNote(a, { text: "   " }, as("d-a", "2026-03-01T10:00")).ok, false);
+  assert.equal(C.sendNote(a, { text: "Great job", points: 51 }, as("d-a", "2026-03-01T10:00")).ok, false);
+  const n = C.sendNote(a, { text: "You did so well today", points: 15, emoji: "🌟" }, as("d-a", "2026-03-01T10:00")).note;
+  assert.equal(n.to, "d-b");
+  assert.equal(C.foldLedger(a.ledger).balance, 15);
+  assert.ok(a.ledger.every((e) => ["complete", "reopen", "redeem", "adjust"].includes(e.type)), "older app versions can read the ledger");
+  C.sendNote(b, { text: "Thank you", emoji: "not-an-emoji" }, as("d-b", "2026-03-01T10:05"));
+  syncBoth(a, b, at("2026-03-01T10:10"));
+  assert.equal(b.notes.length, 2);
+  assert.equal(b.notes[1].emoji, "💖", "unknown emoji falls back");
+  assert.equal(C.foldLedger(b.ledger).balance, 15);
+  assert.equal(C.deleteNote(b, n.id, as("d-b", "2026-03-01T11:00")).ok, false, "only the sender can delete");
+  assert.ok(C.deleteNote(a, n.id, as("d-a", "2026-03-01T11:00")).ok);
+  syncBoth(a, b, at("2026-03-01T11:05"));
+  assert.equal(b.notes.find((x) => x.id === n.id).deleted, true);
+  assert.equal(C.foldLedger(b.ledger).balance, 15, "points already given are kept");
+});
+
+test("a rule is active only when both partners agree to its current wording", () => {
+  const { a, b } = linked();
+  assert.equal(C.saveAgreement(a, null, { kind: "rule", title: "" }, as("d-a", "2026-03-01T10:00")).ok, false);
+  assert.equal(C.saveAgreement(a, null, { kind: "nope", title: "x" }, as("d-a", "2026-03-01T10:00")).ok, false);
+  const g = C.saveAgreement(a, null, { kind: "rule", title: "Ask before plans change", details: "", reviewOn: "2026-04-01" }, as("d-a", "2026-03-01T10:00")).agreement;
+  let st = C.agreementStatus(a, g, at("2026-03-01T10:00"));
+  assert.equal(st.active, false);
+  assert.deepEqual(st.agreed, ["d-a"]); assert.deepEqual(st.waiting, ["d-b"]);
+  syncBoth(a, b, at("2026-03-01T10:05"));
+  assert.ok(C.respondAgreement(b, g.id, true, as("d-b", "2026-03-01T10:10")).ok);
+  syncBoth(a, b, at("2026-03-01T10:15"));
+  for (const s of [a, b]) assert.equal(C.agreementStatus(s, s.agreements[0], at("2026-03-01T10:15")).active, true);
+  // B changes the wording: A's earlier agreement no longer counts.
+  C.saveAgreement(b, g.id, { kind: "rule", title: "Ask before plans change, kindly", reviewOn: "2026-04-01" }, as("d-b", "2026-03-02T09:00"));
+  syncBoth(a, b, at("2026-03-02T09:05"));
+  st = C.agreementStatus(a, a.agreements[0], at("2026-03-02T09:05"));
+  assert.equal(st.active, false); assert.deepEqual(st.waiting, ["d-a"]);
+  C.respondAgreement(a, g.id, true, as("d-a", "2026-03-02T09:10"));
+  assert.equal(C.agreementStatus(a, a.agreements[0], at("2026-03-02T09:10")).active, true);
+  // Either person can withdraw at any time.
+  C.respondAgreement(b, g.id, false, as("d-b", "2026-03-02T10:00"));
+  syncBoth(a, b, at("2026-03-02T10:05"));
+  st = C.agreementStatus(a, a.agreements[0], at("2026-03-02T10:05"));
+  assert.equal(st.active, false); assert.deepEqual(st.withdrawn, ["d-b"]);
+  assert.equal(C.agreementStatus(a, a.agreements[0], at("2026-04-01T00:00")).needsReview, true);
+  assert.equal(C.agreementStatus(a, a.agreements[0], at("2026-03-31T23:59")).needsReview, false);
+  assert.deepEqual(a.agreements, b.agreements, "both phones converge");
+});
+
+test("saving an unchanged agreement keeps existing consent", () => {
+  const { a } = linked();
+  const g = C.saveAgreement(a, null, { kind: "rule", title: "Same" }, as("d-a", "2026-03-01T10:00")).agreement;
+  a.agreements[0].consents["d-b"] = { v: g.updatedAt, yes: true, at: at("2026-03-01T10:01") };
+  const r = C.saveAgreement(a, g.id, { kind: "rule", title: "Same" }, as("d-a", "2026-03-01T11:00"));
+  assert.ok(r.ok && r.unchanged);
+  assert.equal(C.agreementStatus(a, a.agreements[0], at("2026-03-01T11:00")).active, true);
+});
+
+test("solo: a rule you add is active straight away", () => {
+  const s = emptyState();
+  const g = C.saveAgreement(s, null, { kind: "rule", title: "Water with every meal" }, ctx("2026-03-01T10:00")).agreement;
+  assert.equal(C.agreementStatus(s, g, at("2026-03-01T10:00")).active, true);
+});
+
+test("limits and aftercare belong to the person who set them", () => {
+  const { a, b } = linked();
+  const lim = C.saveAgreement(b, null, { kind: "limit", title: "No public teasing" }, as("d-b", "2026-03-01T10:00")).agreement;
+  assert.equal(C.agreementStatus(b, lim, at("2026-03-01T10:00")).active, true, "in effect immediately");
+  syncBoth(a, b, at("2026-03-01T10:05"));
+  const theirs = a.agreements[0];
+  assert.equal(C.saveAgreement(a, theirs.id, { kind: "limit", title: "Changed" }, as("d-a", "2026-03-01T10:10")).ok, false);
+  assert.equal(C.deleteAgreement(a, theirs.id, as("d-a", "2026-03-01T10:10")).ok, false);
+  assert.ok(C.respondAgreement(a, theirs.id, true, as("d-a", "2026-03-01T10:10")).ok, "partner can acknowledge");
+  syncBoth(a, b, at("2026-03-01T10:15"));
+  assert.deepEqual(C.agreementStatus(b, b.agreements[0], at("2026-03-01T10:15")).agreed.sort(), ["d-a", "d-b"]);
+  // Even if the partner's data says otherwise, this phone keeps its own limit and its own decisions.
+  const forged = JSON.parse(JSON.stringify(C.syncPayload(a, at("2026-03-01T11:00"))));
+  forged.data.agreements[0].title = "Forged"; forged.data.agreements[0].updatedAt = at("2026-03-01T11:00");
+  forged.data.agreements[0].consents["d-b"] = { v: 1, yes: false, at: at("2026-03-01T11:00") };
+  const v = C.validateSyncPayload(forged);
+  assert.ok(v.ok);
+  C.applyMerge(b, C.mergeShared(b, v.data), at("2026-03-01T11:01"));
+  assert.equal(b.agreements[0].title, "No public teasing");
+  assert.equal(b.agreements[0].consents["d-b"].yes, true);
+  assert.ok(C.deleteAgreement(b, lim.id, as("d-b", "2026-03-01T12:00")).ok);
+});
+
+test("agreement merge is commutative", () => {
+  const { a, b } = linked();
+  const g = C.saveAgreement(a, null, { kind: "rule", title: "R" }, as("d-a", "2026-03-01T10:00")).agreement;
+  syncBoth(a, b, at("2026-03-01T10:01"));
+  C.respondAgreement(b, g.id, true, as("d-b", "2026-03-01T10:02"));
+  C.saveAgreement(a, g.id, { kind: "rule", title: "R2" }, as("d-a", "2026-03-01T10:02"));
+  const pa = C.validateSyncPayload(JSON.parse(JSON.stringify(C.syncPayload(a, 1)))).data;
+  const pb = C.validateSyncPayload(JSON.parse(JSON.stringify(C.syncPayload(b, 1)))).data;
+  assert.deepEqual(C.mergeShared(pa, pb).agreements, C.mergeShared(pb, pa).agreements);
+});
+
+test("new collections survive backup round trip and are optional for older data", () => {
+  const { a } = linked();
+  C.addCheckin(a, { color: "yellow", needs: ["rest"], private: true }, as("d-a", "2026-03-01T10:00"));
+  C.sendNote(a, { text: "Proud of you", points: 5 }, as("d-a", "2026-03-01T10:01"));
+  C.saveAgreement(a, null, { kind: "aftercare", title: "Blanket and tea", details: "Quiet time after" }, as("d-a", "2026-03-01T10:02"));
+  a.settings.roleNames = "dom"; a.settings.checkinReminder = true; a.settings.checkinTime = "21:30";
+  const back = C.parseBackup(JSON.stringify(C.serializeBackup(a, 1)), as("d-x", "2026-03-02T00:00"));
+  assert.ok(back.ok, back.errors.join());
+  assert.equal(back.data.checkins.length, 1); assert.equal(back.data.checkins[0].private, true);
+  assert.equal(back.data.notes[0].text, "Proud of you");
+  assert.equal(back.data.agreements[0].title, "Blanket and tea");
+  assert.equal(back.data.settings.roleNames, "dom");
+  assert.equal(back.data.settings.checkinTime, "21:30");
+  // A backup or partner from the previous version has none of the new lists.
+  const old = JSON.parse(JSON.stringify(C.serializeBackup(a, 1)));
+  delete old.data.checkins; delete old.data.notes; delete old.data.agreements;
+  const o = C.parseBackup(JSON.stringify(old), as("d-x", "2026-03-02T00:00"));
+  assert.ok(o.ok);
+  assert.deepEqual([o.data.checkins, o.data.notes, o.data.agreements], [[], [], []]);
+  const oldPayload = JSON.parse(JSON.stringify(C.syncPayload(a, 1)));
+  oldPayload.from = "d-b";
+  delete oldPayload.data.checkins; delete oldPayload.data.notes; delete oldPayload.data.agreements;
+  const v = C.validateSyncPayload(oldPayload);
+  assert.ok(v.ok);
+  C.applyMerge(a, C.mergeShared(a, v.data), 2);
+  assert.equal(a.checkins.length, 1); assert.equal(a.notes.length, 1); assert.equal(a.agreements.length, 1);
+  // Invalid new records are rejected as a whole.
+  const bad = JSON.parse(JSON.stringify(C.serializeBackup(a, 1)));
+  bad.data.checkins[0].color = "purple";
+  assert.equal(C.parseBackup(JSON.stringify(bad), as("d-x", 1)).ok, false);
+  const bad2 = JSON.parse(JSON.stringify(C.serializeBackup(a, 1)));
+  bad2.data.agreements[0].consents = { "d-a": { v: "x", yes: true, at: 1 } };
+  assert.equal(C.parseBackup(JSON.stringify(bad2), as("d-x", 1)).ok, false);
+  const bad3 = JSON.parse(JSON.stringify(C.serializeBackup(a, 1)));
+  bad3.data.settings.roleNames = "boss";
+  assert.equal(C.parseBackup(JSON.stringify(bad3), as("d-x", 1)).ok, false);
+});
