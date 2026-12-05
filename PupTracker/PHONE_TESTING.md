@@ -71,6 +71,9 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] The pup asks permission and suggests a task. The owner can approve, decline, or **Add as task**.
 - [ ] A deduction allowance works only after the pup agrees. The owner's **Deduct** needs a reason, stays within the limit, and the pup sees why.
 - [ ] After the pup checks in yellow or red, **Deduct** and **Give** explain why they can't be used.
+- [ ] After pairing as owner and pup, **Together → Your role** is greyed out on both phones with 🔒 and the reason. Tapping another role does nothing.
+- [ ] On the pup's phone, importing an old backup or **Reset to demo data** keeps the pup role.
+- [ ] Unlinking puts the phone back to **Just me**, and the role picker works again.
 
 **Clicker and Live notifications**
 - [ ] The owner taps **🔔 Click** a few times quickly. The button counts up (×3), and a moment later the pup's phone plays the clicker, buzzes and says "Alex clicked you ×3".
