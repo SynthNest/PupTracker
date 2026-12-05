@@ -43,6 +43,7 @@
         <p class="muted tiny" id="progress-label">Ready when you are</p>
       </div>
       <div class="pup-overview" id="pup-overview" hidden></div>
+      <div class="clicker-row" id="clicker-row" hidden></div>
       <div class="quick-checkin" role="group" aria-labelledby="quick-checkin-label">
         <p class="muted tiny" id="quick-checkin-label">How are you right now?</p>
         <div class="light-row">
@@ -54,18 +55,9 @@
       </div>
     </section>
 
-    <nav class="tabs" role="tablist" aria-label="Main sections">
-      <button class="tab active" role="tab" id="tab-tasks" aria-controls="tasks" aria-selected="true" data-tab="tasks"><span aria-hidden="true">🐾</span> Tasks</button>
-      <button class="tab" role="tab" id="tab-rewards" aria-controls="rewards" aria-selected="false" tabindex="-1" data-tab="rewards"><span aria-hidden="true">🎁</span> Rewards</button>
-      <button class="tab" role="tab" id="tab-connect" aria-controls="connect" aria-selected="false" tabindex="-1" data-tab="connect"><span aria-hidden="true">💞</span> Connect</button>
-      <button class="tab" role="tab" id="tab-agreements" aria-controls="agreements" aria-selected="false" tabindex="-1" data-tab="agreements"><span aria-hidden="true">📜</span> Agreements</button>
-      <button class="tab" role="tab" id="tab-history" aria-controls="history" aria-selected="false" tabindex="-1" data-tab="history"><span aria-hidden="true">📊</span> Progress</button>
-      <button class="tab" role="tab" id="tab-together" aria-controls="together" aria-selected="false" tabindex="-1" data-tab="together"><span aria-hidden="true">🤝</span> Together</button>
-      <button class="tab" role="tab" id="tab-settings" aria-controls="settings" aria-selected="false" tabindex="-1" data-tab="settings"><span aria-hidden="true">⚙️</span> Settings</button>
-    </nav>
 
     <!-- TASKS -->
-    <section id="tasks" class="view active" role="tabpanel" aria-labelledby="tab-tasks">
+    <section id="tasks" class="view active" role="region" aria-labelledby="tab-tasks">
       <div class="panel card" id="request-panel" hidden>
         <div class="card-head"><h3 id="request-title">Requests</h3><button class="secondary small" id="request-open">🙋 Ask</button></div>
         <div class="agreement-list" id="request-list"></div>
@@ -80,7 +72,7 @@
     </section>
 
     <!-- REWARDS -->
-    <section id="rewards" class="view" role="tabpanel" aria-labelledby="tab-rewards" hidden>
+    <section id="rewards" class="view" role="region" aria-labelledby="tab-rewards" hidden>
       <div class="section-head"><div><p class="eyebrow">POSITIVE REINFORCEMENT</p><h2>Reward shelf</h2></div><button class="primary" id="add-reward-open">＋ Add reward</button></div>
       <p class="balance-line" id="balance-line">You have <strong id="reward-balance">0</strong> points to spend.</p>
       <div class="reward-grid" id="reward-grid"></div>
@@ -90,7 +82,7 @@
     </section>
 
     <!-- CONNECT: check-ins and kind notes -->
-    <section id="connect" class="view" role="tabpanel" aria-labelledby="tab-connect" hidden>
+    <section id="connect" class="view" role="region" aria-labelledby="tab-connect" hidden>
       <div class="section-head"><div><p class="eyebrow">STAYING IN TOUCH</p><h2>Check in</h2></div></div>
       <form class="panel card checkin-form" id="checkin-form" novalidate>
         <fieldset>
@@ -134,6 +126,7 @@
             <div id="note-points-box"><label for="note-points">Bonus points (0–50)</label><input id="note-points" type="number" min="0" max="50" inputmode="numeric" value="0" aria-describedby="err-note-points"></div>
           </div>
           <p class="field-error" id="err-note-points" role="alert"></p>
+          <label class="check" id="note-click-box" hidden><input type="checkbox" id="note-click"> 🔔 Send a click with it (the note is optional then)</label>
           <div class="row wrap"><button type="submit" class="primary" id="note-send">Send note</button></div>
         </form>
         <ul class="plain-list notes-list" id="note-list"></ul>
@@ -142,7 +135,7 @@
     </section>
 
     <!-- AGREEMENTS -->
-    <section id="agreements" class="view" role="tabpanel" aria-labelledby="tab-agreements" hidden>
+    <section id="agreements" class="view" role="region" aria-labelledby="tab-agreements" hidden>
       <div class="section-head"><div><p class="eyebrow">WHAT WE AGREED</p><h2>Agreements</h2></div><button class="primary" id="add-agreement-open">＋ Add</button></div>
       <div class="panel card" id="consequence-panel" hidden>
         <h3>Consequences</h3>
@@ -153,7 +146,7 @@
     </section>
 
     <!-- PROGRESS -->
-    <section id="history" class="view" role="tabpanel" aria-labelledby="tab-history" hidden>
+    <section id="history" class="view" role="region" aria-labelledby="tab-history" hidden>
       <div class="section-head"><div><p class="eyebrow">A LITTLE PROGRESS</p><h2 id="progress-title">Progress snapshot</h2></div></div>
       <div class="stats-grid">
         <article class="stat panel"><span>Completed</span><strong id="stat-done">0</strong></article>
@@ -179,7 +172,7 @@
     </section>
 
     <!-- TOGETHER -->
-    <section id="together" class="view" role="tabpanel" aria-labelledby="tab-together" hidden>
+    <section id="together" class="view" role="region" aria-labelledby="tab-together" hidden>
       <div class="section-head"><div><p class="eyebrow">SHARED ROUTINES</p><h2>Together</h2></div></div>
       <div class="panel card">
         <h3>Your role</h3>
@@ -208,7 +201,7 @@
     </section>
 
     <!-- SETTINGS -->
-    <section id="settings" class="view" role="tabpanel" aria-labelledby="tab-settings" hidden>
+    <section id="settings" class="view" role="region" aria-labelledby="tab-settings" hidden>
       <div class="section-head"><div><p class="eyebrow">MAKE IT YOURS</p><h2>Settings</h2></div></div>
 
       <div class="panel settings-panel">
@@ -276,6 +269,15 @@
         <button class="secondary" id="exact-settings" hidden>Allow precise reminder times</button>
       </div>
 
+      <div class="panel settings-panel" id="live-panel" hidden>
+        <h3>Live notifications</h3>
+        <label class="check"><input type="checkbox" id="live-toggle"> Live notifications</label>
+        <p class="muted tiny">Get your partner's clicks, notes, requests, answers, consequences and check-ins as phone notifications, even when Pup Tracker is closed or your phone is locked. To do that, this phone keeps listening for your partner on your Wi-Fi: Android shows a small permanent "Live notifications are on" notification, and it uses a little more battery. It only works while both phones are on the same Wi-Fi. Without it, everything still arrives the next time you open the app.</p>
+        <p class="tiny" id="live-status" role="status"></p>
+        <button class="secondary small" id="live-battery" hidden>Let it run in the background</button>
+        <p class="muted tiny" id="live-battery-hint" hidden>If notifications stop after a while, set Battery to "Unrestricted" for Pup Tracker on the page that opens. Samsung phones also have "Sleeping apps" lists that Pup Tracker shouldn't be on.</p>
+      </div>
+
       <div class="panel settings-panel">
         <h3>Your data</h3>
         <button class="secondary" id="export-data">Export backup</button>
@@ -287,6 +289,19 @@
       </div>
     </section>
   </main>
+
+  <nav class="bottom-nav" id="bottom-nav" aria-label="Main sections">
+    <button class="tab active" id="tab-tasks" data-tab="tasks" aria-current="page"><span class="tab-icon" aria-hidden="true">🐾</span><span class="tab-label">Tasks</span></button>
+    <button class="tab" id="tab-rewards" data-tab="rewards"><span class="tab-icon" aria-hidden="true">🎁</span><span class="tab-label">Rewards</span></button>
+    <button class="tab" id="tab-connect" data-tab="connect"><span class="tab-icon" aria-hidden="true">💞</span><span class="tab-label">Connect</span></button>
+    <button class="tab" id="tab-agreements" data-tab="agreements"><span class="tab-icon" aria-hidden="true">📜</span><span class="tab-label">Agreements</span></button>
+    <button class="tab" id="tab-more" aria-haspopup="true" aria-expanded="false" aria-controls="more-menu"><span class="tab-icon" aria-hidden="true" id="more-icon">☰</span><span class="tab-label" id="more-label">More</span></button>
+  </nav>
+  <div class="more-menu" id="more-menu" hidden>
+    <button class="more-item" id="tab-history" data-tab="history"><span aria-hidden="true">📊</span> Progress</button>
+    <button class="more-item" id="tab-together" data-tab="together"><span aria-hidden="true">🤝</span> Together</button>
+    <button class="more-item" id="tab-settings" data-tab="settings"><span aria-hidden="true">⚙️</span> Settings</button>
+  </div>
 
   <!-- Task dialog -->
   <dialog id="task-dialog" aria-labelledby="task-dialog-title">
@@ -343,6 +358,7 @@
         <option value="rule">Rule or protocol (both agree)</option>
         <option value="consequence">Consequence (both agree in advance)</option>
         <option value="deduction">Point deductions (pup agrees in advance)</option>
+        <option value="selfclick">Self-click price (both agree)</option>
         <option value="limit">Hard limit (never)</option>
         <option value="soft-limit">Soft limit (only after talking first)</option>
         <option value="aftercare">Aftercare and care needs</option>

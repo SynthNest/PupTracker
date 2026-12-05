@@ -20,6 +20,8 @@ public class BootReceiver extends BroadcastReceiver {
         if (Intent.ACTION_BOOT_COMPLETED.equals(a) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)
                 || Intent.ACTION_TIMEZONE_CHANGED.equals(a) || ACTION_EXACT_ALARM_CHANGED.equals(a)) {
             ReminderScheduler.rescheduleAll(context);
+            // Live notifications: start listening again after a reboot or update (allowed for these broadcasts).
+            if (Intent.ACTION_BOOT_COMPLETED.equals(a) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) LiveService.sync(context);
             MainActivity.notifyIfRunning("remindersChanged");
         }
     }

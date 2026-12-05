@@ -1,0 +1,284 @@
+package com.puptracker.app;
+
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.net.Uri;
+import android.os.Build;
+import android.util.Log;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Calendar;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Live notifications: what happens to a partner's sync while the app is closed.
+ * <ul>
+ *   <li>The partner's data is kept in an inbox file and merged by the web app when it next opens.</li>
+ *   <li>The partner gets our last saved copy of the shared data back (the "snapshot"), so their sync
+ *       completes normally.</li>
+ *   <li>Each alert the partner's app attached (a click, note, request, red check-in...) becomes one
+ *       notification. Alert ids are remembered, so nothing is shown twice, including alerts the open app
+ *       already showed itself.</li>
+ * </ul>
+ */
+final class LiveAlerts {
+    private static final String TAG = "PupLive";
+    static final String PREFS = "pup_live";
+    private static final String SEEN = "pup_live_seen";
+    static final String CH_PARTNER = "partner";
+    static final String CH_CLICKS = "clicks";
+    static final String CH_QUIET = "partner_quiet";
+    static final String CH_LIVE = "live";
+    private static final String INBOX = "live-inbox.json";
+    private static final String SNAPSHOT = "live-snapshot.json";
+    private static final Pattern ALERT_ID = Pattern.compile("^[A-Za-z0-9:_-]{1,160}$");
+    private static final Pattern HHMM = Pattern.compile("^([01]\\d|2[0-3]):([0-5]\\d)$");
+    private static final long SEEN_TTL_MS = 3L * 24 * 3600 * 1000;
+    private static final int CLICK_NOTIFICATION = 7201;
+    private static final Object FILES = new Object();
+
+    private LiveAlerts() { }
+
+    static SharedPreferences prefs(Context c) { return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
+
+    static boolean isOn(Context c) { return prefs(c).getBoolean("on", false); }
+
+    /** From the web app: { on, privacy, sound, quietEnabled, quietStart, quietEnd, partnerName }. */
+    static void configure(Context c, String json) {
+        try {
+            JSONObject o = new JSONObject(json);
+            String qs = o.optString("quietStart", "22:00"), qe = o.optString("quietEnd", "07:00");
+            prefs(c).edit()
+                    .putBoolean("on", o.optBoolean("on", false))
+                    .putBoolean("detailed", "detailed".equals(o.optString("privacy")))
+                    .putBoolean("soundOff", "off".equals(o.optString("sound")))
+                    .putBoolean("quietEnabled", o.optBoolean("quietEnabled", false))
+                    .putString("quietStart", HHMM.matcher(qs).matches() ? qs : "22:00")
+                    .putString("quietEnd", HHMM.matcher(qe).matches() ? qe : "07:00")
+                    .putString("partnerName", ReminderScheduler.trim(o.optString("partnerName", ""), 32))
+                    .apply();
+            if (!o.optBoolean("on", false)) { synchronized (FILES) { new File(c.getFilesDir(), SNAPSHOT).delete(); } }
+        } catch (JSONException ignored) { }
+    }
+
+    static void setSnapshot(Context c, String json) {
+        if (!isOn(c)) return;
+        synchronized (FILES) { writeFile(c, SNAPSHOT, json); }
+    }
+
+    /** The partner's latest data received while the app was closed, or "" (and the inbox is emptied). */
+    static String takeInbox(Context c) {
+        synchronized (FILES) {
+            File f = new File(c.getFilesDir(), INBOX);
+            String s = readFile(f);
+            f.delete();
+            return s == null ? "" : s;
+        }
+    }
+
+    static String receiveInBackground(Context c, String payloadJson) throws IOException {
+        if (!isOn(c)) throw new IOException("not listening");
+        String snapshot;
+        synchronized (FILES) { snapshot = readFile(new File(c.getFilesDir(), SNAPSHOT)); }
+        if (snapshot == null) throw new IOException("no snapshot yet");
+        JSONObject p;
+        try { p = new JSONObject(payloadJson); } catch (JSONException e) { throw new IOException("bad payload"); }
+        if (!p.optString("format").startsWith("pup-tracker-sync-")) throw new IOException("bad payload");
+        // Each payload carries the partner's whole shared state, so the newest one is all we need to keep.
+        synchronized (FILES) { writeFile(c, INBOX, payloadJson); }
+        handleAlerts(c, p.optJSONArray("alerts"), true);
+        return snapshot;
+    }
+
+    /** Remember the alerts in a payload without showing them (the open app announces them itself). */
+    static void markSeen(Context c, String payloadJson) {
+        if (payloadJson == null || payloadJson.isEmpty()) return;
+        try { handleAlerts(c, new JSONObject(payloadJson).optJSONArray("alerts"), false); }
+        catch (JSONException ignored) { }
+    }
+
+    private static void handleAlerts(Context c, JSONArray alerts, boolean show) {
+        if (alerts == null) return;
+        SharedPreferences seen = c.getSharedPreferences(SEEN, Context.MODE_PRIVATE);
+        SharedPreferences.Editor ed = seen.edit();
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, ?> e : seen.getAll().entrySet()) {
+            Object v = e.getValue();
+            if (!(v instanceof Long) || now - (Long) v > SEEN_TTL_MS) ed.remove(e.getKey());
+        }
+        for (int i = 0; i < alerts.length() && i < 40; i++) {
+            JSONObject a = alerts.optJSONObject(i);
+            if (a == null) continue;
+            String id = a.optString("id", "");
+            if (!ALERT_ID.matcher(id).matches() || seen.contains(id)) continue;
+            ed.putLong(id, now);
+            if (show) post(c, id, a.optString("kind", ""), ReminderScheduler.trim(a.optString("title", ""), 80), ReminderScheduler.trim(a.optString("text", ""), 160));
+        }
+        ed.apply();
+    }
+
+    // ----------------------------------------------------------------- notifications
+
+    static void ensureChannels(Context c) {
+        if (Build.VERSION.SDK_INT < 26) return;
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        if (nm == null) return;
+        if (nm.getNotificationChannel(CH_PARTNER) == null) {
+            NotificationChannel ch = new NotificationChannel(CH_PARTNER, c.getString(R.string.channel_partner), NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription(c.getString(R.string.channel_partner_description));
+            ch.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+            nm.createNotificationChannel(ch);
+        }
+        if (nm.getNotificationChannel(CH_CLICKS) == null) {
+            NotificationChannel ch = new NotificationChannel(CH_CLICKS, c.getString(R.string.channel_clicks), NotificationManager.IMPORTANCE_HIGH);
+            ch.setDescription(c.getString(R.string.channel_clicks_description));
+            ch.setSound(clickerUri(c), new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+            ch.enableVibration(true);
+            ch.setVibrationPattern(new long[]{0, 45, 90, 45});
+            ch.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+            nm.createNotificationChannel(ch);
+        }
+        if (nm.getNotificationChannel(CH_QUIET) == null) {
+            NotificationChannel ch = new NotificationChannel(CH_QUIET, c.getString(R.string.channel_quiet), NotificationManager.IMPORTANCE_LOW);
+            ch.setDescription(c.getString(R.string.channel_quiet_description));
+            ch.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+            nm.createNotificationChannel(ch);
+        }
+        if (nm.getNotificationChannel(CH_LIVE) == null) {
+            NotificationChannel ch = new NotificationChannel(CH_LIVE, c.getString(R.string.channel_live), NotificationManager.IMPORTANCE_MIN);
+            ch.setDescription(c.getString(R.string.channel_live_description));
+            ch.setShowBadge(false);
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    static Uri clickerUri(Context c) { return Uri.parse("android.resource://" + c.getPackageName() + "/" + R.raw.clicker); }
+
+    static boolean canNotify(Context c) {
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null || (Build.VERSION.SDK_INT >= 24 && !nm.areNotificationsEnabled())) return false;
+        return Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    static PendingIntent openApp(Context c, int requestCode) {
+        Intent open = new Intent(c, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        return PendingIntent.getActivity(c, requestCode, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    @SuppressWarnings("deprecation")
+    static Notification.Builder builder(Context c, String channel) {
+        return Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(c, channel) : new Notification.Builder(c);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void post(Context c, String id, String kind, String title, String text) {
+        if (!canNotify(c)) return;
+        ensureChannels(c);
+        SharedPreferences p = prefs(c);
+        boolean click = "click".equals(kind);
+        boolean urgent = "checkin".equals(kind);  // yellow and red check-ins always make a sound
+        boolean quiet = !urgent && inQuietHours(p);
+        String channel = quiet ? CH_QUIET : click ? CH_CLICKS : CH_PARTNER;
+        String app = c.getString(R.string.app_name);
+        String partner = p.getString("partnerName", "");
+        String genericText = click ? c.getString(R.string.live_generic_click) : c.getString(R.string.live_generic, partner.isEmpty() ? c.getString(R.string.your_partner) : partner);
+        boolean detailed = p.getBoolean("detailed", false);
+        String shownTitle = detailed && !title.isEmpty() ? title : app;
+        String shownText = detailed ? (text.isEmpty() ? (click ? c.getString(R.string.live_generic_click) : "") : text) : genericText;
+
+        Notification publicVersion = builder(c, channel).setSmallIcon(R.drawable.ic_stat_paw)
+                .setContentTitle(app).setContentText(genericText).build();
+        Notification.Builder nb = builder(c, channel)
+                .setSmallIcon(R.drawable.ic_stat_paw)
+                .setColor(0xFFE6A4EF)
+                .setContentTitle(shownTitle)
+                .setContentText(shownText)
+                .setStyle(new Notification.BigTextStyle().bigText(shownText))
+                .setCategory(Notification.CATEGORY_MESSAGE)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(publicVersion)
+                .setAutoCancel(true)
+                .setContentIntent(openApp(c, 1));
+        if (Build.VERSION.SDK_INT < 26) {
+            nb.setPriority(quiet ? Notification.PRIORITY_LOW : Notification.PRIORITY_HIGH);
+            if (!quiet) {
+                if (click && !p.getBoolean("soundOff", false)) nb.setSound(clickerUri(c)); else if (!click) nb.setDefaults(Notification.DEFAULT_SOUND);
+                nb.setVibrate(new long[]{0, 45, 90, 45});
+            }
+        }
+        // Clicks replace each other (a burst of clicks is one notification); everything else stacks.
+        int nid = click ? CLICK_NOTIFICATION : 7300 + (id.hashCode() & 0x3ff);
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        try {
+            nm.notify(nid, nb.build());
+            Set<String> posted = new HashSet<>(p.getStringSet("posted", new HashSet<>()));
+            posted.add(String.valueOf(nid));
+            p.edit().putStringSet("posted", posted).apply();
+        } catch (SecurityException e) { Log.w(TAG, "notify blocked"); }
+    }
+
+    /** When the app opens, the partner notifications it would repeat are cleared. */
+    static void clearPosted(Context c) {
+        SharedPreferences p = prefs(c);
+        Set<String> posted = p.getStringSet("posted", null);
+        if (posted == null || posted.isEmpty()) return;
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        for (String s : posted) { try { nm.cancel(Integer.parseInt(s)); } catch (NumberFormatException ignored) { } }
+        p.edit().remove("posted").apply();
+    }
+
+    static boolean inQuietHours(SharedPreferences p) {
+        if (!p.getBoolean("quietEnabled", false)) return false;
+        int start = minutes(p.getString("quietStart", "22:00")), end = minutes(p.getString("quietEnd", "07:00"));
+        Calendar cal = Calendar.getInstance();
+        int now = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
+        return start == end ? false : start < end ? now >= start && now < end : now >= start || now < end;
+    }
+
+    private static int minutes(String hhmm) {
+        try { return Integer.parseInt(hhmm.substring(0, 2)) * 60 + Integer.parseInt(hhmm.substring(3, 5)); }
+        catch (Exception e) { return 0; }
+    }
+
+    // ----------------------------------------------------------------- files
+
+    private static void writeFile(Context c, String name, String content) {
+        File dir = c.getFilesDir(), tmp = new File(dir, name + ".tmp");
+        try (OutputStream out = new FileOutputStream(tmp)) {
+            out.write(content.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) { tmp.delete(); return; }
+        if (!tmp.renameTo(new File(dir, name))) tmp.delete();
+    }
+
+    private static String readFile(File f) {
+        if (!f.exists()) return null;
+        try (InputStream in = new FileInputStream(f)) {
+            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            byte[] chunk = new byte[16384];
+            int n;
+            while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+            return buf.toString("UTF-8");
+        } catch (IOException e) { return null; }
+    }
+}

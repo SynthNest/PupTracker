@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v1.5.0)
+# Pup Tracker — Android (v1.6.0)
 
 A puppy-themed routine tracker for one person or two partners. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Two phones can pair and sync directly
@@ -9,6 +9,15 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
   - the **owner** sets up tasks and rewards, sees the pup's day, points and check-ins on the home screen, answers requests, gives agreed consequences, and can deduct points within an allowance the pup agreed to;
   - the **pup** earns the points, completes tasks and sends **requests** (a reward, permission, attention, or a task change). The pup can always pause, call red, decline a consequence, withdraw agreement, or unlink.
   - On your own, you can do everything. Paired phones with the same role keep equal controls.
+- **Clicker:**
+  - The owner taps **🔔 Click** on the home screen to click the pup through the phone. Quick taps add up (×2, ×3…). A click can also go with a kind note and bonus points: tick "Send a click with it" in Connect.
+  - The pup's phone plays the clicker, buzzes and shows who clicked. With Live notifications on, this works even while the app is closed or the phone is locked.
+  - The pup can **click themselves** for a price both agreed in Agreements ("Self-click price", 0–50 points per click). On your own, self-clicks are free.
+  - Nobody can be clicked while they're paused.
+- **Live notifications** (optional, in Settings): your partner's clicks, notes, requests, answers, consequences, deductions, new tasks, proposed agreements and yellow/red check-ins arrive as phone notifications, even with the app closed.
+  - The phone keeps listening for the partner on the local Wi-Fi, so Android shows a small permanent "Live notifications are on" notification and it uses a little battery.
+  - Works only on the same Wi-Fi. The notification text follows your privacy setting, and quiet hours make them silent (except yellow and red).
+- **Navigation:** a bar at the bottom with Tasks, Rewards, Connect, Agreements, and More (Progress, Together, Settings).
 - **Avatars:** pick a premade look (owner looks such as 👑 🦁 🐉 🗝️, or pup looks), a style (a collar for pups or a glowing ring for owners by default), a colour and a small badge. You can also **use your own photo**: it is picked with Android's photo picker (no storage permission), cropped to a small square on the phone, and shared only with your paired partner.
 - **Separate points:** every point belongs to one person. In owner/pup mode only the pup earns and spends points.
 - **Tasks:** create, edit and delete tasks with a due date and time, points and a note. Input is validated, and titles and notes are shown as plain text.
@@ -104,10 +113,11 @@ Some networks block devices from talking to each other, such as guest Wi-Fi with
 ## Requirements and limitations
 - Android 6.0 (API 23) or newer, with an up-to-date **Android System WebView** (Chrome 80 or newer recommended). If the WebView is too old, the app shows a message asking you to update it.
 - Reminders arrive at the exact minute where Android allows it. On Android 14 and newer, that needs **Alarms & reminders** to be allowed for the app; Settings in the app shows a button for it. Without it, reminders can be a minute or two late.
-- Sync only happens while both apps are open on the same network. There is no background or internet sync.
+- Sync only happens on the same network, and only while both apps are open, unless the receiving phone has Live notifications on. There is no internet sync. With Live notifications, the phone in the background answers with the data it had when it was last open, and catches up when you open it.
+- Live notifications can be delayed while a phone is in deep sleep. Some phones (Samsung especially) stop background apps unless the app's Battery setting is "Unrestricted".
 - Due times follow the phone's local time. If the time zone changes, reminders move to the same local time automatically, even while the app is closed.
 - Only English is available; the UI strings are not yet set up for translation.
-- Both paired phones must run the same version. From 1.4 the sync format changed, so a 1.4 phone refuses to sync with 1.3 or older and says so.
+- Both paired phones must run the same version. The sync format changed in 1.4 and again in 1.6: a 1.6 phone refuses to sync with 1.5 or older and says so.
 
 See `PHONE_TESTING.md` for installing on real phones and a test checklist, and `CLAUDE_HANDOFF_AND_TEST_PLAN.md` for the architecture, data model, security model and test results.
 

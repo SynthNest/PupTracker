@@ -1046,3 +1046,101 @@ test("the owner's look and photo survive backup and reach the partner; bad photo
   assert.equal(v.data.members["d-a"].photo, "");
   assert.equal(v.data.members["d-a"].avatar, "🐶");
 });
+
+// ------------------------------------------------------------ clicker, self-click price, live alerts
+
+test("clicks: the owner clicks the pup, with or without a note; never the other way, never while paused", () => {
+  const { owner, pup } = ownerPup();
+  assert.equal(C.sendNote(owner, { clicks: 0, text: "" }, O("2026-03-01T10:00")).ok, false, "an empty note needs a click");
+  assert.equal(C.sendNote(owner, { clicks: 21 }, O("2026-03-01T10:00")).ok, false, "at most 20 at once");
+  const c = C.sendNote(owner, { clicks: 3, emoji: "🐾" }, O("2026-03-01T10:00"));
+  assert.ok(c.ok, JSON.stringify(c.errors));
+  assert.equal(c.note.clicks, 3); assert.equal(c.note.text, ""); assert.equal(c.note.to, "d-b");
+  assert.ok(C.sendNote(owner, { clicks: 1, text: "Good pup", points: 5 }, O("2026-03-01T10:01")).ok);
+  const no = C.sendNote(pup, { clicks: 1 }, P("2026-03-01T10:02"));
+  assert.equal(no.ok, false); assert.match(no.errors[0].message, /owner to the pup/);
+  syncBoth(owner, pup, at("2026-03-01T10:03"));
+  const got = pup.notes.filter((n) => n.clicks);
+  assert.deepEqual(got.map((n) => n.clicks).sort(), [1, 3]);
+  assert.equal(C.foldLedger(pup.ledger, "d-b").balance, 5);
+  // A paused pup isn't clicked.
+  pup.settings.paused = true; C.touchMember(pup, at("2026-03-01T10:04"));
+  syncBoth(owner, pup, at("2026-03-01T10:05"));
+  assert.match(C.sendNote(owner, { clicks: 1 }, O("2026-03-01T10:06")).errors[0].message, /taking a break/);
+  assert.ok(C.sendNote(owner, { text: "Rest well" }, O("2026-03-01T10:06")).ok, "plain notes still work");
+  // Backups keep clicks; a broken click count is refused.
+  const back = JSON.parse(JSON.stringify(C.serializeBackup(owner, 1)));
+  assert.ok(C.parseBackup(JSON.stringify(back), O("2026-03-01T10:07")).ok);
+  back.data.notes.find((n) => n.clicks).clicks = 99;
+  assert.equal(C.parseBackup(JSON.stringify(back), O("2026-03-01T10:07")).ok, false);
+});
+
+test("self-clicks cost the agreed price; the owner sets nothing alone; solo self-clicks are free", () => {
+  const { owner, pup } = ownerPup();
+  assert.match(C.canSelfClick(pup, at("2026-03-01T10:00")).reason, /Agree a self-click price/);
+  assert.equal(C.canSelfClick(owner, at("2026-03-01T10:00")).ok, false);
+  C.sendNote(owner, { text: "Treat", points: 12 }, O("2026-03-01T10:00"));
+  const g = C.saveAgreement(owner, null, { kind: "selfclick", title: "Self-clicks", points: 5 }, O("2026-03-01T10:01")).agreement;
+  syncBoth(owner, pup, at("2026-03-01T10:02"));
+  assert.equal(C.canSelfClick(pup, at("2026-03-01T10:03")).ok, false, "not agreed by the pup yet");
+  C.respondAgreement(pup, g.id, true, P("2026-03-01T10:03"));
+  syncBoth(owner, pup, at("2026-03-01T10:04"));
+  assert.equal(C.canSelfClick(pup, at("2026-03-01T10:05")).cost, 5);
+  assert.ok(C.selfClick(pup, P("2026-03-01T10:05")).ok);
+  assert.ok(C.selfClick(pup, P("2026-03-01T10:06")).ok);
+  assert.equal(C.foldLedger(pup.ledger, "d-b").balance, 2);
+  assert.match(C.selfClick(pup, P("2026-03-01T10:07")).errors[0].message, /need 3 more/);
+  syncBoth(owner, pup, at("2026-03-01T10:08"));
+  assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 2, "the owner sees the spend");
+  // Withdrawing the agreement stops it.
+  C.respondAgreement(pup, g.id, false, P("2026-03-01T10:09"));
+  assert.equal(C.canSelfClick(pup, at("2026-03-01T10:10")).ok, false);
+  // On your own it's free and nothing is charged.
+  const solo = C.createState({ now: at("2026-03-01T09:00"), deviceId: "d-s", empty: true });
+  const r = C.selfClick(solo, as("d-s", "2026-03-01T10:00"));
+  assert.ok(r.ok); assert.equal(r.cost, 0); assert.equal(solo.ledger.length, 0);
+});
+
+test("live alerts: what this phone did for the partner in the last day, once each", () => {
+  const { owner, pup } = ownerPup();
+  owner.profile.name = "Alex";
+  C.sendNote(owner, { clicks: 2, text: "Good" }, O("2026-03-01T10:00"));
+  C.sendNote(owner, { text: "Proud of you", emoji: "💖", points: 3 }, O("2026-03-01T10:01"));
+  const t = C.addTask(owner, task("Fetch"), O("2026-03-01T10:02"));
+  assert.ok(t.ok);
+  C.saveAgreement(owner, null, { kind: "selfclick", title: "Self-clicks", points: 2 }, O("2026-03-01T10:03"));
+  C.addCheckin(owner, { color: "green" }, O("2026-03-01T10:04"));
+  C.addCheckin(owner, { color: "yellow", private: true }, O("2026-03-01T10:05"));
+  const alerts = C.alertsFor(owner, "d-b", at("2026-03-01T10:10"));
+  const kinds = alerts.map((x) => x.kind).sort();
+  assert.deepEqual(kinds, ["agreement", "click", "note", "task"]);
+  const click = alerts.find((x) => x.kind === "click");
+  assert.equal(click.title, "🔔 Alex clicked you ×2"); assert.equal(click.text, "Good");
+  assert.match(alerts.find((x) => x.kind === "note").text, /\+3 pts/);
+  assert.equal(new Set(alerts.map((x) => x.id)).size, alerts.length, "ids are unique");
+  // They travel with the sync payload, and expire after a day.
+  assert.equal(C.syncPayload(owner, at("2026-03-01T10:10")).alerts.length, alerts.length);
+  assert.equal(C.alertsFor(owner, "d-b", at("2026-03-02T10:11")).length, 0);
+  // The pup's side: a request, then red.
+  syncBoth(owner, pup, at("2026-03-01T10:11"));
+  C.sendRequest(pup, { kind: "permission", text: "Stay up?" }, P("2026-03-01T10:12"));
+  C.addCheckin(pup, { color: "red" }, P("2026-03-01T10:13"));
+  const fromPup = C.alertsFor(pup, "d-a", at("2026-03-01T10:14")).map((x) => x.title);
+  assert.ok(fromPup.some((x) => /asks/.test(x)) && fromPup.some((x) => /called red/.test(x)), fromPup.join());
+  // A completed repeating task's next occurrence isn't announced as new.
+  syncBoth(owner, pup, at("2026-03-01T10:15"));
+  const rep = C.addTask(owner, { ...task("Walk"), repeat: { freq: "daily" } }, O("2026-03-01T10:16")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:17"));
+  C.completeTask(owner, rep.id, O("2026-03-01T20:30"));
+  const walks = C.alertsFor(owner, "d-b", at("2026-03-01T20:31")).filter((x) => x.kind === "task" && x.text === "Walk");
+  assert.equal(walks.length, 1);
+});
+
+test("sync format v3: older and newer partners get a clear message", () => {
+  const { a } = linked();
+  const p = JSON.parse(JSON.stringify(C.syncPayload(a, 1)));
+  p.from = "d-b";
+  assert.ok(C.validateSyncPayload(p).ok);
+  assert.match(C.validateSyncPayload({ ...p, format: "pup-tracker-sync-v2" }).errors[0], /older version/);
+  assert.match(C.validateSyncPayload({ ...p, format: "pup-tracker-sync-v4" }).errors[0], /newer version/);
+});

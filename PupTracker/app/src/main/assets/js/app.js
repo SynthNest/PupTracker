@@ -61,7 +61,33 @@
   function save(opts) {
     persist();
     pushReminders();
+    pushSnapshot();
     if (!(opts && opts.noSync)) queueAutoSync();
+  }
+
+  // ------------------------------------------------------------ live notifications (see LiveService)
+
+  /** Tell the Android side whether to keep listening while the app is closed, and how to word alerts. */
+  function pushLive() {
+    if (!native) return;
+    const s = state.settings;
+    callNative("setLive", JSON.stringify({
+      on: !!(s.live && state.partner), privacy: s.notificationPrivacy, sound: s.sound,
+      quietEnabled: s.quietEnabled, quietStart: s.quietStart, quietEnd: s.quietEnd, partnerName: state.partner ? state.partner.name : ""
+    }));
+    pushSnapshot();
+  }
+  let snapshotTimer = null;
+  /** While the app is closed, the partner's syncs are answered with this copy of our shared data. */
+  function pushSnapshot() {
+    if (!native || !state.settings.live || !state.partner) return;
+    clearTimeout(snapshotTimer);
+    snapshotTimer = setTimeout(() => callNative("setSnapshot", JSON.stringify(C.syncPayload(state, Date.now()))), 1500);
+  }
+  /** What the partner sent while the app was closed: merge it now. */
+  function takeInbox() {
+    const text = callNative("takeInbox");
+    if (typeof text === "string" && text) mergeIncoming(text, { away: true });
   }
 
   function pushReminders() {
@@ -245,6 +271,7 @@
       : state.profile.role === "organizer" && !state.partner ? `Pair with your ${pupWord().toLowerCase()} in Together to start overseeing.`
       : "Small steps count. Celebrate what gets done.";
     renderOverview(r);
+    renderClicker(r);
     const paired = !!(state.partner && syncStatus.paired);
     $("#status-text").textContent = state.settings.paused ? "PAUSED" : paired ? `PAIRED WITH ${state.partner.name.toUpperCase()}` : "ON THIS DEVICE";
     $("#status-pill").classList.toggle("paused", !!state.settings.paused);
@@ -275,6 +302,58 @@
       <span>${last ? `<span class="light-dot ${last.color}" aria-hidden="true"></span> ${esc(COLOR_LABEL[last.color])} <span class="muted tiny">${esc(fmtWhen(last.at))}</span>` : `<span class="muted">No check-in yet</span>`}</span></div>
       <div class="row wrap">${waiting ? `<button class="primary small" id="overview-requests">🙋 ${waiting} request${waiting > 1 ? "s" : ""} waiting</button>` : `<span class="muted tiny">No requests waiting.</span>`}${open ? ` <span class="chip-soft">${open} open consequence${open > 1 ? "s" : ""}</span>` : ""}</div>`;
   }
+
+  // ------------------------------------------------------------ clicker
+
+  function renderClicker(r) {
+    const row = $("#clicker-row");
+    const paired = !!state.partner;
+    const canSend = paired && !(r.mode === "owner-pup" && !iAmOwner());
+    const showSelf = !iAmOwner();
+    if (!canSend && !showSelf) { row.hidden = true; return; }
+    const self = C.canSelfClick(state, Date.now());
+    row.hidden = false;
+    row.innerHTML = (canSend ? `<button class="primary clicker-btn" id="click-send">${clickBurst ? `🔔 ×${clickBurst}` : `🔔 Click ${esc(personName(state.partner.deviceId))}`}</button>` : "")
+      + (showSelf ? `<button class="secondary clicker-btn" id="click-self"${self.ok ? "" : ` aria-disabled="true"`}>🔔 Click myself${self.cost ? ` · ${self.cost} pts` : ""}</button>` : "")
+      + (showSelf && !self.ok ? `<p class="muted tiny">${esc(self.reason)}</p>` : "");
+  }
+
+  let clickBurst = 0, clickTimer = null;
+  /** Quick taps add up (×2, ×3…) and go out together a moment after the last tap. */
+  function tapClick() {
+    const why = C.canClick(state);
+    if (why) { toast(why); return; }
+    clickBurst = Math.min(C.LIMITS.clicks, clickBurst + 1);
+    if (state.settings.sound !== "off") playSound("clicker");
+    const b = $("#click-send"); if (b) b.textContent = `🔔 ×${clickBurst}`;
+    clearTimeout(clickTimer);
+    clickTimer = setTimeout(sendClicks, 1200);
+  }
+  function sendClicks() {
+    const n = clickBurst; clickBurst = 0;
+    if (!n) return;
+    const res = C.sendNote(state, { clicks: n, text: "", emoji: "🐾" }, ctx());
+    if (!res.ok) { toast(res.errors[0].message); renderAll(); return; }
+    persist(); pushReminders(); pushSnapshot(); renderAll();
+    toast(`🔔 Clicked ${personName(state.partner.deviceId)}${n > 1 ? ` ×${n}` : ""}`);
+    syncSoon();
+  }
+  function selfClick() {
+    const res = C.selfClick(state, ctx());
+    if (!res.ok) { toast(res.errors[0].message); return; }
+    playSound("clicker"); buzz(1);
+    if (res.cost) { save(); renderAll(); }
+    toast(res.cost ? `🔔 Click! (−${res.cost} pts)` : "🔔 Click!");
+  }
+  function buzz(n) { try { if (navigator.vibrate) navigator.vibrate(n > 1 ? [45, 90, 45] : 45); } catch (e) { /* no vibration */ } }
+  function playClicks(n) {
+    if (state.settings.sound === "off") return;
+    for (let i = 0; i < Math.min(n, 10); i++) setTimeout(() => playSound("clicker"), i * 380);
+  }
+  $("#clicker-row").addEventListener("click", (e) => {
+    if (e.target.closest("#click-send")) tapClick();
+    else if (e.target.closest("#click-self")) selfClick();
+  });
 
   function renderPartnerAlert() {
     const alert = C.partnerAlert(state, Date.now());
@@ -388,7 +467,7 @@
     "task-added": "added", "task-edited": "updated", "task-deleted": "removed", "task-completed": "completed",
     "task-reopened": "reopened", "reward-added": "added the reward", "reward-edited": "updated the reward",
     "reward-deleted": "removed the reward", "reward-redeemed": "enjoyed", "paused": "paused participation",
-    "resumed": "resumed participation", "paired": "paired with", "unpaired": "unlinked from",
+    "resumed": "resumed participation", "clicked": "clicked", "self-click": "clicked themselves", "paired": "paired with", "unpaired": "unlinked from",
     "checkin": "checked in", "praise": "sent a kind note", "agreement-added": "added the agreement",
     "agreement-edited": "changed the agreement", "agreement-agreed": "agreed to", "agreement-withdrawn": "withdrew from",
     "agreement-acknowledged": "acknowledged", "agreement-deleted": "removed the agreement",
@@ -429,26 +508,39 @@
 
   // ------------------------------------------------------------ tabs (WAI-ARIA tabs pattern)
 
-  function selectTab(id, focus) {
-    $$(".tab").forEach((t) => {
+  // Bottom bar: Tasks, Rewards, Connect, Agreements, and More (Progress, Together, Settings).
+  const MORE_TABS = { history: ["📊", "Progress"], together: ["🤝", "Together"], settings: ["⚙️", "Settings"] };
+  let currentTab = "tasks";
+  function selectTab(id, focus, scroll) {
+    currentTab = id;
+    $$("[data-tab]").forEach((t) => {
       const on = t.dataset.tab === id;
-      t.classList.toggle("active", on); t.setAttribute("aria-selected", on ? "true" : "false"); t.tabIndex = on ? 0 : -1;
-      if (on && focus) t.focus();
-      // On narrow screens the tab strip scrolls sideways: keep the chosen tab visible.
-      if (on && t.scrollIntoView) t.scrollIntoView({ block: "nearest", inline: "nearest" });
+      t.classList.toggle("active", on);
+      if (on) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current");
     });
+    const more = MORE_TABS[id];
+    $("#tab-more").classList.toggle("active", !!more);
+    $("#more-icon").textContent = more ? more[0] : "☰";
+    $("#more-label").textContent = more ? more[1] : "More";
+    closeMore();
     $$(".view").forEach((v) => { const on = v.id === id; v.classList.toggle("active", on); v.hidden = !on; });
+    if (focus) { const b = $(`[data-tab="${id}"]`); if (b && !b.closest("[hidden]")) b.focus(); else $("#tab-more").focus(); }
+    // The sections sit below the home card: bring the chosen one into view (Tasks shows the home card too).
+    if (scroll) { if (id === "tasks") window.scrollTo(0, 0); else $("#" + id).scrollIntoView({ block: "start" }); }
     if (id === "together") refreshSyncStatus();
   }
-  $(".tabs").addEventListener("click", (e) => { const t = e.target.closest("[data-tab]"); if (t) selectTab(t.dataset.tab); });
-  $(".tabs").addEventListener("keydown", (e) => {
-    const tabs = $$(".tab"), i = tabs.indexOf(document.activeElement);
-    if (i < 0) return;
-    const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
-    if (next === undefined) return;
-    e.preventDefault();
-    selectTab(tabs[(next + tabs.length) % tabs.length].dataset.tab, true);
+  function openMore() { $("#more-menu").hidden = false; $("#tab-more").setAttribute("aria-expanded", "true"); const f = $("#more-menu .more-item"); if (f) f.focus(); }
+  function closeMore() { $("#more-menu").hidden = true; $("#tab-more").setAttribute("aria-expanded", "false"); }
+  $("#bottom-nav").addEventListener("click", (e) => {
+    if (e.target.closest("#tab-more")) { if ($("#more-menu").hidden) openMore(); else closeMore(); return; }
+    const t = e.target.closest("[data-tab]"); if (t) selectTab(t.dataset.tab, false, true);
   });
+  $("#more-menu").addEventListener("click", (e) => { const t = e.target.closest("[data-tab]"); if (t) selectTab(t.dataset.tab, false, true); });
+  document.addEventListener("click", (e) => { if (!$("#more-menu").hidden && !e.target.closest("#more-menu, #tab-more")) closeMore(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#more-menu").hidden) { closeMore(); $("#tab-more").focus(); } });
+  // Hide the bar while typing, so the keyboard doesn't push it over the form.
+  document.addEventListener("focusin", (e) => { if (e.target.matches("input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select")) document.body.classList.add("typing"); });
+  document.addEventListener("focusout", () => setTimeout(() => { const a = document.activeElement; if (!a || !a.matches("input, textarea, select")) document.body.classList.remove("typing"); }, 0));
 
   // ------------------------------------------------------------ tasks
 
@@ -626,6 +718,7 @@
   function renderConnect() {
     const now = Date.now();
     $("#note-points-box").hidden = iAmPup();
+    $("#note-click-box").hidden = !state.partner || (R().mode === "owner-pup" && !iAmOwner());
     const people = [state.deviceId].concat(state.partner ? [state.partner.deviceId] : []);
     $("#checkin-people").innerHTML = people.map((id) => {
       const last = C.latestCheckin(state, id);
@@ -642,7 +735,7 @@
     $("#checkin-list").innerHTML = recent.length ? recent.map((c) => `<li><span>${esc(personName(c.by))}: ${checkinLine(c)}</span><span class="muted">${esc(fmtWhen(c.at))}${c.by === state.deviceId ? ` <button class="task-action delete" data-delete-checkin="${esc(c.id)}" aria-label="Remove this check-in">×</button>` : ""}</span></li>`).join("")
       : `<li class="muted">Check-ins show up here.</li>`;
     const notes = state.notes.filter((n) => !n.deleted).sort((a, b) => b.at - a.at).slice(0, 30);
-    $("#note-list").innerHTML = notes.length ? notes.map((n) => `<li><span><span aria-hidden="true">${esc(n.emoji)}</span> ${esc(n.text)}<br><small class="muted">From ${esc(personName(n.by))}${n.points ? ` · +${n.points} pts` : ""}</small></span><span class="muted">${esc(fmtWhen(n.at))}${n.by === state.deviceId ? ` <button class="task-action delete" data-delete-note="${esc(n.id)}" aria-label="Remove this note">×</button>` : ""}</span></li>`).join("")
+    $("#note-list").innerHTML = notes.length ? notes.map((n) => `<li><span>${n.clicks ? `<span class="click-chip">🔔${n.clicks > 1 ? ` ×${n.clicks}` : ""}</span>` : `<span aria-hidden="true">${esc(n.emoji)}</span>`} ${n.clicks && !n.text ? "Click!" : esc(n.text)}<br><small class="muted">From ${esc(personName(n.by))}${n.points ? ` · +${n.points} pts` : ""}</small></span><span class="muted">${esc(fmtWhen(n.at))}${n.by === state.deviceId ? ` <button class="task-action delete" data-delete-note="${esc(n.id)}" aria-label="Remove this note">×</button>` : ""}</span></li>`).join("")
       : `<li class="muted">No notes yet. A little praise goes a long way.</li>`;
   }
 
@@ -684,9 +777,11 @@
 
   $("#note-form").addEventListener("submit", (e) => {
     e.preventDefault(); clearErrors(e.currentTarget);
-    const res = C.sendNote(state, { text: $("#note-text").value, emoji: $("#note-emoji").value, points: $("#note-points").value }, ctx());
+    const withClick = !$("#note-click-box").hidden && $("#note-click").checked;
+    const res = C.sendNote(state, { text: $("#note-text").value, emoji: $("#note-emoji").value, points: $("#note-points").value, clicks: withClick ? 1 : 0 }, ctx());
     if (!res.ok) return showErrors(res.errors, { text: ["#note-text", "#err-note-text"], points: ["#note-points", "#err-note-points"], _: ["#note-text", "#err-note-text"] });
-    $("#note-text").value = ""; $("#note-points").value = "0";
+    $("#note-text").value = ""; $("#note-points").value = "0"; $("#note-click").checked = false;
+    if (withClick) { if (state.settings.sound !== "off") playSound("clicker"); syncSoon(); }
     playSound("chime"); toast(res.note.points ? `Note sent with +${res.note.points} pts ${res.note.emoji}` : `Note sent ${res.note.emoji}`);
     save(); renderAll();
   });
@@ -713,6 +808,7 @@
 
   const KIND_INFO = {
     rule: { title: "Rules and protocols", hint: "Counts only when both of you agree. Either of you can withdraw at any time." },
+    selfclick: { title: "Self-click price", hint: "What one self-click costs the pup (0–50 points). The pup can then click themselves from the home screen. Both of you agree, and either can withdraw." },
     deduction: { title: "Point deductions", hint: "How many points the owner may take off at once, without asking, for a broken rule. Only works while the pup agrees, and never while either of you is paused or after a yellow or red check-in. At most 3 a day." },
     consequence: { title: "Agreed consequences", hint: "Something you both agree, in advance, can follow a broken rule. Only usable when both of you agree to it. The person receiving it can always decline." },
     limit: { title: "Hard limits", hint: "A firm no. It applies straight away, and only you can change or remove it." },
@@ -755,6 +851,7 @@
       ${a.details ? `<p class="agreement-details">${esc(a.details)}</p>` : ""}
       ${a.kind === "consequence" && a.points ? `<p class="task-meta">Costs ${a.points} pts when accepted</p>` : ""}
       ${a.kind === "deduction" ? `<p class="task-meta">Up to ${a.points} pts per deduction</p>` : ""}
+      ${a.kind === "selfclick" ? `<p class="task-meta">${a.points ? `${a.points} pts per self-click` : "Self-clicks are free"}</p>` : ""}
       <p class="task-meta">${esc(status)}${st.needsReview ? ` <span class="chip-soft">Time to review</span>` : a.reviewOn ? ` · review ${esc(C.parseDateKey(a.reviewOn) ? new Date(a.reviewOn + "T00:00").toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }) : a.reviewOn)}` : ""}</p>
       <div class="task-actions">${buttons.join("")}</div>
     </article>`;
@@ -822,8 +919,8 @@
     let hint = KIND_INFO[k].hint;
     if (C.SHARED_KINDS.includes(k) && editingAgreementId) hint += " Saving a change asks your partner to agree again.";
     $("#agreement-kind-hint").textContent = hint;
-    $("#agreement-points-row").hidden = k !== "consequence" && k !== "deduction";
-    $("#agreement-points-label").textContent = k === "deduction" ? "Most points one deduction can take (1–50)" : "Points it costs when accepted (0–50)";
+    $("#agreement-points-row").hidden = k !== "consequence" && k !== "deduction" && k !== "selfclick";
+    $("#agreement-points-label").textContent = k === "deduction" ? "Most points one deduction can take (1–50)" : k === "selfclick" ? "Points per self-click (0–50)" : "Points it costs when accepted (0–50)";
   }
   $("#agreement-kind").addEventListener("change", syncKindHint);
   $("#add-agreement-open").addEventListener("click", () => openAgreementDialog(null));
@@ -1007,7 +1104,28 @@
     $("#checkin-reminder-toggle").checked = s.checkinReminder;
     $("#checkin-time").value = s.checkinTime;
     $("#checkin-time-row").hidden = !s.checkinReminder;
+    renderLive();
   }
+
+  function renderLive() {
+    const box = $("#live-panel");
+    box.hidden = !native;
+    if (!native) return;
+    const s = state.settings, paired = !!state.partner;
+    $("#live-toggle").checked = !!s.live;
+    $("#live-toggle").disabled = !paired && !s.live;
+    $("#live-status").textContent = !paired ? "Pair with your partner in Together first."
+      : s.live ? `On. ${state.partner.name}'s clicks and updates arrive as notifications while you're on the same Wi-Fi.` : "Off. Clicks and updates arrive when you open the app.";
+    $("#live-battery").hidden = !s.live;
+    $("#live-battery-hint").hidden = !s.live;
+  }
+  $("#live-toggle").addEventListener("change", (e) => {
+    state.settings.live = e.target.checked;
+    if (e.target.checked) callNative("requestNotifications");
+    settingsChanged(e.target.checked ? "Live notifications on" : "Live notifications off");
+    renderLive();
+  });
+  $("#live-battery").addEventListener("click", () => callNative("openBatterySettings"));
 
   function renderLookForm() {
     const p = state.profile, look = C.avatarLook(p, p.role);
@@ -1069,7 +1187,7 @@
 
   function settingsChanged(msg) {
     C.touchMember(state, Date.now());
-    save(); renderAll();
+    save(); renderAll(); pushLive();
     if (msg) toast(msg);
   }
 
@@ -1296,11 +1414,17 @@
       if (!await ask(`Unlink from ${name}?`, "Sharing stops right away. Each phone keeps its own copy of tasks, points and history. You don't need anyone's permission, and you can pair again anytime.", "Unlink", { danger: true })) return;
       callNative("unpair");
       state.activity.push({ id: C.newId("a"), at: Date.now(), by: state.deviceId, type: "unpaired", ref: "", text: name });
-      state.partner = null; persist(); refreshSyncStatus(); toast("Unlinked");
+      state.partner = null; persist(); refreshSyncStatus(); pushLive(); renderLive(); toast("Unlinked");
     }
   });
 
   let autoSyncTimer = 0;
+  /** Send right away (clicks): no waiting for the usual pause after changes. */
+  function syncSoon() {
+    if (!native || !state.partner || !syncStatus.paired) return;
+    if (syncBusy) queueAutoSync(); else { clearTimeout(autoSyncTimer); startSync(true); }
+  }
+
   function queueAutoSync() {
     if (!native || !state.partner || !syncStatus.paired) return;
     clearTimeout(autoSyncTimer);
@@ -1315,7 +1439,7 @@
     if (ok === false) { syncBusy = false; if (!quiet) { lastSyncMsg = "Partner's address is unknown. Enter it above."; renderTogether(); } }
   }
 
-  function mergeIncoming(payloadText) {
+  function mergeIncoming(payloadText, opts) {
     let obj;
     try { obj = JSON.parse(payloadText); } catch (e) { return { ok: false, error: "bad-json" }; }
     const v = C.validateSyncPayload(obj);
@@ -1324,16 +1448,24 @@
     const before = { alert: (C.partnerAlert(state, Date.now()) || {}).id, notes: new Set(state.notes.map((n) => n.id)), consequences: new Set(state.consequences.map((q) => q.id)),
       requests: new Map(state.requests.map((q) => [q.id, q.status])), ledger: new Set(state.ledger.map((x) => x.id)) };
     C.applyMerge(state, C.mergeShared(state, v.data), Date.now());
-    announceIncoming(before);
+    announceIncoming(before, opts || {});
     const pm = state.members[v.from];
     if (pm && state.partner && (pm.name !== state.partner.name || pm.role !== state.partner.role)) { state.partner.name = pm.name; state.partner.role = pm.role; }
     save({ noSync: true }); renderAll();
     return { ok: true };
   }
 
-  function announceIncoming(before) {
+  function announceIncoming(before, opts) {
     const alert = C.partnerAlert(state, Date.now());
     if (alert && alert.id !== before.alert) { playSound("chime"); toast(alert.color === "red" ? `${memberName(alert.by)} called red. Please check in gently.` : `${memberName(alert.by)} checked in yellow.`); return; }
+    const clicked = state.notes.filter((n) => !n.deleted && n.clicks && n.to === state.deviceId && !before.notes.has(n.id));
+    if (clicked.length) {
+      const total = clicked.reduce((s, n) => s + n.clicks, 0), last = clicked[clicked.length - 1];
+      // Clicks that arrived while the app was closed already made their sound as a notification.
+      if (!opts.away && Date.now() - last.at < 120000) { playClicks(total); buzz(total); }
+      toast(`🔔 ${memberName(last.by)} clicked you${total > 1 ? ` ×${total}` : ""}${last.text ? `: ${last.text}` : ""}${opts.away ? " while you were away" : ""}`);
+      return;
+    }
     const asked = state.requests.filter((q) => !q.deleted && q.to === state.deviceId && q.status === "pending" && !before.requests.has(q.id));
     if (asked.length) { playSound("chime"); toast(`🙋 ${memberName(asked[asked.length - 1].by)} asked: ${C.requestLabel(asked[asked.length - 1])}`); return; }
     const answered = state.requests.filter((q) => !q.deleted && q.by === state.deviceId && before.requests.get(q.id) === "pending" && (q.status === "approved" || q.status === "declined"));
@@ -1351,8 +1483,8 @@
   function handleBack() {
     const open = $$("dialog[open]");
     if (open.length) { open[open.length - 1].close(); return true; }
-    const active = $(".tab.active");
-    if (active && active.dataset.tab !== "tasks") { selectTab("tasks", true); return true; }
+    if (!$("#more-menu").hidden) { closeMore(); return true; }
+    if (currentTab !== "tasks") { selectTab("tasks", false, true); return true; }
     return false;
   }
 
@@ -1368,6 +1500,7 @@
     data = data || {};
     switch (type) {
       case "resume":
+        takeInbox();
         applyPendingActions(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync();
         break;
       case "notificationPermission":
@@ -1391,7 +1524,7 @@
         if (data.ok && typeof peer.deviceId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(peer.deviceId)) {
           state.partner = { deviceId: peer.deviceId, name: String(peer.name || "Partner").slice(0, 32), role: C.ROLES.includes(peer.role) ? peer.role : "solo", pairedAt: Date.now() };
           state.activity.push({ id: C.newId("a"), at: Date.now(), by: state.deviceId, type: "paired", ref: "", text: state.partner.name });
-          persist(); refreshSyncStatus(); toast(`Paired with ${state.partner.name} 🤝`);
+          persist(); refreshSyncStatus(); pushLive(); renderLive(); toast(`Paired with ${state.partner.name} 🤝`);
           if (data.initiator) startSync(false);
         } else {
           refreshSyncStatus();
@@ -1436,6 +1569,8 @@
   fillSettingsForm();
   renderNotifStatus();
   refreshSyncStatus();
+  takeInbox();
+  pushLive();
   applyPendingActions();
   renderAll();
   save({ noSync: true });

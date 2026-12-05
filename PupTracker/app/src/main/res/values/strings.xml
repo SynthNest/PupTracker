@@ -6,4 +6,17 @@
     <string name="generic_reminder">You have a task due 🐾</string>
     <string name="action_done">Done</string>
     <string name="action_snooze">Snooze 15 min</string>
+    <string name="channel_partner">From your partner</string>
+    <string name="channel_partner_description">Notes, requests, answers, consequences and check-ins from your partner (Live notifications)</string>
+    <string name="channel_clicks">Clicks</string>
+    <string name="channel_clicks_description">Clicks from your partner, with the clicker sound (Live notifications)</string>
+    <string name="channel_quiet">From your partner (quiet hours)</string>
+    <string name="channel_quiet_description">Your partner\'s updates during your quiet hours, without sound</string>
+    <string name="channel_live">Live notifications are on</string>
+    <string name="channel_live_description">Shown while this phone listens for your partner on your Wi-Fi</string>
+    <string name="live_on_title">Live notifications are on</string>
+    <string name="live_on_text">Listening for %1$s on your Wi-Fi</string>
+    <string name="live_generic">Something new from %1$s</string>
+    <string name="live_generic_click">🔔 Click!</string>
+    <string name="your_partner">your partner</string>
 </resources>

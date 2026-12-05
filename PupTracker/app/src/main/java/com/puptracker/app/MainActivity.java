@@ -46,7 +46,7 @@ import java.util.regex.Pattern;
  * Only pages from file:///android_asset/ are ever loaded; every other navigation or request is
  * blocked, so the bridge is never reachable from remote content.
  */
-public class MainActivity extends Activity implements LanSync.Listener {
+public class MainActivity extends Activity {
     static final String ASSET_ROOT = "file:///android_asset/";
     private static final int REQ_NOTIFICATIONS = 41;
     private static final int REQ_SAVE = 51;
@@ -59,6 +59,15 @@ public class MainActivity extends Activity implements LanSync.Listener {
 
     private WebView webView;
     private LanSync lanSync;
+
+    /** The visible app, for routing sync events (null when none). */
+    static MainActivity currentActivity() { return current.get(); }
+
+    /** The app in front with its page loaded: partner syncs merge here; otherwise Live notifications handle them. */
+    static MainActivity resumedActivity() {
+        MainActivity a = current.get();
+        return a != null && a.resumed && a.pageTrusted && a.webView != null ? a : null;
+    }
 
     /** For instrumentation tests only. */
     WebView webViewForTest() { return webView; }
@@ -78,7 +87,7 @@ public class MainActivity extends Activity implements LanSync.Listener {
         super.onCreate(savedInstanceState);
         current = new WeakReference<>(this);
         ReminderReceiver.ensureChannel(this);
-        lanSync = new LanSync(this, this, BuildConfig.DEBUG);
+        lanSync = SyncHub.lanSync(this);
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF17111F);
@@ -140,6 +149,8 @@ public class MainActivity extends Activity implements LanSync.Listener {
         resumed = true;
         current = new WeakReference<>(this);
         lanSync.onForeground();
+        LiveAlerts.clearPosted(this);
+        LiveService.sync(this);
         sendEvent("resume", new JSONObject());
     }
 
@@ -150,8 +161,10 @@ public class MainActivity extends Activity implements LanSync.Listener {
     }
 
     @Override protected void onDestroy() {
-        lanSync.shutdown();
-        if (webView != null) { webView.removeJavascriptInterface("AndroidBridge"); webView.destroy(); }
+        // The LanSync itself lives on (SyncHub) so Live notifications can keep listening.
+        pageTrusted = false;
+        if (webView != null) { webView.removeJavascriptInterface("AndroidBridge"); webView.destroy(); webView = null; }
+        if (current.get() == this) current = new WeakReference<>(null);
         super.onDestroy();
     }
 
@@ -236,10 +249,8 @@ public class MainActivity extends Activity implements LanSync.Listener {
 
     // ----------------------------------------------------------------- LanSync.Listener
 
-    @Override public void onSyncEvent(String type, JSONObject data) { sendEvent(type, data); }
-
     /** Runs the web app's merge on the UI thread and waits for the merged payload. */
-    @Override public String mergeFromPartner(String payloadJson) throws Exception {
+    String mergeInPage(String payloadJson) throws Exception {
         final CountDownLatch done = new CountDownLatch(1);
         final AtomicReference<String> result = new AtomicReference<>();
         final String js = "window.PupApp ? PupApp.handleSyncRequest(" + JSONObject.quote(payloadJson) + ") : null";
@@ -365,6 +376,35 @@ public class MainActivity extends Activity implements LanSync.Listener {
                     try { startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), REQ_PHOTO); }
                     catch (ActivityNotFoundException ignored) { }
                 }
+            });
+        }
+
+        // ------------------------------------------------------------- Live notifications
+
+        /** json = { on, privacy, sound, quietEnabled, quietStart, quietEnd, partnerName } */
+        @JavascriptInterface public void setLive(String json) {
+            if (!trusted() || json == null || json.length() > 4000) return;
+            LiveAlerts.configure(MainActivity.this, json);
+            runOnUiThread(() -> LiveService.sync(MainActivity.this));
+        }
+
+        /** Our shared data as a sync payload, used to answer the partner while the app is closed. */
+        @JavascriptInterface public void setSnapshot(String json) {
+            if (!trusted() || json == null || json.length() > com.puptracker.app.sync.SyncProtocol.MAX_FRAME / 2) return;
+            final String copy = json;
+            new Thread(() -> LiveAlerts.setSnapshot(MainActivity.this, copy), "live-snapshot").start();
+        }
+
+        @JavascriptInterface public String takeInbox() { return trusted() ? LiveAlerts.takeInbox(MainActivity.this) : ""; }
+
+        @JavascriptInterface public boolean isLiveListening() { return trusted() && lanSync.isListening(); }
+
+        /** Battery settings, so Android doesn't put the listening service to sleep. */
+        @JavascriptInterface public void openBatterySettings() {
+            if (!trusted()) return;
+            runOnUiThread(() -> {
+                Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()));
+                try { startActivity(i); } catch (ActivityNotFoundException ignored) { }
             });
         }
 

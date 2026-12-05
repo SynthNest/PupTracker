@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.5.0 (`versionCode 8`)
+**Project snapshot:** v1.6.0 (`versionCode 9`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -264,6 +264,37 @@ To build in Android Studio, open the `PupTracker` folder and run **Build → Bui
   - Browser: a hidden file input, then `createImageBitmap` and a canvas do the same crop.
 - **Sync:** `members[id]` now carries `collar`, `frame`, `badge` and `photo` (about 4–10 KB). `cleanMembers` drops anything invalid. The sync format is unchanged: a 1.4 phone just shows the default avatar for looks it doesn't know.
 
+### 4.8e Clicker, Live notifications and the bottom bar (v1.6)
+- **Clicks** are notes with `clicks` (1–20), so they sync, merge and show in the notes list with no new list. `sendNote` accepts an empty text when `clicks > 0`.
+  - `canClick`: needs a partner. In owner/pup mode only the owner clicks. A paused receiver can't be clicked.
+  - The home screen batches quick taps (1.2 s after the last one) into one note, then calls `syncSoon()`, skipping the usual 4 s wait.
+  - On the receiving phone, `announceIncoming` plays the clicker n times (at most 10), vibrates (`VIBRATE`) and shows a toast. Clicks merged from the Live inbox (`opts.away`) don't replay the sound.
+- **Self-clicks:** agreement kind `selfclick` (shared, both must agree). Its `points` (0–50) is the price of one self-click.
+  - `canSelfClick` and `selfClick`: the owner can't self-click. In owner/pup mode a pup needs an active agreement. Solo, or equals without an agreement, it's free and nothing is logged.
+  - A paid self-click adds a ledger entry `l-sc-…` (`adjust`, negative points) and an activity entry.
+- **Partner alerts:** `alertsFor(state, partnerId, now)` lists, newest first and at most 40, what this phone did for the partner in the last 24 h:
+  - notes and clicks;
+  - pending requests, and answers to the partner's requests;
+  - consequences given, and answers to the partner's consequences;
+  - deductions;
+  - yellow and red check-ins (never private ones);
+  - new tasks assigned to the partner (the first task of a series only, not later repeats);
+  - shared agreements waiting for the partner.
+
+  Each alert has a stable `id` (e.g. `n:<noteId>`, `ra:<requestId>:<status>`). `syncPayload` adds them as a top-level `alerts` array, which the web app's validation ignores.
+- **Live notifications** (`settings.live`, per phone; Android only):
+  - `AndroidBridge.setLive` stores the on/off switch, privacy, sound and quiet hours in prefs `pup_live`, and starts or stops `LiveService`.
+  - `LiveService` is a foreground service (`connectedDevice` type; `FOREGROUND_SERVICE_CONNECTED_DEVICE` plus `CHANGE_NETWORK_STATE`/`CHANGE_WIFI_MULTICAST_STATE`). It shows a minimum-importance "Live notifications are on" notification and calls `LanSync.setBackgroundListening(true)`, so the server and mDNS keep running after `onPause`. It is started from `onResume`, from `setLive`, and from `BootReceiver` (boot and package replaced), and restarts as `START_STICKY`.
+  - `LanSync` now belongs to the process (`SyncHub.lanSync`). `SyncHub.mergeFromPartner` hands the payload to the page when the activity is resumed (`MainActivity.mergeInPage`). Otherwise `LiveAlerts.receiveInBackground` takes it.
+  - `receiveInBackground` keeps the newest partner payload as `files/live-inbox.json` (each payload is the partner's full shared state). It replies with `files/live-snapshot.json`, our last payload, which the page pushes 1.5 s after each save. Then it posts one notification per unseen alert.
+  - Alerts are posted on channels `clicks` (clicker sound from `res/raw/clicker.mp3`, vibration), `partner`, and `partner_quiet` (during quiet hours; yellow and red ignore quiet hours). The text follows `notificationPrivacy`: generic shows "Something new from Alex" or "🔔 Click!".
+  - Seen alert ids are kept for 3 days in prefs `pup_live_seen`. Ids in payloads handled while the app is open (and in our own sync replies) are marked seen without a notification, so nothing is announced twice.
+  - On resume the page calls `takeInbox()` and merges it, and `LiveAlerts.clearPosted` removes the partner notifications.
+- **Sync format** is now `pup-tracker-sync-v3`, because older phones reject clicks with empty text and the `selfclick` kind. v1 and v2 get "older version"; a higher version gets "newer version".
+- **Navigation:** a fixed bottom bar (`#bottom-nav`) with Tasks, Rewards, Connect, Agreements and More. More opens `#more-menu` with Progress (`#tab-history`), Together and Settings.
+  - The More button shows the current More section, and buttons use `aria-current="page"`. `handleBack` closes the menu first.
+  - Choosing a section scrolls to it (Tasks scrolls to the top). The bar hides while a text field has focus, and toasts sit above it.
+
 ### 4.9 Persistence and migration
 - State is stored under `localStorage["pup_state_v2"]` with `schemaVersion 2`.
 - On first run, the v1 keys (`pup_tasks`, `pup_settings`, `pup_points`) are migrated to v2. The aggregate v1 points become one `adjust` ledger entry. The v1 keys are left in place.
@@ -300,7 +331,7 @@ See §6 for the design decision and §7 for the security model.
   profile:  { name, role: "solo"|"organizer"|"participant", avatar, collar, theme,
               frame: "auto"|"collar"|"ring"|"plain", badge, photo: "" | "data:image/jpeg;base64,…" },
   settings: { sound, volume, notifications, leadMinutes, quietEnabled, quietStart, quietEnd,
-              notificationPrivacy: "generic"|"detailed", paused, pausedAt },
+              notificationPrivacy: "generic"|"detailed", paused, pausedAt, live: boolean /* v1.6 */ },
   tasks: [{ id, seriesId, title, due: "YYYY-MM-DDTHH:MM", points, note,
             repeat: { freq: "none"|"daily"|"weekdays"|"weekly"|"monthly", interval, days: [0-6], until },
             createdAt, updatedAt, updatedBy, deleted }],
@@ -312,7 +343,7 @@ See §6 for the design decision and §7 for the security model.
   // v1.2 additions (optional in backups and sync payloads, so v1.1 data and partners still work):
   checkins:   [{ id, at, by, color: "green"|"yellow"|"red", mood: 0-5, needs: [..NEEDS], note, private,
                  updatedAt, updatedBy, deleted }],
-  notes:      [{ id, at, by, to, text, emoji, points: 0-50, updatedAt, updatedBy, deleted }],
+  notes:      [{ id, at, by, to, text, emoji, points: 0-50, clicks?: 1-20 /* v1.6: a click; text may then be "" */, updatedAt, updatedBy, deleted }],
   agreements: [{ id, kind: "rule"|"limit"|"soft-limit"|"aftercare", title, details, reviewOn: ""|"YYYY-MM-DD",
                  createdAt, createdBy, updatedAt, updatedBy, deleted, consents: { [deviceId]: { v, yes, at } } }],
   // v1.3: agreements may also have kind "consequence" and every agreement carries points (0-50, non-zero only for consequences).
@@ -777,3 +808,42 @@ The design is in §4.8d.
 | **Use a photo** on both phones | ✅ The system photo picker opened ("This app can only access the photos you select"). The picked photo became the avatar, at about 4 KB. |
 | Owner picks 🦁 with a gold ring and a 👑 badge, then syncs | ✅ Nebula's Connect tab shows Alex's avatar with the ring and badge. Alex's overview shows Nebula's photo with a collar. |
 | Owner removes the photo, then syncs | ✅ Both phones show 🦁 again. |
+
+---
+
+## 18. Feature pass report: v1.6.0 clicker, Live notifications, bottom bar (2026-12-05)
+
+**Asked for by the owner:**
+- a clicker button the owner uses to click the pet through the phone, which can be tied to kind notes;
+- the pup can click themselves for a price both agree on;
+- a setting called "Live notifications", with a short explanation, that keeps notifications coming with the app closed, for everything in the app and not only clicks;
+- the horizontally scrolling tabs confused the pup, so: a bottom bar with More (the owner's choice).
+
+The design is in §4.8e.
+
+**Automated results**
+- `npm test`: **66/66**. The 4 new tests cover:
+  - who may click whom, paused receivers, and backup validation of clicks;
+  - self-click pricing, the agreement and withdrawal, balance checks, and free solo clicks;
+  - `alertsFor` contents, ids, the 24 h expiry, private check-ins left out, and repeats not announced as new tasks;
+  - sync format v3 messages for older and newer partners.
+- `testDebugUnitTest`: 12/12. Lint: no issues.
+- `connectedDebugAndroidTest`: **31/31 on API 35** and **31/31 on API 33**. New tests:
+  - the More menu, Back and where-you-are labels;
+  - an incoming partner click (built with `PupCore`) gives the toast "Alex clicked you ×2: Good pup", and a solo self-click is free;
+  - `LiveAlerts`: answers with the snapshot, keeps the inbox, posts each alert once, and refuses when off.
+
+**Two-emulator manual test** (Alex as Owner on API 35, Nebula as Pet on API 33, Live notifications on for Nebula)
+
+| Case | Result |
+|---|---|
+| Live notifications on | ✅ `LiveService` runs in the foreground (`connectedDevice`) with "Live notifications are on · Listening for Alex on your Wi-Fi". |
+| Nebula's app in the background and the screen locked; Alex taps Click twice | ✅ The `clicks` channel notification arrived ("🔔 Click!" in private mode). |
+| Alex sends a note with a click and +5 | ✅ It arrived. With "Show the task name", a later note showed "💖 Note from Alex · Dinner at 7, good pup". |
+| Nebula opens the app | ✅ The notifications were cleared, the inbox merged ("Alex clicked you ×5: Proud of you today while you were away"), and the balance was 5. |
+| Alex proposes a self-click price of 3 while Nebula's app is closed | ✅ "📜 Alex proposed an agreement · Self-clicks" arrived. After agreeing, one self-click cost 3 (5 → 2), and the next was refused ("You need 1 more"). |
+| Updating the app | ✅ Live notifications stayed on, and the service restarted. |
+
+Emulator note: syncs coming in through `adb forward` look like they come from 127.0.0.1, so the owner's stored partner address had to be set to `10.0.2.2:47392` again before each owner-to-pup sync. On real Wi-Fi the partner's real address is learned.
+
+Emulators, adb and the files they left on C: were removed afterwards.

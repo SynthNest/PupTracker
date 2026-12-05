@@ -72,6 +72,21 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] A deduction allowance works only after the pup agrees. The owner's **Deduct** needs a reason, stays within the limit, and the pup sees why.
 - [ ] After the pup checks in yellow or red, **Deduct** and **Give** explain why they can't be used.
 
+**Clicker and Live notifications**
+- [ ] The owner taps **🔔 Click** a few times quickly. The button counts up (×3), and a moment later the pup's phone plays the clicker, buzzes and says "Alex clicked you ×3".
+- [ ] A note with "Send a click with it" ticked arrives as a click with the message.
+- [ ] Without a self-click agreement, the pup's **Click myself** says to agree a price first. After both agree (Agreements → Self-click price), each self-click costs that much and is refused when the pup can't afford it.
+- [ ] On the pup's phone, turn on **Settings → Live notifications**. A small "Live notifications are on" notification appears.
+- [ ] Close the pup's app and lock the phone. The owner clicks and sends a note: both arrive as notifications, and the click plays the clicker sound.
+- [ ] Open the pup's app: the notifications go away, and the click and note are there.
+- [ ] Try it the other way too: the pup sends a request or checks in red while the owner's app is closed (with Live notifications on for the owner).
+- [ ] If notifications stop after a while, tap **Let it run in the background**, then set Battery to **Unrestricted**. On Samsung, also check Battery → Background usage limits → Sleeping apps.
+- [ ] Turning Live notifications off removes the permanent notification.
+
+**Navigation**
+- [ ] The bar at the bottom switches sections. **More** opens Progress, Together and Settings, and shows which one you're in.
+- [ ] Back closes the More menu first, then returns to Tasks.
+
 **Avatars and photos**
 - [ ] On the owner's phone, Settings lists owner looks first. Choosing the owner role swaps the starting 🐶 for 👑.
 - [ ] Style, colour and badge change the avatar on the home screen. "Automatic" shows a ring for the owner and a collar for the pup.
