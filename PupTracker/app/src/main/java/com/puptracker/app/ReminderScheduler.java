@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Build;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -14,6 +15,7 @@ import org.json.JSONObject;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.regex.Pattern;
 
 /**
@@ -30,6 +32,7 @@ public final class ReminderScheduler {
     private static final String KEY_SNOOZES = "snoozes";
     private static final String KEY_SHOWN = "shown";
     private static final String KEY_PENDING = "pending_actions";
+    private static final String KEY_TZ = "tz";
     static final Pattern ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
     static final int MAX_REMINDERS = 200;
     static final long MAX_AHEAD_MS = 400L * 24 * 3600 * 1000;
@@ -81,7 +84,7 @@ public final class ReminderScheduler {
             if (!nextIds.contains(id)) cancelAlarm(c, "reminder", id);
         }
         for (int i = 0; i < next.length(); i++) schedule(c, "reminder", next.optJSONObject(i));
-        p.edit().putString(KEY_SET, next.toString()).apply();
+        p.edit().putString(KEY_SET, next.toString()).putString(KEY_TZ, TimeZone.getDefault().getID()).apply();
 
         if (activeTaskIds != null) {
             // Task completed or removed: drop its visible notification and any snooze.
@@ -102,20 +105,52 @@ public final class ReminderScheduler {
         }
     }
 
-    /** After boot / app update: alarms were wiped by the system, so schedule the stored ones again. */
+    /**
+     * After boot, an app update, a time-zone change or a change in exact-alarm access: alarms may have been
+     * wiped or may now be at the wrong instant, so schedule the stored ones again.
+     *
+     * Due times are wall-clock times ("08:00 local"), but alarms are absolute instants computed in the time
+     * zone that was current when the app last ran. If the zone changed since, move each reminder so it
+     * still fires at the same local wall-clock time. Snoozes are relative ("in 15 minutes") and stay put.
+     */
     public static synchronized void rescheduleAll(Context c) {
         long now = System.currentTimeMillis();
         SharedPreferences p = prefs(c);
+        TimeZone current = TimeZone.getDefault();
+        String storedId = p.getString(KEY_TZ, null);
+        TimeZone stored = storedId == null ? current : TimeZone.getTimeZone(storedId);
+        boolean shift = storedId != null && !storedId.equals(current.getID());
         for (String key : new String[]{KEY_SET, KEY_SNOOZES}) {
+            boolean isSet = KEY_SET.equals(key);
             JSONArray arr = readArray(p, key), keep = new JSONArray();
             for (int i = 0; i < arr.length(); i++) {
-                JSONObject r = clean(arr.optJSONObject(i), now);
+                JSONObject src = arr.optJSONObject(i);
+                if (src == null) continue;
+                if (isSet && shift) {
+                    try { src.put("at", shiftWallClock(src.optLong("at"), stored, current)); } catch (JSONException ignored) { }
+                }
+                JSONObject r = clean(src, now);
                 if (r == null) continue;
                 keep.put(r);
-                schedule(c, KEY_SET.equals(key) ? "reminder" : "snooze", r);
+                schedule(c, isSet ? "reminder" : "snooze", r);
             }
             p.edit().putString(key, keep.toString()).apply();
         }
+        p.edit().putString(KEY_TZ, current.getID()).apply();
+    }
+
+    /** The instant at which the same local wall-clock time occurs in {@code to} as {@code at} does in {@code from}. */
+    static long shiftWallClock(long at, TimeZone from, TimeZone to) {
+        long wall = at + from.getOffset(at);        // local wall-clock time, expressed as if it were UTC
+        long guess = wall - to.getOffset(wall);
+        return wall - to.getOffset(guess);           // second pass settles DST boundaries
+    }
+
+    /** True when alarms can fire at the exact minute: always before Android 12, afterwards only with user-granted access. */
+    static boolean canUseExactAlarms(Context c) {
+        if (Build.VERSION.SDK_INT < 31) return true;
+        AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
+        return am != null && am.canScheduleExactAlarms();
     }
 
     public static synchronized void snooze(Context c, String id, String title, String text) {
@@ -188,9 +223,13 @@ public final class ReminderScheduler {
     private static void schedule(Context c, String kind, JSONObject r) {
         AlarmManager am = (AlarmManager) c.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
-        // Inexact but Doze-friendly: Android may batch it by a few minutes. Exact alarms would need the
-        // SCHEDULE_EXACT_ALARM special permission, which a routine reminder does not justify.
-        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, r.optLong("at"), pending(c, kind, r, PendingIntent.FLAG_UPDATE_CURRENT));
+        PendingIntent pi = pending(c, kind, r, PendingIntent.FLAG_UPDATE_CURRENT);
+        // Exact when allowed (always before Android 12; on 12+ only if the user granted "Alarms & reminders"),
+        // otherwise inexact but Doze-friendly: Android may then deliver it a few minutes late.
+        try {
+            if (canUseExactAlarms(c)) { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, r.optLong("at"), pi); return; }
+        } catch (SecurityException ignored) { /* access revoked between check and call */ }
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, r.optLong("at"), pi);
     }
 
     private static void cancelAlarm(Context c, String kind, String id) {

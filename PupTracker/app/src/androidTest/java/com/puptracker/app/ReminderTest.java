@@ -101,7 +101,11 @@ public class ReminderTest {
         new ReminderReceiver().onReceive(c, fire);
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
         StatusBarNotification found = null;
-        for (StatusBarNotification s : nm.getActiveNotifications()) if (s.getId() == ReminderScheduler.notificationId("t-n")) found = s;
+        // notify() is asynchronous: give the notification service a moment to post it.
+        for (int attempt = 0; attempt < 50 && found == null; attempt++) {
+            for (StatusBarNotification s : nm.getActiveNotifications()) if (s.getId() == ReminderScheduler.notificationId("t-n")) found = s;
+            if (found == null) android.os.SystemClock.sleep(100);
+        }
         assertNotNull("notification shown", found);
         Notification n = found.getNotification();
         assertEquals(Notification.VISIBILITY_PRIVATE, n.visibility);
@@ -119,6 +123,46 @@ public class ReminderTest {
         assertEquals(1, actions.length());
         assertEquals("t-d", actions.getJSONObject(0).getString("taskId"));
         assertEquals("[]", ReminderScheduler.takeActions(c));
+    }
+
+    @Test public void wallClockShiftKeepsLocalTimeAcrossZonesAndDst() {
+        java.util.TimeZone ny = java.util.TimeZone.getTimeZone("America/New_York");
+        java.util.TimeZone la = java.util.TimeZone.getTimeZone("America/Los_Angeles");
+        java.util.TimeZone berlin = java.util.TimeZone.getTimeZone("Europe/Berlin");
+        long nyEight = 1772802000000L;   // 2026-03-06 08:00 in New York (EST, UTC-5) = 13:00 UTC
+        assertEquals(1772812800000L, ReminderScheduler.shiftWallClock(nyEight, ny, la));     // 08:00 in LA = 16:00 UTC
+        assertEquals(1772780400000L, ReminderScheduler.shiftWallClock(nyEight, ny, berlin)); // 08:00 in Berlin = 07:00 UTC
+        long nyEightSummer = 1773835200000L; // 2026-03-18 08:00 EDT (UTC-4); Berlin is still on winter time (UTC+1)
+        assertEquals(1773817200000L, ReminderScheduler.shiftWallClock(nyEightSummer, ny, berlin));
+        assertEquals(nyEight, ReminderScheduler.shiftWallClock(nyEight, ny, ny));
+    }
+
+    @Test public void timeZoneChangeMovesRemindersToTheSameLocalTime() throws Exception {
+        java.util.TimeZone current = java.util.TimeZone.getDefault();
+        String other = current.getID().equals("Pacific/Auckland") ? "America/Los_Angeles" : "Pacific/Auckland";
+        long at = System.currentTimeMillis() + 3L * 24 * 3600 * 1000;
+        // Reminders computed while the phone was in another zone...
+        ReminderScheduler.prefs(c).edit().putString("set", new JSONArray().put(reminder("t-tz", at)).toString())
+                .putString("tz", other).commit();
+        new BootReceiver().onReceive(c, new Intent(Intent.ACTION_TIMEZONE_CHANGED));
+        long expected = ReminderScheduler.shiftWallClock(at, java.util.TimeZone.getTimeZone(other), current);
+        JSONArray stored = new JSONArray(ReminderScheduler.prefs(c).getString("set", "[]"));
+        assertEquals(1, stored.length());
+        assertEquals(expected, stored.getJSONObject(0).getLong("at"));
+        assertEquals(current.getID(), ReminderScheduler.prefs(c).getString("tz", ""));
+        assertNotNull(existing("reminder", "t-tz"));
+        // ...and a second broadcast in the same zone changes nothing.
+        new BootReceiver().onReceive(c, new Intent(Intent.ACTION_TIMEZONE_CHANGED));
+        assertEquals(expected, new JSONArray(ReminderScheduler.prefs(c).getString("set", "[]")).getJSONObject(0).getLong("at"));
+    }
+
+    @Test public void exactAlarmsAreUsedWhereAllowedWithoutSpecialPermissionBeforeAndroid12() {
+        if (Build.VERSION.SDK_INT < 31) assertTrue(ReminderScheduler.canUseExactAlarms(c));
+        // On 12+ it depends on the user's "Alarms & reminders" choice; scheduling must work either way.
+        long t = System.currentTimeMillis() + 3_600_000;
+        try { ReminderScheduler.replaceAll(c, new JSONArray().put(reminder("t-x", t)), null); }
+        catch (Exception e) { throw new AssertionError(e); }
+        assertNotNull(existing("reminder", "t-x"));
     }
 
     @Test public void snoozeSchedulesAndIsCancelledWhenTaskCompletes() throws Exception {

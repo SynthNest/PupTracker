@@ -276,6 +276,8 @@
       const on = t.dataset.tab === id;
       t.classList.toggle("active", on); t.setAttribute("aria-selected", on ? "true" : "false"); t.tabIndex = on ? 0 : -1;
       if (on && focus) t.focus();
+      // On narrow screens the tab strip scrolls sideways: keep the chosen tab visible.
+      if (on && t.scrollIntoView) t.scrollIntoView({ block: "nearest", inline: "nearest" });
     });
     $$(".view").forEach((v) => { const on = v.id === id; v.classList.toggle("active", on); v.hidden = !on; });
     if (id === "together") refreshSyncStatus();
@@ -507,7 +509,16 @@
       : allowed ? "Notifications are allowed for Pup Tracker."
       : "Notifications are blocked for Pup Tracker, so reminders won't appear. The app keeps working normally.";
     btn.hidden = allowed || !state.settings.notifications;
+    const exactEl = $("#exact-status"), exactBtn = $("#exact-settings");
+    if (info.exactAlarms === "denied") {
+      exactEl.textContent = "Android may deliver reminders a few minutes late to save battery. For on-the-minute reminders, allow “Alarms & reminders” for Pup Tracker.";
+      exactBtn.hidden = !state.settings.notifications;
+    } else {
+      exactEl.textContent = "Reminders are delivered at the exact minute.";
+      exactBtn.hidden = true;
+    }
   }
+  $("#exact-settings").addEventListener("click", () => callNative("openExactAlarmSettings"));
 
   // ------------------------------------------------------------ backup
 
@@ -744,7 +755,11 @@
         refreshSyncStatus();
         break;
       case "peerFound":
-        refreshSyncStatus();
+        // The partner just appeared on the network: catch up with anything that changed while apart.
+        refreshSyncStatus(); queueAutoSync();
+        break;
+      case "remindersChanged":
+        renderNotifStatus();
         break;
       default:
         break;

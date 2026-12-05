@@ -275,6 +275,8 @@ public class MainActivity extends Activity implements LanSync.Listener {
                 o.put("release", Build.VERSION.RELEASE);
                 o.put("version", BuildConfig.VERSION_NAME);
                 o.put("notifications", notificationStatus());
+                o.put("exactAlarms", Build.VERSION.SDK_INT < 31 ? "not-needed" : ReminderScheduler.canUseExactAlarms(MainActivity.this) ? "granted" : "denied");
+                o.put("timeZone", java.util.TimeZone.getDefault().getID());
             } catch (JSONException ignored) { }
             return o.toString();
         }
@@ -290,6 +292,15 @@ public class MainActivity extends Activity implements LanSync.Listener {
                 if (Build.VERSION.SDK_INT >= 26) i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
                 else i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()));
                 try { startActivity(i); } catch (ActivityNotFoundException ignored) { }
+            });
+        }
+
+        /** Android 12+: open the system "Alarms & reminders" page for this app. */
+        @JavascriptInterface public void openExactAlarmSettings() {
+            if (!trusted() || Build.VERSION.SDK_INT < 31) return;
+            runOnUiThread(() -> {
+                try { startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + getPackageName()))); }
+                catch (ActivityNotFoundException ignored) { }
             });
         }
 
