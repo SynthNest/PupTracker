@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v1.3.0)
+# Pup Tracker — Android (v1.3.1)
 
 A puppy-themed routine tracker for one person or two partners. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Two phones can pair and sync directly
