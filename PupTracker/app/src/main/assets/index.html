@@ -126,7 +126,7 @@
             <div id="note-points-box"><label for="note-points">Bonus points (0–50)</label><input id="note-points" type="number" min="0" max="50" inputmode="numeric" value="0" aria-describedby="err-note-points"></div>
           </div>
           <p class="field-error" id="err-note-points" role="alert"></p>
-          <label class="check" id="note-click-box" hidden><input type="checkbox" id="note-click"> 🔔 Send a click with it (the note is optional then)</label>
+          <div id="note-click-box" hidden><label class="check"><input type="checkbox" id="note-click" aria-describedby="note-click-why"> 🔔 Send a click with it (the note is optional then)</label><p class="muted tiny" id="note-click-why" hidden></p></div>
           <div class="row wrap"><button type="submit" class="primary" id="note-send">Send note</button></div>
         </form>
         <ul class="plain-list notes-list" id="note-list"></ul>
