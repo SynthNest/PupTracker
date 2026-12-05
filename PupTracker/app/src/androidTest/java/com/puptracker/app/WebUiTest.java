@@ -295,6 +295,19 @@ public class WebUiTest {
         throw new AssertionError("network request was not blocked: " + eval("window.__net"));
     }
 
+    @Test public void clickerRecordingLoadsFromTheBundledAssets() {
+        // The page's CSP and the asset-only WebView must both allow the bundled MP3.
+        eval("window.__clk = 'pending'; const a = new Audio('sounds/clicker.mp3');" +
+             "a.onloadedmetadata = () => { window.__clk = 'ok:' + a.duration; }; a.onerror = () => { window.__clk = 'error'; }; a.load(); true");
+        for (int i = 0; i < 25; i++) {
+            String v = eval("window.__clk");
+            if (v.startsWith("ok:") && Double.parseDouble(v.substring(3)) > 0.1) return;
+            if ("error".equals(v)) break;
+            SystemClock.sleep(200);
+        }
+        throw new AssertionError("clicker.mp3 did not load: " + eval("window.__clk"));
+    }
+
     @Test public void syncStatusIsAvailableAndUnpaired() {
         js("const s = JSON.parse(AndroidBridge.getSyncStatus()); return s.paired === false && Array.isArray(s.addresses);");
         js("return AndroidBridge.syncNow('{}') === false;"); // not paired: nothing is sent

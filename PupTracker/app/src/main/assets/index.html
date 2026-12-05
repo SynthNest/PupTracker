@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; connect-src 'none'; base-uri 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; media-src 'self' file:; connect-src 'none'; base-uri 'none'; object-src 'none'">
   <meta name="theme-color" content="#17111f">
   <title>Pup Tracker</title>
   <link rel="stylesheet" href="styles.css">
@@ -224,7 +224,7 @@
       <div class="panel settings-panel">
         <h3>Sounds</h3>
         <label for="sound-select">Completion sound</label>
-        <select id="sound-select"><option value="off">Off</option><option value="clicker">Soft clicker</option><option value="chime">Chime</option><option value="pop">Pop</option></select>
+        <select id="sound-select"><option value="off">Off</option><option value="clicker">Clicker</option><option value="chime">Chime</option><option value="pop">Pop</option></select>
         <label for="volume-range">Volume</label>
         <div class="row"><input type="range" id="volume-range" min="0" max="100" step="5"><button class="secondary small" id="sound-test">Test</button></div>
       </div>

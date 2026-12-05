@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.3.1 (`versionCode 5`)
+**Project snapshot:** v1.3.2 (`versionCode 6`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -171,7 +171,7 @@ To build in Android Studio, open the `PupTracker` folder and run **Build → Bui
 - A recent activity history.
 
 ### 4.7 Personalization and sound
-- Name, avatar, collar colour, four themes (berry, lilac, mint, honey) and completion sounds (off, soft clicker, chime, pop) with a volume setting.
+- Name, avatar, collar colour, four themes (berry, lilac, mint, honey) and completion sounds (off, clicker, chime, pop) with a volume setting. The clicker plays the bundled recording `assets/sounds/clicker.mp3` (supplied by the owner) through an `<audio>` element, allowed by `media-src 'self' file:` in the CSP. If it can't play, the synthesized click is used.
 - All sounds share a single `AudioContext`.
 
 ### 4.8 Reminders and notifications
