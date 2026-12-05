@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v1.6.1)
+# Pup Tracker — Android (v1.6.2)
 
 A puppy-themed routine tracker for one person or two partners. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Two phones can pair and sync directly
@@ -11,14 +11,16 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
   - On your own, you can do everything. Paired phones with the same role keep equal controls.
   - **Roles are locked while paired:** once the phones are owner and pup, neither phone can switch roles. The role picker is greyed out, and a backup or "Reset to demo data" can't change a role either. To change roles, unlink and pair again (pairing always needs both phones and a code). Unlinking, or a phone that isn't paired, goes back to "Just me".
 - **Clicker:**
-  - The owner taps **🔔 Click** on the home screen to click the pup through the phone. Quick taps add up (×2, ×3…). A click can also go with a kind note and bonus points: tick "Send a click with it" in Connect.
+  - The owner taps **🔔 Click** on the home screen to click the pup through the phone. Quick taps add up (×2, ×3…). A click can also go with a kind note and bonus points: tick "Send a click with it" in Check-in.
   - The pup's phone plays the clicker, buzzes and shows who clicked. With Live notifications on, this works even while the app is closed or the phone is locked.
   - The pup can **click themselves** for a price both agreed in Agreements ("Self-click price", 0–50 points per click). On your own, self-clicks are free.
   - Nobody can be clicked while they're paused.
 - **Live notifications** (optional, in Settings): your partner's clicks, notes, requests, answers, consequences, deductions, new tasks, proposed agreements and yellow/red check-ins arrive as phone notifications, even with the app closed.
   - The phone keeps listening for the partner on the local Wi-Fi, so Android shows a small permanent "Live notifications are on" notification and it uses a little battery.
   - Works only on the same Wi-Fi. The notification text follows your privacy setting, and quiet hours make them silent (except yellow and red).
-- **Navigation:** a bar at the bottom with Tasks, Rewards, Connect, Agreements, and More (Progress, Together, Settings).
+- **Navigation:** a bar at the bottom with Tasks, Rewards, Check-in, Agreements, and More (Progress, Profile, Settings).
+  - **Profile:** your name, picture, avatar, collar or ring, badge, accent theme, and your role.
+  - **Settings:** pairing, taking a break, sounds, reminders, Live notifications and your data.
 - **Avatars:** pick a premade look (owner looks such as 👑 🦁 🐉 🗝️, or pup looks), a style (a collar for pups or a glowing ring for owners by default), a colour and a small badge. You can also **use your own photo**: it is picked with Android's photo picker (no storage permission), cropped to a small square on the phone, and shared only with your paired partner.
 - **Separate points:** every point belongs to one person. In owner/pup mode only the pup earns and spends points.
 - **Tasks:** create, edit and delete tasks with a due date and time, points and a note. Input is validated, and titles and notes are shown as plain text.
@@ -50,7 +52,7 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
   - Notifications have **Done** and **Snooze 15 min** buttons.
   - Reminders are restored after a reboot or an app update.
   - Completing, editing or deleting a task cancels its old reminder.
-- **Together (optional):**
+- **Pairing two phones (optional, in Settings):**
   - Pair two phones with a single-use 12-character code that expires after 10 minutes.
   - Tasks, completions, rewards, check-ins (except private ones), kind notes, agreements, consequences, requests, history and the pause state sync between the phones, encrypted end to end.
   - Either person can pause their own participation or unlink at any time, without the other's permission.
@@ -102,10 +104,10 @@ You can also open this folder in Android Studio and use **Build → Build APK(s)
 
 3. Run `./gradlew assembleRelease` to produce a signed `app-release.apk`. Keep the keystore safe: updates must be signed with the same key.
 
-## Using "Together" (pairing two phones)
+## Pairing two phones
 1. Connect both phones to the same Wi-Fi network and open the app on both.
-2. On phone A, go to **Together → Show a pairing code**.
-3. On phone B, go to **Together → Enter a code from your partner**, then type phone A's address and the code.
+2. On phone A, go to **Settings → Show a pairing code**.
+3. On phone B, go to **Settings → Enter a code from your partner**, then type phone A's address and the code.
 4. The phones sync automatically when something changes while both apps are open. You can also tap **Sync now**.
 5. The partner's address is found automatically on the local network. If that doesn't work (some routers block discovery), type it in.
 

@@ -33,10 +33,10 @@ Only for a **release** build you want to keep long-term or share. A release APK 
 ## 3. Pair the two phones
 
 1. Put both phones on the same home Wi-Fi (not a guest network).
-2. Phone A: **Together → Show a pairing code**.
-3. Phone B: **Together → Enter a code from your partner**, type phone A's address and the code, tap **Pair**.
-4. Both should say "Paired with …". Each person sets their own name in **Settings**.
-5. In **Together → Your role**, the owner picks the first role and the pup the second. Pick what the roles are called (Owner/Pet, Dom/sub, …) on each phone. The line under it should say "You're the owner…" or "You're the pet…".
+2. Phone A: **Settings → Show a pairing code**.
+3. Phone B: **Settings → Enter a code from your partner**, type phone A's address and the code, tap **Pair**.
+4. Both should say "Paired with …". Each person sets their own name in **Profile**.
+5. In **Profile → Your role**, the owner picks the first role and the pup the second. Pick what the roles are called (Owner/Pet, Dom/sub, …) on each phone. The line under it should say "You're the owner…" or "You're the pet…".
 
 ## 4. Checklist
 
@@ -48,7 +48,7 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] Restart the phone. A task due after the restart still reminds you.
 - [ ] Quiet hours: a reminder inside quiet hours arrives when they end.
 
-**Together**
+**Pairing and sync**
 - [ ] A task added on one phone shows up on the other within a few seconds while both apps are open.
 - [ ] Turn Wi-Fi off on one phone, complete the same task on both, then turn Wi-Fi back on and sync. The points are only counted once.
 
@@ -71,7 +71,7 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] The pup asks permission and suggests a task. The owner can approve, decline, or **Add as task**.
 - [ ] A deduction allowance works only after the pup agrees. The owner's **Deduct** needs a reason, stays within the limit, and the pup sees why.
 - [ ] After the pup checks in yellow or red, **Deduct** and **Give** explain why they can't be used.
-- [ ] After pairing as owner and pup, **Together → Your role** is greyed out on both phones with 🔒 and the reason. Tapping another role does nothing.
+- [ ] After pairing as owner and pup, **Profile → Your role** is greyed out on both phones with 🔒 and the reason. Tapping another role does nothing.
 - [ ] On the pup's phone, importing an old backup or **Reset to demo data** keeps the pup role.
 - [ ] Unlinking puts the phone back to **Just me**, and the role picker works again.
 
@@ -87,14 +87,15 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] Turning Live notifications off removes the permanent notification.
 
 **Navigation**
-- [ ] The bar at the bottom switches sections. **More** opens Progress, Together and Settings, and shows which one you're in.
+- [ ] The bar at the bottom switches sections. **More** opens Progress, Profile and Settings, and shows which one you're in. The third button says **Check-in**.
+- [ ] **Profile** has your name, picture, avatar and role. **Settings** starts with pairing and Take a break.
 - [ ] Back closes the More menu first, then returns to Tasks.
 
 **Avatars and photos**
-- [ ] On the owner's phone, Settings lists owner looks first. Choosing the owner role swaps the starting 🐶 for 👑.
+- [ ] On the owner's phone, Profile lists owner looks first. Choosing the owner role swaps the starting 🐶 for 👑.
 - [ ] Style, colour and badge change the avatar on the home screen. "Automatic" shows a ring for the owner and a collar for the pup.
 - [ ] **Use a photo** opens Android's photo picker. The chosen photo shows on the home screen, rotated the right way up.
-- [ ] After a sync, the partner's photo or avatar shows on the owner's overview and in Connect → How we're doing.
+- [ ] After a sync, the partner's photo or avatar shows on the owner's overview and in Check-in → How we're doing.
 - [ ] **Remove photo** goes back to the chosen avatar on both phones.
 
 **Consequences**
@@ -106,8 +107,8 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] Calling red sets aside every open consequence for that person.
 
 **Accessibility (optional)**
-- [ ] With TalkBack on, you can reach and read every button on the Connect and Agreements tabs.
+- [ ] With TalkBack on, you can reach and read every button on the Check-in and Agreements tabs.
 
 ## 5. Sending results back
 
-Tell Claude which items failed and what you saw. If a sync fails, the message under **Together → Sync now** helps. Screenshots are fine; nothing else needs to be collected.
+Tell Claude which items failed and what you saw. If a sync fails, the message under **Settings → Sync now** helps. Screenshots are fine; nothing else needs to be collected.

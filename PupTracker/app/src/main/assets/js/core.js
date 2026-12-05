@@ -399,7 +399,7 @@
 
   /** Why this phone's role can't be changed right now, or "" when it can. */
   function roleChangeBlocked(state) {
-    return roleLock(state) ? "Roles stay as they are while you're paired. To change them, unlink below and pair again." : "";
+    return roleLock(state) ? "Roles stay as they are while you're paired. To change them, unlink in Settings and pair again." : "";
   }
 
   /** Unlinking: the pairing and its role lock go, and this phone goes back to "Just me". */

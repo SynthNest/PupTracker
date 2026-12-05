@@ -171,42 +171,11 @@
       <div class="panel note"><h3>Kind check-ins</h3><p>If a task is missed, use a check-in to talk about what happened, move the deadline, or remove the task. There are no penalties and nothing is shared outside your devices.</p></div>
     </section>
 
-    <!-- TOGETHER -->
-    <section id="together" class="view" role="region" aria-labelledby="tab-together" hidden>
-      <div class="section-head"><div><p class="eyebrow">SHARED ROUTINES</p><h2>Together</h2></div></div>
-      <div class="panel card">
-        <h3>Your role</h3>
-        <p class="muted">When two paired phones choose different roles, the first role (owner, Dom, handler…) sets up tasks and rewards, oversees, and answers requests. The second (pup, sub, pet…) earns the points and sends requests. Either person can always pause, call red or unlink. On your own, you can do everything.</p>
-        <div class="segmented" role="radiogroup" aria-label="Role" id="role-group">
-          <label><input type="radio" name="role" value="solo"> Just me</label>
-          <label><input type="radio" name="role" value="organizer"> Organizer</label>
-          <label><input type="radio" name="role" value="participant"> Participant</label>
-        </div>
-        <p class="tiny" id="role-lock" hidden></p>
-        <label for="role-names">What you call the roles</label>
-        <select id="role-names"><option value="organizer">Organizer and Participant</option><option value="handler">Handler and Pup</option><option value="dom">Dom and sub</option><option value="owner">Owner and Pet</option><option value="trainer">Trainer and Pup</option></select>
-        <p class="muted tiny">Names are shown on this phone only.</p>
-        <p class="tiny" id="role-mode" role="status"></p>
-      </div>
-      <div class="panel card" id="pair-card">
-        <h3>Pair two phones</h3>
-        <div id="pair-body"></div>
-      </div>
-      <div class="panel card">
-        <h3>Take a break</h3>
-        <p class="muted">Pausing stops all reminders on this phone and lets your partner know you're taking a break. Tasks and points are kept. You can resume at any time; nobody else can undo your pause.</p>
-        <label class="check"><input type="checkbox" id="pause-toggle"> Pause my participation</label>
-        <p class="muted tiny" id="partner-pause"></p>
-      </div>
-      <div class="panel note"><h3>Privacy</h3><p>Pairing works only between two phones on the same Wi-Fi network. Data travels directly between them, encrypted with a key that never leaves the two devices. There is no account, no cloud server and no third-party service.</p></div>
-    </section>
-
-    <!-- SETTINGS -->
-    <section id="settings" class="view" role="region" aria-labelledby="tab-settings" hidden>
-      <div class="section-head"><div><p class="eyebrow">MAKE IT YOURS</p><h2>Settings</h2></div></div>
-
+    <!-- PROFILE -->
+    <section id="profile" class="view" role="region" aria-labelledby="tab-profile" hidden>
+      <div class="section-head"><div><p class="eyebrow">THIS IS YOU</p><h2>Profile</h2></div></div>
       <div class="panel settings-panel">
-        <h3>Profile</h3>
+        <h3>Name and look</h3>
         <label for="display-name">Display name</label>
         <input id="display-name" maxlength="32" autocomplete="nickname">
         <div class="photo-row">
@@ -237,6 +206,37 @@
         <label for="theme-select">Accent theme</label>
         <select id="theme-select"><option value="berry">Berry pink</option><option value="lilac">Lilac</option><option value="mint">Mint</option><option value="honey">Honey</option></select>
       </div>
+
+      <div class="panel card">
+        <h3>Your role</h3>
+        <p class="muted">When two paired phones choose different roles, the first role (owner, Dom, handler…) sets up tasks and rewards, oversees, and answers requests. The second (pup, sub, pet…) earns the points and sends requests. Either person can always pause, call red or unlink. On your own, you can do everything.</p>
+        <div class="segmented" role="radiogroup" aria-label="Role" id="role-group">
+          <label><input type="radio" name="role" value="solo"> Just me</label>
+          <label><input type="radio" name="role" value="organizer"> Organizer</label>
+          <label><input type="radio" name="role" value="participant"> Participant</label>
+        </div>
+        <p class="tiny" id="role-lock" hidden></p>
+        <label for="role-names">What you call the roles</label>
+        <select id="role-names"><option value="organizer">Organizer and Participant</option><option value="handler">Handler and Pup</option><option value="dom">Dom and sub</option><option value="owner">Owner and Pet</option><option value="trainer">Trainer and Pup</option></select>
+        <p class="muted tiny">Names are shown on this phone only.</p>
+        <p class="tiny" id="role-mode" role="status"></p>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="settings" class="view" role="region" aria-labelledby="tab-settings" hidden>
+      <div class="section-head"><div><p class="eyebrow">MAKE IT YOURS</p><h2>Settings</h2></div></div>
+      <div class="panel card" id="pair-card">
+        <h3>Pair two phones</h3>
+        <div id="pair-body"></div>
+      </div>
+      <div class="panel card">
+        <h3>Take a break</h3>
+        <p class="muted">Pausing stops all reminders on this phone and lets your partner know you're taking a break. Tasks and points are kept. You can resume at any time; nobody else can undo your pause.</p>
+        <label class="check"><input type="checkbox" id="pause-toggle"> Pause my participation</label>
+        <p class="muted tiny" id="partner-pause"></p>
+      </div>
+
 
       <div class="panel settings-panel">
         <h3>Sounds</h3>
@@ -288,19 +288,20 @@
         <p class="footnote">Everything is stored on this phone only. Backups are plain JSON files you choose where to save. Pairing keys are never included in backups.</p>
         <p class="footnote" id="app-version"></p>
       </div>
+      <div class="panel note"><h3>Privacy</h3><p>Pairing works only between two phones on the same Wi-Fi network. Data travels directly between them, encrypted with a key that never leaves the two devices. There is no account, no cloud server and no third-party service.</p></div>
     </section>
   </main>
 
   <nav class="bottom-nav" id="bottom-nav" aria-label="Main sections">
     <button class="tab active" id="tab-tasks" data-tab="tasks" aria-current="page"><span class="tab-icon" aria-hidden="true">🐾</span><span class="tab-label">Tasks</span></button>
     <button class="tab" id="tab-rewards" data-tab="rewards"><span class="tab-icon" aria-hidden="true">🎁</span><span class="tab-label">Rewards</span></button>
-    <button class="tab" id="tab-connect" data-tab="connect"><span class="tab-icon" aria-hidden="true">💞</span><span class="tab-label">Connect</span></button>
+    <button class="tab" id="tab-connect" data-tab="connect"><span class="tab-icon" aria-hidden="true">💞</span><span class="tab-label">Check-in</span></button>
     <button class="tab" id="tab-agreements" data-tab="agreements"><span class="tab-icon" aria-hidden="true">📜</span><span class="tab-label">Agreements</span></button>
     <button class="tab" id="tab-more" aria-haspopup="true" aria-expanded="false" aria-controls="more-menu"><span class="tab-icon" aria-hidden="true" id="more-icon">☰</span><span class="tab-label" id="more-label">More</span></button>
   </nav>
   <div class="more-menu" id="more-menu" hidden>
     <button class="more-item" id="tab-history" data-tab="history"><span aria-hidden="true">📊</span> Progress</button>
-    <button class="more-item" id="tab-together" data-tab="together"><span aria-hidden="true">🤝</span> Together</button>
+    <button class="more-item" id="tab-profile" data-tab="profile"><span aria-hidden="true">🐾</span> Profile</button>
     <button class="more-item" id="tab-settings" data-tab="settings"><span aria-hidden="true">⚙️</span> Settings</button>
   </div>
 
