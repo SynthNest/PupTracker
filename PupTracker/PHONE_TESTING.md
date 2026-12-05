@@ -47,6 +47,14 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] Tap **Done** on the notification. The task is completed and the points are added when you open the app.
 - [ ] Restart the phone. A task due after the restart still reminds you.
 - [ ] Quiet hours: a reminder inside quiet hours arrives when they end.
+- [ ] Add a task due in 65 minutes. Reminders come 1 hour, 30 min and 10 min before and when it's due, updating the same notification.
+
+**Missed tasks** (Agreements → Add → "Missed tasks", e.g. 2 points; the pup agrees)
+- [ ] Add a task due in 3 minutes and leave it. A minute after the deadline, a "missed" notification arrives (no buttons), the task moves to **Missed**, it can't be ticked, and the points go down by 2.
+- [ ] The owner's phone shows it as missed after a sync, and only the owner has **Forgive**. Forgiving gives the points back and the task can be done late.
+- [ ] A repeating task that's missed gets its next time.
+- [ ] After the pup checks in yellow (or while paused), a task that passes its deadline isn't missed; it stays open.
+- [ ] Withdrawing the agreement stops it for new deadlines.
 
 **Pairing and sync**
 - [ ] A task added on one phone shows up on the other within a few seconds while both apps are open.

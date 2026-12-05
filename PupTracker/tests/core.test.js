@@ -232,7 +232,7 @@ test("weekdays, custom intervals, selected weekdays and end dates", () => {
 
 test("reminders honour lead time, completion, deletion and pause", () => {
   const s = emptyState();
-  s.settings.leadMinutes = 30;
+  s.settings.leadMinutes = 30; s.settings.countdown = false;
   const a = addT(s, { title: "A", due: "2026-03-02T08:00" });
   const b = addT(s, { title: "B", due: "2026-03-02T09:00" });
   const now = at("2026-03-01T12:00");
@@ -251,7 +251,7 @@ test("reminders honour lead time, completion, deletion and pause", () => {
 
 test("edited due time produces exactly one reminder at the new time", () => {
   const s = emptyState();
-  s.settings.leadMinutes = 0;
+  s.settings.leadMinutes = 0; s.settings.countdown = false;
   const t = addT(s, { due: "2026-03-02T08:00" });
   C.updateTask(s, t.id, { title: "Walk", due: "2026-03-02T18:00", points: 10, repeat: "none" }, ctx("2026-03-01T10:00"));
   const r = C.computeReminders(s, at("2026-03-01T10:00"));
@@ -261,7 +261,7 @@ test("edited due time produces exactly one reminder at the new time", () => {
 
 test("lead time already passed falls back to the deadline; past tasks get nothing", () => {
   const s = emptyState();
-  s.settings.leadMinutes = 60;
+  s.settings.leadMinutes = 60; s.settings.countdown = false;
   addT(s, { due: "2026-03-01T09:30" });
   addT(s, { due: "2026-03-01T08:00" });
   const r = C.computeReminders(s, at("2026-03-01T09:00"));
@@ -270,7 +270,7 @@ test("lead time already passed falls back to the deadline; past tasks get nothin
 });
 
 test("quiet hours delay or move reminders, never fire inside them", () => {
-  const quiet = { quietEnabled: true, quietStart: "22:00", quietEnd: "07:00" };
+  const quiet = { quietEnabled: true, quietStart: "22:00", quietEnd: "07:00", countdown: false };
   const now = at("2026-03-01T12:00");
   // Due during quiet hours, before they end: remind just before quiet hours start.
   const s = emptyState();
@@ -284,7 +284,7 @@ test("quiet hours delay or move reminders, never fire inside them", () => {
   assert.equal(C.computeReminders(s2, now)[0].at, at("2026-03-03T07:00"));
   // Quiet hours that do not cross midnight.
   const s3 = emptyState();
-  Object.assign(s3.settings, { quietEnabled: true, quietStart: "13:00", quietEnd: "15:00", leadMinutes: 0 });
+  Object.assign(s3.settings, { quietEnabled: true, quietStart: "13:00", quietEnd: "15:00", leadMinutes: 0, countdown: false });
   addT(s3, { due: "2026-03-02T16:00" });
   addT(s3, { due: "2026-03-02T14:00" });
   const r3 = C.computeReminders(s3, now).map((x) => x.at);
@@ -1181,11 +1181,141 @@ test("live alerts: what this phone did for the partner in the last day, once eac
   assert.equal(walks.length, 1);
 });
 
-test("sync format v3: older and newer partners get a clear message", () => {
+test("sync format v4: older and newer partners get a clear message", () => {
   const { a } = linked();
   const p = JSON.parse(JSON.stringify(C.syncPayload(a, 1)));
   p.from = "d-b";
   assert.ok(C.validateSyncPayload(p).ok);
-  assert.match(C.validateSyncPayload({ ...p, format: "pup-tracker-sync-v2" }).errors[0], /older version/);
-  assert.match(C.validateSyncPayload({ ...p, format: "pup-tracker-sync-v4" }).errors[0], /newer version/);
+  assert.match(C.validateSyncPayload({ ...p, format: "pup-tracker-sync-v3" }).errors[0], /older version/);
+  assert.match(C.validateSyncPayload({ ...p, format: "pup-tracker-sync-v5" }).errors[0], /newer version/);
+});
+
+// ------------------------------------------------------------ countdown reminders and missed tasks (v1.7)
+
+test("countdown: reminders 1 hour, 30 and 10 minutes before and when due, sharing one notification", () => {
+  const s = emptyState();
+  const t = addT(s, { title: "Walk", due: "2026-03-02T08:00" });
+  const r = C.computeReminders(s, at("2026-03-01T12:00"));
+  assert.deepEqual(r.map((x) => x.at), ["07:00", "07:30", "07:50", "08:00"].map((h) => at("2026-03-02T" + h)));
+  assert.deepEqual(r.map((x) => x.id), [t.id + "_60", t.id + "_30", t.id + "_10", t.id]);
+  assert.ok(r.every((x) => x.task === t.id), "all point at the task (one notification, Done works)");
+  assert.equal(r[0].text, "You have a task due in 1 hour 🐾");
+  assert.deepEqual(C.computeReminders(s, at("2026-03-02T07:40")).map((x) => x.at), [at("2026-03-02T07:50"), at("2026-03-02T08:00")], "passed steps are skipped");
+  s.settings.leadMinutes = 1440;
+  assert.equal(C.computeReminders(s, at("2026-03-01T07:00")).length, 5, "a lead time over an hour is added to the countdown");
+  assert.equal(C.computeReminders(s, at("2026-03-01T07:00")).filter((x) => x.kind === "missed").length, 0, "no missed notice without the agreement");
+});
+
+function missedSetup() {
+  const { owner, pup } = ownerPup();
+  C.sendNote(owner, { text: "Treat", points: 12 }, O("2026-03-01T10:00"));
+  const g = C.saveAgreement(owner, null, { kind: "missed", title: "Missed tasks", points: 5 }, O("2026-03-01T10:01")).agreement;
+  syncBoth(owner, pup, at("2026-03-01T10:02"));
+  assert.equal(C.missedAgreement(pup, at("2026-03-01T10:02")), null, "not before the pup agrees");
+  C.respondAgreement(pup, g.id, true, P("2026-03-01T10:03"));
+  syncBoth(owner, pup, at("2026-03-01T10:04"));
+  return { owner, pup, g };
+}
+
+test("missed tasks: a minute after the deadline the task locks and the agreed points come off", () => {
+  const { owner, pup } = missedSetup();
+  const old = C.addTask(owner, { ...task("Before the agreement"), due: "2026-03-01T09:00" }, O("2026-03-01T10:05")).task;
+  const t = C.addTask(owner, task("Fetch"), O("2026-03-01T10:05")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:06"));
+  // The pup's phone schedules the countdown and the missed notice; the owner's phone, one reminder and the notice.
+  const pr = C.computeReminders(pup, at("2026-03-01T18:00"));
+  assert.deepEqual(pr.filter((x) => x.task === t.id).map((x) => x.id), [t.id + "_60", t.id + "_30", t.id + "_10", t.id, t.id + "_miss"]);
+  assert.equal(pr.find((x) => x.id === t.id + "_miss").at, at("2026-03-01T20:01"));
+  const or = C.computeReminders(owner, at("2026-03-01T18:00")).filter((x) => x.task === t.id);
+  assert.deepEqual(or.map((x) => x.id), [t.id, t.id + "_miss"]);
+  assert.match(or[1].text, /missed a task \(−5 pts\)/);
+  assert.deepEqual(C.processMissed(pup, P("2026-03-01T20:00:30")), [], "a minute's grace");
+  const missed = C.processMissed(pup, P("2026-03-01T20:01"));
+  assert.equal(missed.length, 1, "only the task due after the agreement");
+  assert.equal(missed[0].id, "l-miss-" + t.id);
+  assert.equal(C.foldLedger(pup.ledger, "d-b").balance, 7);
+  assert.equal(C.completeTask(pup, t.id, P("2026-03-01T20:02")).reason, "missed", "locked");
+  assert.deepEqual(C.visibleTasks(pup).missed.map((x) => x.id), [t.id]);
+  assert.ok(C.visibleTasks(pup).open.some((x) => x.id === old.id), "tasks due before the agreement stay open");
+  // The owner's phone sees the same, and doesn't record it a second time.
+  syncBoth(owner, pup, at("2026-03-01T20:03"));
+  assert.deepEqual(C.processMissed(owner, O("2026-03-01T20:04")), []);
+  assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 7);
+  const alert = C.alertsFor(pup, "d-a", at("2026-03-01T20:05")).find((x) => x.kind === "missed");
+  assert.equal(alert.title, "⏰ Nebula missed a task".replace("Nebula", pup.profile.name));
+  // Only the owner forgives: the points come back, the task opens again and is never missed twice.
+  assert.equal(C.forgiveMiss(pup, t.id, P("2026-03-01T20:06")).ok, false);
+  assert.ok(C.forgiveMiss(owner, t.id, O("2026-03-01T20:06")).ok);
+  syncBoth(owner, pup, at("2026-03-01T20:07"));
+  assert.equal(C.foldLedger(pup.ledger, "d-b").balance, 12);
+  assert.deepEqual(C.processMissed(pup, P("2026-03-01T20:08")), []);
+  assert.ok(C.completeTask(pup, t.id, P("2026-03-01T20:09")).ok, "done late after being forgiven");
+  assert.equal(C.foldLedger(pup.ledger, "d-b").balance, 22);
+  // Backups with missed entries are valid.
+  assert.ok(C.validateData(JSON.parse(C.serializeState(pup))).ok);
+});
+
+test("missed tasks: done in time on the other phone wins; routines move on; never below zero", () => {
+  const { owner, pup } = missedSetup();
+  const t = C.addTask(owner, task("Sit"), O("2026-03-01T10:05")).task;
+  const r = C.addTask(owner, { ...task("Water bowl"), points: 3, repeat: { freq: "daily" } }, O("2026-03-01T10:05")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:06"));
+  C.completeTask(pup, t.id, P("2026-03-01T19:59"));       // not synced yet...
+  const onOwner = C.processMissed(owner, O("2026-03-01T20:05")); // ...so the owner's phone thinks both were missed
+  assert.equal(onOwner.length, 2);
+  assert.ok(owner.tasks.some((x) => !x.deleted && x.seriesId === r.seriesId && x.due === "2026-03-02T20:00"), "the routine's next one is ready");
+  syncBoth(owner, pup, at("2026-03-01T20:06"));
+  for (const s of [owner, pup]) {
+    const f = C.foldLedger(s.ledger, "d-b");
+    assert.ok(f.done.has(t.id) && !f.failed.has(t.id), "completed before the deadline: not missed");
+    assert.ok(f.failed.has(r.id));
+    assert.equal(f.balance, 12 + 10 - 5);
+  }
+  // Points never go below zero, but the task still counts as missed.
+  const { owner: o2, pup: p2 } = ownerPup();
+  const g2 = C.saveAgreement(o2, null, { kind: "missed", title: "Missed", points: 5 }, O("2026-03-01T10:01")).agreement;
+  syncBoth(o2, p2, at("2026-03-01T10:02")); C.respondAgreement(p2, g2.id, true, P("2026-03-01T10:03")); syncBoth(o2, p2, at("2026-03-01T10:04"));
+  const t2 = C.addTask(o2, task("Down"), O("2026-03-01T10:05")).task;
+  syncBoth(o2, p2, at("2026-03-01T10:06"));
+  const m = C.processMissed(p2, P("2026-03-01T20:01"));
+  assert.equal(m[0].points, 0);
+  assert.equal(C.foldLedger(p2.ledger, "d-b").balance, 0);
+  assert.ok(C.foldLedger(p2.ledger).failed.has(t2.id));
+});
+
+test("missed tasks: excused while paused or after a yellow/red check-in; withdrawing stops it; equals are never charged", () => {
+  const { owner, pup, g } = missedSetup();
+  const t = C.addTask(owner, task("Heel"), O("2026-03-01T10:05")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:06"));
+  C.addCheckin(pup, { color: "yellow" }, P("2026-03-01T15:00"));
+  syncBoth(owner, pup, at("2026-03-01T15:01"));
+  assert.ok(!C.computeReminders(pup, at("2026-03-01T16:00")).some((x) => x.kind === "missed"), "no missed notice after yellow");
+  assert.deepEqual(C.processMissed(owner, O("2026-03-01T20:05")), []);
+  syncBoth(owner, pup, at("2026-03-01T20:06"));
+  assert.deepEqual(C.processMissed(pup, P("2026-03-02T20:05")), [], "excused once means excused");
+  assert.ok(C.completeTask(pup, t.id, P("2026-03-02T20:06")).ok, "still open, can be done late");
+  // Paused.
+  const t2 = C.addTask(owner, { ...task("Stay"), due: "2026-03-03T20:00" }, O("2026-03-02T21:00")).task;
+  pup.settings.paused = true; C.touchMember(pup, at("2026-03-03T09:00"));
+  syncBoth(owner, pup, at("2026-03-03T09:01"));
+  assert.deepEqual(C.processMissed(owner, O("2026-03-03T20:05")), []);
+  assert.ok(C.foldLedger(owner.ledger).handled.has(t2.id));
+  // Withdrawn: nothing is missed any more.
+  pup.settings.paused = false; C.touchMember(pup, at("2026-03-04T09:00"));
+  C.respondAgreement(pup, g.id, false, P("2026-03-04T09:00"));
+  const t3 = C.addTask(owner, { ...task("Come"), due: "2026-03-04T20:00" }, O("2026-03-04T09:01")).task;
+  syncBoth(owner, pup, at("2026-03-04T09:02"));
+  assert.deepEqual(C.processMissed(owner, O("2026-03-04T20:05")), []);
+  assert.ok(!C.foldLedger(owner.ledger).handled.has(t3.id));
+  // Equals have no single person to charge.
+  const { a, b } = linked();
+  const ga = C.saveAgreement(a, null, { kind: "missed", title: "Missed", points: 5 }, as("d-a", "2026-03-01T10:01")).agreement;
+  syncBoth(a, b, at("2026-03-01T10:02")); C.respondAgreement(b, ga.id, true, as("d-b", "2026-03-01T10:03")); syncBoth(a, b, at("2026-03-01T10:04"));
+  C.addTask(a, task("Shared"), as("d-a", "2026-03-01T10:05"));
+  assert.deepEqual(C.processMissed(a, as("d-a", "2026-03-01T20:05")), []);
+  // On your own you can agree with yourself.
+  const solo = emptyState();
+  C.saveAgreement(solo, null, { kind: "missed", title: "Keep me honest", points: 2 }, ctx("2026-03-01T09:01"));
+  addT(solo, { title: "Stretch", due: "2026-03-01T12:00", points: 4 }, "2026-03-01T09:02");
+  assert.equal(C.processMissed(solo, ctx("2026-03-01T12:01")).length, 1);
 });

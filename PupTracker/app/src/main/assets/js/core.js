@@ -23,8 +23,9 @@
   const BACKUP_FORMAT = "pup-tracker-backup-v2";
   const LEGACY_BACKUP_FORMAT = "pup-tracker-backup-v1";
   // v2 (app 1.4): points belong to a person and owner/pup roles apply, so 1.3 and older can't sync with it.
-  const SYNC_FORMAT = "pup-tracker-sync-v3";
-  const OLD_SYNC_FORMATS = ["pup-tracker-sync-v1", "pup-tracker-sync-v2"];
+  // v4 (app 1.7): missed tasks add the ledger types "miss", "excuse" and "forgive", which 1.6 rejects.
+  const SYNC_FORMAT = "pup-tracker-sync-v4";
+  const OLD_SYNC_FORMATS = ["pup-tracker-sync-v1", "pup-tracker-sync-v2", "pup-tracker-sync-v3"];
 
   const LIMITS = Object.freeze({
     title: 70, note: 180, name: 32, pointsMax: 100,
@@ -39,7 +40,10 @@
   });
 
   const REPEAT_FREQS = ["none", "daily", "weekdays", "weekly", "monthly"];
-  const LEDGER_TYPES = ["complete", "reopen", "redeem", "adjust"];
+  const LEDGER_TYPES = ["complete", "reopen", "redeem", "adjust", "miss", "excuse", "forgive"];
+  // Countdown reminders before a task is due (minutes), and how long after the deadline a task counts as missed.
+  const COUNTDOWN = [60, 30, 10, 0];
+  const MISS_GRACE_MS = 60000;
   const ROLES = ["solo", "organizer", "participant"];
   const SOUNDS = ["off", "clicker", "chime", "pop"];
   const PRIVACY = ["generic", "detailed"];
@@ -61,8 +65,8 @@
   const NOTE_EMOJI = ["💖", "🐾", "🦴", "⭐", "🌟", "🎀", "🏅", "🤗", "😊", "🌈"];
   // rule and consequence need both people's agreement; the others belong to the person who sets them.
   // "selfclick": what one self-click costs the pup (0–50 points), agreed by both.
-  const AGREEMENT_KINDS = ["rule", "consequence", "deduction", "selfclick", "limit", "soft-limit", "aftercare"];
-  const SHARED_KINDS = ["rule", "consequence", "deduction", "selfclick"];
+  const AGREEMENT_KINDS = ["rule", "consequence", "deduction", "selfclick", "missed", "limit", "soft-limit", "aftercare"];
+  const SHARED_KINDS = ["rule", "consequence", "deduction", "selfclick", "missed"];
   // What a pup can ask the owner for. The owner approves or declines each request.
   const REQUEST_KINDS = ["reward", "permission", "task", "attention"];
   const REQUEST_STATUS = ["pending", "approved", "declined", "withdrawn"];
@@ -258,7 +262,7 @@
   function defaultSettings() {
     return {
       sound: "clicker", volume: 0.5,
-      notifications: true, leadMinutes: 15,
+      notifications: true, leadMinutes: 15, countdown: true,
       quietEnabled: false, quietStart: "22:00", quietEnd: "07:00",
       notificationPrivacy: "generic",
       paused: false, pausedAt: 0,
@@ -433,13 +437,19 @@
 
   function foldLedger(ledger, who) {
     const done = new Map();       // taskId -> complete entry currently in effect (for everyone)
+    const failed = new Map();     // taskId -> miss entry in effect: the task is locked
+    const handled = new Set();    // taskIds already judged after their deadline (missed, excused or forgiven)
+    const sorted = sortLedger(ledger || []);
+    // An excuse (paused, or a yellow/red check-in at the deadline) wins over a miss recorded on the other phone.
+    const excused = new Set(sorted.filter((e) => e.type === "excuse").map((e) => e.taskId));
     const effective = [];         // complete entries for `who` that were not undone
     let earned = 0, spent = 0, adjusted = 0, redemptions = 0;
     // Points are per person: with `who`, only that person's entries are totalled.
     const mine = (e) => who === undefined || forOf(e) === who;
-    for (const e of sortLedger(ledger || [])) {
+    for (const e of sorted) {
       if (e.type === "complete") {
-        if (done.has(e.taskId)) continue;
+        // A missed task is locked: a late tick (say from a phone that hadn't synced yet) earns nothing.
+        if (done.has(e.taskId) || failed.has(e.taskId)) continue;
         done.set(e.taskId, e);
         if (mine(e)) { earned += e.points; effective.push(e); }
       } else if (e.type === "reopen") {
@@ -454,9 +464,22 @@
         if (mine(e)) { spent += Math.abs(e.points); redemptions++; }
       } else if (e.type === "adjust") {
         if (mine(e)) adjusted += e.points;
+      } else if (e.type === "miss") {
+        handled.add(e.taskId);
+        // Done in time (perhaps on the other phone), excused, or already missed: nothing happens.
+        if (done.has(e.taskId) || failed.has(e.taskId) || excused.has(e.taskId)) continue;
+        failed.set(e.taskId, e);
+        if (mine(e)) adjusted += e.points;
+      } else if (e.type === "excuse") {
+        handled.add(e.taskId);
+      } else if (e.type === "forgive") {
+        const f = failed.get(e.taskId);
+        if (!f) continue;
+        failed.delete(e.taskId);
+        if (mine(f)) adjusted -= f.points;
       }
     }
-    return { done, effective, earned: earned + adjusted, spent, balance: earned + adjusted - spent, redemptions };
+    return { done, failed, handled, effective, earned: earned + adjusted, spent, balance: earned + adjusted - spent, redemptions };
   }
 
   function isDone(state, taskId, folded) {
@@ -535,20 +558,106 @@
   function completeTask(state, id, ctx) {
     const task = findTask(state, id);
     if (!task) return { ok: false, reason: "missing" };
-    if (isDone(state, id)) return { ok: false, reason: "already-done" };
+    const folded = foldLedger(state.ledger);
+    if (folded.done.has(id)) return { ok: false, reason: "already-done" };
+    // Locked once missed, unless this completion happened before the deadline (a "Done" tapped on a notification).
+    if (folded.failed.has(id) && ctx.now >= folded.failed.get(id).at) return { ok: false, reason: "missed" };
     // The points go to the pup the task is for, even when the owner ticks it on their behalf.
     state.ledger.push({ id: newId("l"), type: "complete", taskId: id, title: task.title, points: task.points, at: ctx.now, by: ctx.by, for: task.assignee || earnerFor(state, ctx.by), due: task.due });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-completed", ref: id, text: task.title });
-    let next = null;
-    const nd = nextDue(task, ctx.now);
-    if (nd) {
-      const exists = state.tasks.some((t) => !t.deleted && t.seriesId === task.seriesId && t.due === nd);
-      if (!exists) {
-        next = { ...task, id: newId("t"), due: nd, repeat: { ...task.repeat, days: (task.repeat.days || []).slice() }, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
-        state.tasks.push(next);
-      }
-    }
+    const next = addNextOccurrence(state, task, ctx);
     return { ok: true, next, points: task.points };
+  }
+
+  /** A routine's next occurrence after this one is done or missed (unless it already exists). */
+  function addNextOccurrence(state, task, ctx) {
+    const nd = nextDue(task, ctx.now);
+    if (!nd || state.tasks.some((t) => !t.deleted && t.seriesId === task.seriesId && t.due === nd)) return null;
+    const next = { ...task, id: newId("t"), due: nd, repeat: { ...task.repeat, days: (task.repeat.days || []).slice() }, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
+    state.tasks.push(next);
+    return next;
+  }
+
+  // ------------------------------------------------------------ missed tasks (agreed in advance)
+
+  /** The "missed tasks" agreement in effect, if both people agreed to it. Its points are taken per missed task. */
+  function missedAgreement(state, now) {
+    return (state.agreements || []).filter((a) => !a.deleted && a.kind === "missed" && agreementStatus(state, a, now).active)
+      .sort((x, y) => y.updatedAt - x.updatedAt)[0] || null;
+  }
+
+  /** When the agreement took effect: the moment the last person agreed to its current wording. */
+  function agreedSince(state, a) {
+    const c = a.consents || {};
+    return Math.max(0, ...consentMembers(state).map((id) => (c[id] && c[id].v === a.updatedAt && c[id].yes ? c[id].at : 0)));
+  }
+
+  /** Whose points a missed task costs: the pup's tasks in owner/pup mode, your own on your own. Equals: nobody. */
+  function missTarget(state, task) {
+    const r = roles(state);
+    if (r.mode === "owner-pup") return task.assignee || r.pup;
+    return r.mode === "solo" ? state.deviceId : null;
+  }
+
+  /** A task due while its person is paused, or within a day of their yellow or red check-in, never counts as missed. */
+  function missExcused(state, who, missAt, now) {
+    const m = state.members && state.members[who];
+    if (who === state.deviceId ? state.settings.paused : !!(m && m.paused)) return "paused";
+    const hard = (state.checkins || []).some((c) => !c.deleted && c.by === who && (c.color === "yellow" || c.color === "red") && c.at > missAt - 86400000 && c.at <= now);
+    return hard ? "checked in yellow or red" : "";
+  }
+
+  /**
+   * One minute after the deadline, an unfinished task is missed: it is locked, the agreed points come off
+   * (never below zero), and a routine moves on to its next occurrence. Only with an active "missed"
+   * agreement, only for tasks due after it was agreed, and never while the person is paused or after
+   * their yellow/red check-in (then the task is excused and stays open). Either phone may record it; the
+   * ledger ids are fixed per task, so both phones end up with the same result. Returns the missed entries.
+   */
+  function processMissed(state, ctx) {
+    const a = missedAgreement(state, ctx.now);
+    if (!a) return [];
+    const since = agreedSince(state, a);
+    const out = [];
+    const due = state.tasks.filter((t) => !t.deleted && Number.isFinite(toMillis(t.due)))
+      .filter((t) => { const d = toMillis(t.due); return d >= since && d + MISS_GRACE_MS <= ctx.now; })
+      .sort((x, y) => toMillis(x.due) - toMillis(y.due));
+    for (const t of due) {
+      const folded = foldLedger(state.ledger);
+      if (folded.done.has(t.id) || folded.handled.has(t.id)) continue;
+      const who = missTarget(state, t);
+      if (!who) continue;
+      const at = toMillis(t.due) + MISS_GRACE_MS;
+      const why = missExcused(state, who, at, ctx.now);
+      if (why) {
+        state.ledger.push({ id: "l-exc-" + t.id, type: "excuse", taskId: t.id, title: cleanText(`Excused (${why}): ${t.title}`, 140), points: 0, at, by: ctx.by, for: who, due: t.due });
+        continue;
+      }
+      const cost = Math.min(a.points, Math.max(0, foldLedger(state.ledger, who).balance));
+      const e = { id: "l-miss-" + t.id, type: "miss", taskId: t.id, title: cleanText(`⏰ Missed: ${t.title}`, 140), points: cost ? -cost : 0, at, by: ctx.by, for: who, due: t.due };
+      state.ledger.push(e);
+      addActivity(state, { at, by: who, type: "task-missed", ref: t.id, text: cost ? `${t.title} (−${cost} pts)` : t.title });
+      addNextOccurrence(state, t, ctx);
+      out.push(e);
+    }
+    return out;
+  }
+
+  /** Who may forgive a missed task: the owner in owner/pup mode; on your own, you. */
+  function canForgive(state, by) {
+    const r = roles(state);
+    return r.mode === "owner-pup" ? r.owner === by : r.mode === "solo";
+  }
+
+  /** Undo a miss: the points come back and the task can be done again (late). It won't be missed again. */
+  function forgiveMiss(state, taskId, ctx) {
+    if (!canForgive(state, ctx.by)) return { ok: false, reason: "Only the owner can forgive a missed task." };
+    const f = foldLedger(state.ledger).failed.get(taskId);
+    const task = state.tasks.find((t) => t.id === taskId);
+    if (!f || !task) return { ok: false, reason: "That task isn't missed." };
+    state.ledger.push({ id: newId("l-fg"), type: "forgive", taskId, title: cleanText(`Forgiven: ${task.title}`, 140), points: f.points ? -f.points : 0, at: Math.max(ctx.now, f.at), by: ctx.by, for: forOf(f) });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "task-forgiven", ref: taskId, text: task.title });
+    return { ok: true, points: -f.points };
   }
 
   /** Undo a completion. The next occurrence of a routine (if any) is kept. */
@@ -566,10 +675,12 @@
     const folded = foldLedger(state.ledger);
     const sortKey = (t) => (parseLocal(t.due) ? t.due : "9999");
     const live = state.tasks.filter((t) => !t.deleted);
-    const open = live.filter((t) => !folded.done.has(t.id)).sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+    const open = live.filter((t) => !folded.done.has(t.id) && !folded.failed.has(t.id)).sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
     const done = live.filter((t) => folded.done.has(t.id))
       .sort((a, b) => folded.done.get(b.id).at - folded.done.get(a.id).at);
-    return { open, done, folded };
+    const missed = live.filter((t) => folded.failed.has(t.id))
+      .sort((a, b) => folded.failed.get(b.id).at - folded.failed.get(a.id).at);
+    return { open, done, missed, folded };
   }
 
   // ------------------------------------------------------------ rewards
@@ -660,30 +771,57 @@
   function computeReminders(state, now) {
     const s = state.settings;
     if (!s.notifications || s.paused) return [];
-    const lead = clampInt(s.leadMinutes, 0, 10080, 0) * 60000;
+    const lead = clampInt(s.leadMinutes, 0, 10080, 0);
     const { open } = visibleTasks(state);
+    const detailed = s.notificationPrivacy === "detailed";
+    const r = roles(state);
+    const missed = missedAgreement(state, now);
+    const since = missed ? agreedSince(state, missed) : Infinity;
     const out = [];
     for (const t of open) {
       const dueMs = toMillis(t.due);
-      if (!Number.isFinite(dueMs) || dueMs <= now) continue;
-      let at = dueMs - lead;
-      if (at <= now) at = dueMs; // lead time already passed: remind at the deadline
-      at = applyQuietHours(at, dueMs, s, now);
-      if (at === null || at <= now) continue;
-      const minutesBefore = Math.round((dueMs - at) / 60000);
-      const detailed = s.notificationPrivacy === "detailed";
-      out.push({
-        id: t.id,
-        at,
-        title: detailed ? t.title : "Pup Tracker",
-        text: detailed
-          ? (minutesBefore > 0 ? `Due ${describeLead(minutesBefore)}` : "Due now")
-          : (minutesBefore > 0 ? `You have a task due ${describeLead(minutesBefore)} 🐾` : "You have a task due now 🐾")
-      });
+      if (!Number.isFinite(dueMs) || dueMs + MISS_GRACE_MS <= now) continue;
+      const who = missTarget(state, t);
+      // The person doing the task gets the countdown; an owner gets a single reminder when the pup's task is due.
+      const forOther = r.mode === "owner-pup" && who !== state.deviceId;
+      const offsets = forOther ? [0] : s.countdown ? COUNTDOWN.concat(lead > 60 ? [lead] : []) : [lead];
+      const seen = new Set();
+      for (const off of offsets) {
+        let at = dueMs - off * 60000;
+        if (!s.countdown && !forOther && at <= now) at = dueMs; // single lead time already passed: remind at the deadline
+        if (at <= now) continue;
+        at = applyQuietHours(at, dueMs, s, now);
+        if (at === null || at <= now || seen.has(at)) continue;
+        seen.add(at);
+        const minutesBefore = Math.round((dueMs - at) / 60000);
+        const who2 = forOther ? memberNameOf(state, who) : "";
+        out.push({
+          id: off === 0 || !s.countdown ? t.id : `${t.id}_${off}`, task: t.id,
+          at,
+          title: detailed ? t.title : "Pup Tracker",
+          text: detailed
+            ? (minutesBefore > 0 ? `Due ${describeLead(minutesBefore)}` : forOther ? `Due now for ${memberNameOf(state, who)}` : "Due now")
+            : `${forOther ? `${who2} has` : "You have"} a task due ${minutesBefore > 0 ? describeLead(minutesBefore) : "now"} 🐾`
+        });
+      }
+      // With a missed-task agreement: say so a minute after the deadline (the app records it when it next runs).
+      if (missed && who && dueMs >= since && !missExcused(state, who, dueMs + MISS_GRACE_MS, now)) {
+        const pts = missed.points;
+        out.push({
+          id: `${t.id}_miss`, task: t.id, kind: "missed", at: dueMs + MISS_GRACE_MS,
+          title: detailed ? `⏰ Missed: ${t.title}` : "Pup Tracker",
+          text: forOther ? `${memberNameOf(state, who)} missed a task${pts ? ` (−${pts} pts)` : ""}.` : `A task was missed${pts ? `: −${pts} pts` : ""}. It's locked now.`
+        });
+      }
     }
     out.sort((a, b) => a.at - b.at);
     const checkin = checkinReminder(state, now);
     return checkin ? [checkin, ...out.slice(0, LIMITS.reminders - 1)] : out.slice(0, LIMITS.reminders);
+  }
+
+  function memberNameOf(state, id) {
+    const m = state.members && state.members[id];
+    return (m && m.name) || (state.partner && state.partner.deviceId === id ? state.partner.name : "Your partner");
   }
 
   /** Reminder id for the daily check-in of a given local date (no dashes, so it stays a valid id). */
@@ -995,6 +1133,12 @@
         add(`qa:${q.id}:${q.status}`, q.updatedAt, "answer", `⚖️ ${name} ${q.status === "done" ? "finished" : q.status}`, q.title);
     }
     for (const e of state.ledger || []) {
+      if (e.type === "miss" && e.by === me && now - e.at < 86400000) {
+        const title = String(e.title || "").replace(/^⏰ Missed:\s*/, "");
+        const pts = e.points ? ` (−${Math.abs(e.points)} pts)` : "";
+        if (forOf(e) === toId) add("x:" + e.id, e.at, "missed", "⏰ A task was missed", title + pts);
+        else if (forOf(e) === me) add("x:" + e.id, e.at, "missed", `⏰ ${name} missed a task`, title + pts);
+      }
       if (e.id.startsWith("l-d-") && e.by === me && forOf(e) === toId) add("d:" + e.id, e.at, "deduction", `➖ ${name} took ${Math.abs(e.points)} pts`, String(e.title || "").replace(/^➖\s*/, ""));
     }
     for (const c of state.checkins || []) {
@@ -1040,7 +1184,7 @@
     if (!Number.isInteger(rawPoints) || rawPoints < 0 || rawPoints > LIMITS.penaltyMax) errors.push({ field: "points", message: `Points must be 0–${LIMITS.penaltyMax}.` });
     // For a deduction allowance, points is the most one deduction may take, so it must be at least 1.
     if (i.kind === "deduction" && Number.isInteger(rawPoints) && rawPoints < 1) errors.push({ field: "points", message: `Set the most one deduction can take (1–${LIMITS.penaltyMax}).` });
-    const points = (i.kind === "consequence" || i.kind === "deduction" || i.kind === "selfclick") && Number.isInteger(rawPoints) ? Math.min(LIMITS.penaltyMax, Math.max(0, rawPoints)) : 0;
+    const points = (i.kind === "consequence" || i.kind === "deduction" || i.kind === "selfclick" || i.kind === "missed") && Number.isInteger(rawPoints) ? Math.min(LIMITS.penaltyMax, Math.max(0, rawPoints)) : 0;
     return { ok: errors.length === 0, errors, value: { kind: i.kind, title, details, reviewOn, points } };
   }
 
@@ -1384,7 +1528,10 @@
     if (!Number.isInteger(e.points) || Math.abs(e.points) > 100000) fail(errors, `${path}.points`, "invalid");
     if (!Number.isFinite(e.at) || e.at < 0) fail(errors, `${path}.at`, "invalid timestamp");
     if (typeof e.by !== "string" || e.by.length > LIMITS.idLength) fail(errors, `${path}.by`, "invalid");
-    if ((e.type === "complete" || e.type === "reopen") && (typeof e.taskId !== "string" || !ID_RE.test(e.taskId))) fail(errors, `${path}.taskId`, "invalid");
+    if (["complete", "reopen", "miss", "excuse", "forgive"].includes(e.type) && (typeof e.taskId !== "string" || !ID_RE.test(e.taskId))) fail(errors, `${path}.taskId`, "invalid");
+    if (e.type === "miss" && e.points > 0) fail(errors, `${path}.points`, "must not be positive");
+    if (e.type === "forgive" && e.points < 0) fail(errors, `${path}.points`, "must not be negative");
+    if (e.type === "excuse" && e.points !== 0) fail(errors, `${path}.points`, "must be 0");
     if (e.type === "complete" && e.points < 0) fail(errors, `${path}.points`, "must not be negative");
     if (e.type === "redeem" && e.points > 0) fail(errors, `${path}.points`, "must not be positive");
     if (e.title !== undefined && (typeof e.title !== "string" || e.title.length > 140)) fail(errors, `${path}.title`, "invalid");
@@ -1521,7 +1668,7 @@
     const out = { ...d };
     const bool = (k) => { if (s[k] !== undefined) { if (typeof s[k] !== "boolean") fail(errors, `${path}.${k}`, "must be true/false"); else out[k] = s[k]; } };
     const pick = (k, list) => { if (s[k] !== undefined) { if (!list.includes(s[k])) fail(errors, `${path}.${k}`, "unsupported value"); else out[k] = s[k]; } };
-    bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder"); bool("live");
+    bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder"); bool("live"); bool("countdown");
     pick("sound", SOUNDS); pick("notificationPrivacy", PRIVACY); pick("roleNames", Object.keys(ROLE_NAMES));
     if (s.checkinTime !== undefined) { if (parseHHMM(s.checkinTime) === null) fail(errors, `${path}.checkinTime`, "must be HH:mm"); else out.checkinTime = s.checkinTime; }
     if (s.volume !== undefined) { if (typeof s.volume !== "number" || !(s.volume >= 0 && s.volume <= 1)) fail(errors, `${path}.volume`, "must be 0–1"); else out.volume = s.volume; }
@@ -1866,6 +2013,7 @@
     validPhoto, avatarLook,
     CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, SHARED_KINDS, CONSEQUENCE_STATUS, ROLE_NAMES, REQUEST_KINDS, REQUEST_STATUS,
     roles, roleOf, roleLock, settleRoles, roleChangeBlocked, forgetPartner, earnerFor, pointsPerson, canManage, forOf,
+    COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,
     canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
     defaultRepeat, normalizeRepeat, nextDue, repeatLabel,

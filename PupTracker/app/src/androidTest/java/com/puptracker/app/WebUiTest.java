@@ -419,6 +419,31 @@ public class WebUiTest {
         js("return !document.querySelector('#hero-avatar img') && document.querySelector('#photo-remove').hidden;");
     }
 
+    @Test public void aMissedTaskLocksCostsTheAgreedPointsAndCanBeForgiven() {
+        // On your own: agree with yourself that a missed task costs 2 points, then let a task's deadline pass.
+        eval("(function(){ const s = JSON.parse(localStorage.getItem('pup_state_v2')); const me = s.deviceId, now = Date.now();" +
+             "PupCore.saveAgreement(s, null, {kind: 'missed', title: 'Keep me honest', points: 2}, {now: now - 600000, by: me});" +
+             "PupCore.addTask(s, {title: 'Stretch', due: PupCore.formatLocal(new Date(now - 180000)), points: 4, repeat: {freq: 'none'}}, {now: now - 500000, by: me});" +
+             "s.ledger.push({id: 'l-seed', type: 'adjust', points: 5, at: now - 400000, by: me, title: 'seed'});" +
+             "localStorage.setItem('pup_state_v2', JSON.stringify(s)); location.reload(); return true; })()");
+        SystemClock.sleep(800);
+        waitForApp();
+        js("return !document.getElementById('missed-section').hidden;");
+        expectText("#missed-list", "Stretch");
+        expectText("#missed-list", "−2 pts");
+        expectText("#balance-chip", "3 pts");
+        js("return ![...document.querySelectorAll('#task-list .task-title')].some(x => x.textContent.includes('Stretch'));");
+        click("[data-forgive]");
+        SystemClock.sleep(200);
+        click("#confirm-ok");
+        SystemClock.sleep(300);
+        expectText("#balance-chip", "5 pts");
+        expectText("#task-list", "Stretch");
+        js("return document.getElementById('missed-section').hidden;");
+        // The countdown is the default reminder setting.
+        js("return document.querySelector('#lead-select').value === 'countdown';");
+    }
+
     @Test public void aPhoneThatIsNotReallyPairedGoesBackToJustMe() {
         // Saved data says this phone is a locked pup, but Android has no pairing: the app drops the
         // partner and the lock on load, and the role picker is back to "Just me" and usable.

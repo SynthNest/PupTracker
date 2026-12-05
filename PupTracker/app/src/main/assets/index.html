@@ -64,6 +64,10 @@
       </div>
       <div class="section-head"><div><p class="eyebrow" id="tasks-eyebrow">YOUR ROUTINE</p><h2 id="tasks-title">Open tasks</h2></div><button class="primary" id="add-task-open">＋ Add task</button></div>
       <div id="task-list" class="task-list"></div>
+      <details class="done-section" id="missed-section" hidden>
+        <summary>Missed <span id="missed-total">(0)</span></summary>
+        <div id="missed-list" class="task-list"></div>
+      </details>
       <details class="done-section" id="done-section">
         <summary>Completed <span id="done-total">(0)</span></summary>
         <div id="done-list" class="task-list"></div>
@@ -251,6 +255,7 @@
         <label class="check"><input type="checkbox" id="notification-toggle"> Send reminders on this phone</label>
         <label for="lead-select">Remind me</label>
         <select id="lead-select">
+          <option value="countdown">Count down: 1 hour, 30 min, 10 min and when due</option>
           <option value="0">At the due time</option><option value="5">5 minutes before</option><option value="10">10 minutes before</option>
           <option value="15">15 minutes before</option><option value="30">30 minutes before</option><option value="60">1 hour before</option>
           <option value="120">2 hours before</option><option value="1440">1 day before</option>
@@ -361,6 +366,7 @@
         <option value="consequence">Consequence (both agree in advance)</option>
         <option value="deduction">Point deductions (pup agrees in advance)</option>
         <option value="selfclick">Self-click price (both agree)</option>
+        <option value="missed">Missed tasks (both agree)</option>
         <option value="limit">Hard limit (never)</option>
         <option value="soft-limit">Soft limit (only after talking first)</option>
         <option value="aftercare">Aftercare and care needs</option>

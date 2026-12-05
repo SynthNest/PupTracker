@@ -41,7 +41,11 @@ public class ReminderReceiver extends BroadcastReceiver {
         String taskId = intent.getStringExtra("taskId");
         String kind = intent.getStringExtra("kind");
         if (taskId == null || !ReminderScheduler.ID.matcher(taskId).matches()) return;
-        ReminderScheduler.markFired(context, kind, taskId);
+        // The reminder id may be a countdown step ("<task>_30"); the task id is what Done, Snooze and the notification use.
+        String task = intent.getStringExtra("task");
+        if (task == null || !ReminderScheduler.ID.matcher(task).matches()) task = taskId;
+        boolean missed = "missed".equals(intent.getStringExtra("reminderKind"));
+        ReminderScheduler.markFired(context, kind, taskId, task);
         if (!canNotify(context)) return; // permission denied: the app keeps working without reminders
         ensureChannel(context);
 
@@ -71,11 +75,14 @@ public class ReminderReceiver extends BroadcastReceiver {
                 .setAutoCancel(true)
                 .setContentIntent(content);
         // A daily check-in can't be ticked off from the notification: it opens the app instead.
-        if (!isCheckin(taskId)) nb.addAction(action(context, ReminderActionReceiver.ACTION_DONE, taskId, title, text, R.string.action_done));
-        nb.addAction(action(context, ReminderActionReceiver.ACTION_SNOOZE, taskId, title, text, R.string.action_snooze));
+        // A missed task is locked, so its notice has no buttons.
+        if (!missed) {
+            if (!isCheckin(task)) nb.addAction(action(context, ReminderActionReceiver.ACTION_DONE, task, title, text, R.string.action_done));
+            nb.addAction(action(context, ReminderActionReceiver.ACTION_SNOOZE, task, title, text, R.string.action_snooze));
+        } else nb.setCategory(Notification.CATEGORY_STATUS);
         Notification n = nb.build();
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        try { nm.notify(ReminderScheduler.notificationId(taskId), n); } catch (SecurityException ignored) { }
+        try { nm.notify(ReminderScheduler.notificationId(task), n); } catch (SecurityException ignored) { }
     }
 
     /** Daily check-in reminders use ids like "checkin-20261204" (see core.js checkinReminderId). */
