@@ -202,10 +202,28 @@
 
   // ------------------------------------------------------------ rendering
 
+  /** Draw a person's avatar (photo or emoji, collar or ring, badge) into an .avatar element. */
+  function paintAvatar(el, p, role) {
+    const look = C.avatarLook(p, role);
+    el.dataset.collar = look.color;
+    el.dataset.frame = look.frame;
+    el.innerHTML = avatarInner(look);
+  }
+  function avatarInner(look) {
+    // look.photo has passed C.validPhoto: a base64 data: URL only, so it is safe in src.
+    return (look.photo ? `<img class="avatar-photo" src="${look.photo}" alt="">` : `<span class="avatar-emoji">${esc(look.emoji)}</span>`)
+      + (look.frame === "collar" ? `<i class="collar"></i>` : "")
+      + (look.badge ? `<b class="avatar-badge">${esc(look.badge)}</b>` : "");
+  }
+  function miniAvatar(id) {
+    const p = id === state.deviceId ? state.profile : (state.members[id] || {});
+    const look = C.avatarLook(p, id === state.deviceId ? state.profile.role : C.roleOf(state, id));
+    return `<span class="avatar mini" data-collar="${esc(look.color)}" data-frame="${esc(look.frame)}" aria-hidden="true">${avatarInner(look)}</span>`;
+  }
+
   function applyLook() {
     document.body.dataset.theme = state.profile.theme;
-    $("#hero-avatar").dataset.collar = state.profile.collar;
-    $("#hero-emoji").textContent = state.profile.avatar;
+    paintAvatar($("#hero-avatar"), state.profile, state.profile.role);
   }
 
   function renderHeader(sum) {
@@ -253,7 +271,7 @@
     const waiting = (state.requests || []).filter((q) => !q.deleted && q.to === state.deviceId && q.status === "pending").length;
     const open = (state.consequences || []).filter((q) => !q.deleted && q.to === pup && (q.status === "pending" || q.status === "accepted")).length;
     box.hidden = false;
-    box.innerHTML = `<div class="overview-row"><span class="overview-who"><span aria-hidden="true">${esc(m.avatar || "🐶")}</span> <strong>${esc(personName(pup))}</strong>${m.paused ? ` <span class="chip-soft">Taking a break</span>` : ""}</span>
+    box.innerHTML = `<div class="overview-row"><span class="overview-who">${miniAvatar(pup)} <strong>${esc(personName(pup))}</strong>${m.paused ? ` <span class="chip-soft">Taking a break</span>` : ""}</span>
       <span>${last ? `<span class="light-dot ${last.color}" aria-hidden="true"></span> ${esc(COLOR_LABEL[last.color])} <span class="muted tiny">${esc(fmtWhen(last.at))}</span>` : `<span class="muted">No check-in yet</span>`}</span></div>
       <div class="row wrap">${waiting ? `<button class="primary small" id="overview-requests">🙋 ${waiting} request${waiting > 1 ? "s" : ""} waiting</button>` : `<span class="muted tiny">No requests waiting.</span>`}${open ? ` <span class="chip-soft">${open} open consequence${open > 1 ? "s" : ""}</span>` : ""}</div>`;
   }
@@ -615,7 +633,7 @@
       const strip = days.map((d) => `<span class="day-dot ${d.color || "none"}" title="${esc(d.date.toLocaleDateString([], { month: "short", day: "numeric" }))}: ${d.color ? COLOR_LABEL[d.color] : "no check-in"}"></span>`).join("");
       const summary = days.map((d) => `${d.date.toLocaleDateString([], { weekday: "short" })} ${d.color || "none"}`).join(", ");
       return `<article class="person">
-        <h4>${esc(personName(id))}${id === state.deviceId ? " (you)" : ""}</h4>
+        <h4>${miniAvatar(id)}${esc(personName(id))}${id === state.deviceId ? " (you)" : ""}</h4>
         <p class="person-last">${last ? `${checkinLine(last)} <span class="muted tiny">${esc(fmtWhen(last.at))}</span>` : `<span class="muted">No check-ins yet.</span>`}</p>
         <div class="day-strip" role="img" aria-label="Last 14 days: ${esc(summary)}">${strip}</div>
       </article>`;
@@ -961,13 +979,22 @@
 
   // ------------------------------------------------------------ settings
 
-  $("#avatar-picker").innerHTML = C.AVATARS.map((a, i) => `<label class="avatar-option"><input type="radio" name="avatar" value="${a}" aria-label="Avatar ${i + 1}"><span>${a}</span></label>`).join("");
+  const avatarOptions = (list, label) => `<p class="picker-label">${esc(label)}</p><div class="avatar-picker">`
+    + list.map((a) => `<label class="avatar-option"><input type="radio" name="avatar" value="${a}" aria-label="${esc(label)}: ${a}"><span>${a}</span></label>`).join("") + `</div>`;
+  $("#badge-picker").innerHTML = C.AVATAR_BADGES.map((b) => `<label class="avatar-option"><input type="radio" name="badge" value="${b}" aria-label="${b ? "Badge " + b : "No badge"}"><span class="${b ? "" : "none"}">${b || "None"}</span></label>`).join("");
+
+  /** The owner's looks come first on an owner's phone, the pup's on a pup's. Anyone may use either. */
+  function renderAvatarPicker() {
+    const owner = state.profile.role === "organizer";
+    const o = avatarOptions(C.OWNER_AVATARS, `${ownerWord()} looks`), pp = avatarOptions(C.AVATARS, `${pupWord()} looks`);
+    $("#avatar-picker").innerHTML = owner ? o + pp : pp + o;
+  }
 
   function fillSettingsForm() {
     const p = state.profile, s = state.settings;
     $("#display-name").value = p.name;
-    $$("#avatar-picker input").forEach((r) => { r.checked = r.value === p.avatar; });
-    $("#collar-select").value = p.collar; $("#theme-select").value = p.theme;
+    renderAvatarPicker(); renderLookForm();
+    $("#theme-select").value = p.theme;
     $("#sound-select").value = s.sound; $("#volume-range").value = Math.round(s.volume * 100);
     $("#notification-toggle").checked = s.notifications;
     $("#lead-select").value = String(C.LEAD_TIMES.includes(s.leadMinutes) ? s.leadMinutes : 15);
@@ -982,6 +1009,64 @@
     $("#checkin-time-row").hidden = !s.checkinReminder;
   }
 
+  function renderLookForm() {
+    const p = state.profile, look = C.avatarLook(p, p.role);
+    paintAvatar($("#settings-avatar"), p, p.role);
+    $$("#avatar-picker input").forEach((r) => { r.checked = r.value === p.avatar; });
+    $$("#badge-picker input").forEach((r) => { r.checked = r.value === (p.badge || ""); });
+    $("#frame-select").value = p.frame || "auto";
+    $("#collar-select").value = p.collar;
+    $("#collar-label").textContent = look.frame === "ring" ? "Ring color" : look.frame === "plain" ? "Color" : "Collar color";
+    $("#frame-hint").textContent = `Automatic: a collar for ${pupWord().toLowerCase()}s, a ring for ${ownerWord().toLowerCase()}s.`;
+    $("#photo-remove").hidden = !look.photo;
+    $("#photo-pick").textContent = look.photo ? "📷 Change photo" : "📷 Use a photo";
+    $("#avatar-hint").hidden = !look.photo;
+  }
+
+  /** Crop any picture to a centered square (a little above center for portraits) and shrink it to 160 px. */
+  const PHOTO_SIZE = 160;
+  function squarePhoto(src, w, h) {
+    const side = Math.min(w, h);
+    const sx = (w - side) / 2, sy = h > w ? (h - side) * 0.35 : (h - side) / 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = PHOTO_SIZE;
+    const g = canvas.getContext("2d");
+    g.imageSmoothingQuality = "high";
+    g.fillStyle = "#241a2d"; g.fillRect(0, 0, PHOTO_SIZE, PHOTO_SIZE); // transparent pictures get a dark background
+    g.drawImage(src, sx, sy, side, side, 0, 0, PHOTO_SIZE, PHOTO_SIZE);
+    for (const q of [0.85, 0.7, 0.55]) {
+      const url = canvas.toDataURL("image/jpeg", q);
+      if (C.validPhoto(url)) return url;
+    }
+    return null;
+  }
+  function setPhoto(url) {
+    if (!C.validPhoto(url)) { toast("That picture couldn't be used. Try another one."); return; }
+    state.profile.photo = url;
+    settingsChanged("Photo saved"); renderLookForm();
+  }
+  async function photoFromFile(file) {
+    if (!file || !/^image\//.test(file.type)) { toast("Please choose a picture."); return; }
+    try {
+      const bmp = await createImageBitmap(file);
+      const url = squarePhoto(bmp, bmp.width, bmp.height);
+      if (bmp.close) bmp.close();
+      setPhoto(url);
+    } catch (e) { toast("That picture couldn't be read. Try another one."); }
+  }
+  $("#photo-pick").addEventListener("click", () => {
+    // The Android app picks and shrinks the photo natively (system photo picker, no storage permission).
+    if (native && typeof native.pickPhoto === "function") callNative("pickPhoto");
+    else $("#photo-input").click();
+  });
+  $("#photo-input").addEventListener("change", (e) => { const f = e.target.files && e.target.files[0]; e.target.value = ""; photoFromFile(f); });
+  $("#photo-remove").addEventListener("click", async () => {
+    if (!(await ask("Remove your photo?", "Your avatar goes back to the picture you chose below.", "Remove"))) return;
+    state.profile.photo = ""; settingsChanged("Photo removed"); renderLookForm();
+  });
+  $("#frame-select").addEventListener("change", (e) => { if (C.AVATAR_FRAMES.includes(e.target.value)) { state.profile.frame = e.target.value; settingsChanged(); renderLookForm(); } });
+  $("#badge-picker").addEventListener("change", (e) => { if (C.AVATAR_BADGES.includes(e.target.value)) { state.profile.badge = e.target.value; settingsChanged(); renderLookForm(); } });
+
   function settingsChanged(msg) {
     C.touchMember(state, Date.now());
     save(); renderAll();
@@ -989,8 +1074,8 @@
   }
 
   $("#display-name").addEventListener("change", (e) => { state.profile.name = e.target.value.trim().slice(0, 32) || "Pup"; e.target.value = state.profile.name; settingsChanged("Name saved"); });
-  $("#avatar-picker").addEventListener("change", (e) => { state.profile.avatar = e.target.value; settingsChanged(); });
-  $("#collar-select").addEventListener("change", (e) => { state.profile.collar = e.target.value; settingsChanged(); });
+  $("#avatar-picker").addEventListener("change", (e) => { if (C.ALL_AVATARS.includes(e.target.value)) { state.profile.avatar = e.target.value; settingsChanged(); renderLookForm(); } });
+  $("#collar-select").addEventListener("change", (e) => { if (C.COLLARS.includes(e.target.value)) { state.profile.collar = e.target.value; settingsChanged(); renderLookForm(); } });
   $("#theme-select").addEventListener("change", (e) => { state.profile.theme = e.target.value; settingsChanged(); });
   $("#sound-select").addEventListener("change", (e) => { state.settings.sound = e.target.value; settingsChanged(); playSound(); });
   $("#volume-range").addEventListener("change", (e) => { state.settings.volume = Math.max(0, Math.min(1, Number(e.target.value) / 100)); settingsChanged(); playSound(); });
@@ -1023,8 +1108,15 @@
   $("#pause-toggle").addEventListener("change", (e) => setPaused(e.target.checked));
   $("#pause-resume").addEventListener("click", () => setPaused(false));
 
-  $("#role-group").addEventListener("change", (e) => { state.profile.role = e.target.value; settingsChanged("Role saved"); });
-  $("#role-names").addEventListener("change", (e) => { if (C.ROLE_NAMES[e.target.value]) { state.settings.roleNames = e.target.value; settingsChanged("Role names saved"); } });
+  $("#role-group").addEventListener("change", (e) => {
+    const p = state.profile;
+    p.role = e.target.value;
+    // Swap the untouched starting avatar for one that fits the new role.
+    if (p.role === "organizer" && p.avatar === "🐶") p.avatar = "👑";
+    else if (p.role !== "organizer" && p.avatar === "👑") p.avatar = "🐶";
+    settingsChanged("Role saved"); renderAvatarPicker(); renderLookForm();
+  });
+  $("#role-names").addEventListener("change", (e) => { if (C.ROLE_NAMES[e.target.value]) { state.settings.roleNames = e.target.value; settingsChanged("Role names saved"); renderAvatarPicker(); renderLookForm(); } });
   $("#checkin-reminder-toggle").addEventListener("change", (e) => {
     state.settings.checkinReminder = e.target.checked; $("#checkin-time-row").hidden = !e.target.checked;
     if (e.target.checked && state.settings.notifications) callNative("requestNotifications");
@@ -1284,6 +1376,10 @@
         break;
       case "fileSaved":
         toast(data.ok ? "Backup saved" : "Backup not saved");
+        break;
+      case "photoPicked":
+        if (data.ok) setPhoto(String(data.dataUrl || ""));
+        else if (data.error) toast(String(data.error).slice(0, 120));
         break;
       case "fileOpened":
         if (data.ok) importText(String(data.content || ""));

@@ -996,3 +996,53 @@ test("older partners are refused clearly, and older ledgers keep bonus points wi
   assert.equal(st.ledger[0].for, "d-b");
   assert.equal(C.foldLedger(st.ledger, "d-a").balance, 0);
 });
+
+// ------------------------------------------------------------ avatars: owner looks, styles, photos
+
+const PHOTO = "data:image/jpeg;base64," + "A".repeat(400) + "==";
+
+test("avatars: owners get their own looks, a ring by default, a badge, and an optional photo", () => {
+  assert.ok(C.OWNER_AVATARS.includes("👑") && !C.AVATARS.includes("👑"));
+  const pupLook = C.avatarLook({ avatar: "🐺", collar: "mint" }, "participant");
+  assert.deepEqual(pupLook, { emoji: "🐺", photo: "", color: "mint", frame: "collar", badge: "" });
+  const ownerLook = C.avatarLook({ avatar: "🦁", collar: "black", badge: "🗝️", frame: "auto" }, "organizer");
+  assert.equal(ownerLook.frame, "ring");
+  assert.equal(ownerLook.badge, "🗝️");
+  assert.equal(C.avatarLook({ frame: "plain" }, "organizer").frame, "plain", "a chosen style beats the role default");
+  assert.equal(C.avatarLook({ avatar: "<b>", badge: "x", collar: "neon" }).emoji, "🐶", "unknown values fall back");
+  assert.equal(C.avatarLook({ photo: PHOTO }).photo, PHOTO);
+});
+
+test("photos must be small base64 image data, nothing else", () => {
+  assert.ok(C.validPhoto(PHOTO));
+  for (const bad of ["", null, 5, "https://example.com/a.jpg", "javascript:alert(1)", "data:image/svg+xml;base64,PHN2Zz4=",
+    "data:image/jpeg;base64,AA\" onerror=\"x", "data:image/jpeg;base64," + "A".repeat(C.LIMITS.photo)]) {
+    assert.equal(C.validPhoto(bad), false, String(bad).slice(0, 40));
+  }
+});
+
+test("the owner's look and photo survive backup and reach the partner; bad photos are dropped", () => {
+  const { owner, pup } = ownerPup();
+  Object.assign(owner.profile, { avatar: "👑", collar: "silver", frame: "ring", badge: "🔒", photo: PHOTO });
+  C.touchMember(owner, at("2026-03-01T10:00"));
+  syncBoth(owner, pup, at("2026-03-01T10:01"));
+  const seen = pup.members["d-a"];
+  assert.equal(seen.avatar, "👑"); assert.equal(seen.photo, PHOTO); assert.equal(seen.badge, "🔒"); assert.equal(seen.collar, "silver");
+  assert.equal(C.avatarLook(seen, C.roleOf(pup, "d-a")).frame, "ring");
+
+  const back = C.parseBackup(JSON.stringify(C.serializeBackup(owner, 1)), as("d-a", 1));
+  assert.ok(back.ok, back.errors.join());
+  assert.equal(back.data.profile.photo, PHOTO);
+  assert.equal(back.data.profile.avatar, "👑");
+  const bad = JSON.parse(JSON.stringify(C.serializeBackup(owner, 1)));
+  bad.data.profile.photo = "https://example.com/me.jpg";
+  assert.equal(C.parseBackup(JSON.stringify(bad), as("d-a", 1)).ok, false);
+
+  const p = JSON.parse(JSON.stringify(C.syncPayload(owner, at("2026-03-01T10:02"))));
+  p.data.members["d-a"].photo = "javascript:alert(1)";
+  p.data.members["d-a"].avatar = "<img>";
+  const v = C.validateSyncPayload(p);
+  assert.ok(v.ok);
+  assert.equal(v.data.members["d-a"].photo, "");
+  assert.equal(v.data.members["d-a"].avatar, "🐶");
+});

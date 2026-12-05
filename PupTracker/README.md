@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v1.4.0)
+# Pup Tracker — Android (v1.5.0)
 
 A puppy-themed routine tracker for one person or two partners. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Two phones can pair and sync directly
@@ -9,6 +9,7 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
   - the **owner** sets up tasks and rewards, sees the pup's day, points and check-ins on the home screen, answers requests, gives agreed consequences, and can deduct points within an allowance the pup agreed to;
   - the **pup** earns the points, completes tasks and sends **requests** (a reward, permission, attention, or a task change). The pup can always pause, call red, decline a consequence, withdraw agreement, or unlink.
   - On your own, you can do everything. Paired phones with the same role keep equal controls.
+- **Avatars:** pick a premade look (owner looks such as 👑 🦁 🐉 🗝️, or pup looks), a style (a collar for pups or a glowing ring for owners by default), a colour and a small badge. You can also **use your own photo**: it is picked with Android's photo picker (no storage permission), cropped to a small square on the phone, and shared only with your paired partner.
 - **Separate points:** every point belongs to one person. In owner/pup mode only the pup earns and spends points.
 - **Tasks:** create, edit and delete tasks with a due date and time, points and a note. Input is validated, and titles and notes are shown as plain text.
 - **Repeats:** daily, weekdays, weekly on chosen days (every N weeks), or monthly. A repeat can have an end date. Completing a task late skips the missed slots, and completing the same occurrence twice never creates two next occurrences.

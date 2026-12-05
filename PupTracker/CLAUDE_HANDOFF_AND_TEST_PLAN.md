@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.4.0 (`versionCode 7`)
+**Project snapshot:** v1.5.0 (`versionCode 8`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -256,6 +256,14 @@ To build in Android Studio, open the `PupTracker` folder and run **Build → Bui
   - **Together tab:** explains the current mode, including when both chose the same role.
 - **Sync:** `SYNC_FORMAT` is now `pup-tracker-sync-v2`. A v1 payload gets "Your partner's Pup Tracker is an older version…", so 1.3 and 1.4 phones never merge points with different rules. Storage and backups stay `schemaVersion` 2: the new fields are optional.
 
+### 4.8d Avatars and photos (v1.5)
+- **Looks:** `AVATARS` (pup looks) and `OWNER_AVATARS`; `ALL_AVATARS` is what validation accepts, so anyone may use either set. Settings lists the set for your own role first. Choosing the owner role swaps an untouched 🐶 for 👑, and back.
+- **Style:** `frame` is `auto` | `collar` | `ring` | `plain`; `auto` means a ring for `organizer` and a collar otherwise. `collar` is the colour of either (now also black and silver). `badge` is one of `AVATAR_BADGES` ("" = none). `C.avatarLook(p, role)` resolves all of this with safe fallbacks.
+- **Photo:** `profile.photo` is "" or a data URL that passes `C.validPhoto`: `data:image/(jpeg|png|webp);base64,…`, at most `LIMITS.photo` (60 000) characters. Nothing else (links, SVG, `javascript:`) is accepted, so it can safely go in an `img src`.
+  - Android: `AndroidBridge.pickPhoto()` opens the system photo picker (`ACTION_PICK_IMAGES` on API 33+, otherwise `ACTION_OPEN_DOCUMENT`; no storage permission). `PhotoCrop` decodes with a sample size, applies the EXIF orientation, crops a square (35 % from the top for portraits), scales it to 160 px and encodes JPEG, lowering the quality until it fits. The result arrives as the `photoPicked` event.
+  - Browser: a hidden file input, then `createImageBitmap` and a canvas do the same crop.
+- **Sync:** `members[id]` now carries `collar`, `frame`, `badge` and `photo` (about 4–10 KB). `cleanMembers` drops anything invalid. The sync format is unchanged: a 1.4 phone just shows the default avatar for looks it doesn't know.
+
 ### 4.9 Persistence and migration
 - State is stored under `localStorage["pup_state_v2"]` with `schemaVersion 2`.
 - On first run, the v1 keys (`pup_tasks`, `pup_settings`, `pup_points`) are migrated to v2. The aggregate v1 points become one `adjust` ledger entry. The v1 keys are left in place.
@@ -289,7 +297,8 @@ See §6 for the design decision and §7 for the security model.
 {
   schemaVersion: 2,
   deviceId: "d-…",                        // random per install
-  profile:  { name, role: "solo"|"organizer"|"participant", avatar, collar, theme },
+  profile:  { name, role: "solo"|"organizer"|"participant", avatar, collar, theme,
+              frame: "auto"|"collar"|"ring"|"plain", badge, photo: "" | "data:image/jpeg;base64,…" },
   settings: { sound, volume, notifications, leadMinutes, quietEnabled, quietStart, quietEnd,
               notificationPrivacy: "generic"|"detailed", paused, pausedAt },
   tasks: [{ id, seriesId, title, due: "YYYY-MM-DDTHH:MM", points, note,
@@ -298,7 +307,7 @@ See §6 for the design decision and §7 for the security model.
   ledger:  [{ id, at, by, type: "complete"|"reopen"|"redeem"|"adjust", taskId?, due?, points, rewardId?, note? }],
   rewards: [{ id, title, emoji, cost, description, updatedAt, updatedBy, deleted }],
   activity:[{ id, at, by, type, ref, text }],
-  members: { [deviceId]: { name, role, avatar, paused, updatedAt } },
+  members: { [deviceId]: { name, role, avatar, collar, frame, badge, photo, paused, updatedAt } },
   partner: null | { deviceId, name, role, pairedAt },
   // v1.2 additions (optional in backups and sync payloads, so v1.1 data and partners still work):
   checkins:   [{ id, at, by, color: "green"|"yellow"|"red", mood: 0-5, needs: [..NEEDS], note, private,
@@ -741,3 +750,30 @@ The design is in §4.8c. Earlier fixes on the same day: the current check-in col
 | Nebula checks in yellow | ✅ Alex's **Deduct** says "Your partner checked in yellow or red recently…". |
 
 Emulators, adb and the files they left on C: were removed afterwards.
+
+---
+
+## 17. Feature pass report: v1.5.0 avatars and photos (2026-12-05)
+
+**Asked for by the owner:**
+- the owner should be able to pick something other than pup avatars and collar colours;
+- premade owner avatars and more customisation;
+- uploading a photo as your own avatar, for both owners and pets.
+
+The design is in §4.8d.
+
+**Automated results**
+- `npm test`: **62/62**. The 3 new tests cover looks and style defaults, photo validation (links, SVG, script URLs, oversize and broken base64 are refused), and looks and photos surviving backup and sync, with bad values dropped.
+- `testDebugUnitTest`: 12/12.
+- `connectedDebugAndroidTest`: **28/28 on API 35** and **28/28 on API 33**.
+  - `photoIsCroppedToASmallUprightSquare`: a 900×1600 picture becomes a 160×160 JPEG within the limit. The photo shows on the home and settings screens, a non-image is refused, and it can be removed.
+  - `ownersGetOwnerLooksARingAndABadge`: the role swaps 🐶 for 👑, owner looks are listed first, the label reads "Ring color", and the badge and colour persist.
+- Lint: no issues.
+
+**Two-emulator manual test** (Alex as Owner on API 35, Nebula as Pet on API 33)
+
+| Case | Result |
+|---|---|
+| **Use a photo** on both phones | ✅ The system photo picker opened ("This app can only access the photos you select"). The picked photo became the avatar, at about 4 KB. |
+| Owner picks 🦁 with a gold ring and a 👑 badge, then syncs | ✅ Nebula's Connect tab shows Alex's avatar with the ring and badge. Alex's overview shows Nebula's photo with a collar. |
+| Owner removes the photo, then syncs | ✅ Both phones show 🦁 again. |
