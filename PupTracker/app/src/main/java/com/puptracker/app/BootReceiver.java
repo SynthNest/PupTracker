@@ -5,14 +5,22 @@ import android.content.Context;
 import android.content.Intent;
 
 /**
- * Android clears all alarms on reboot and when the app is updated. Restore the reminders the app
- * last scheduled (reminders whose time has already passed are dropped, not fired late).
+ * Restores and corrects reminders when the system invalidates them:
+ * <ul>
+ *   <li>reboot and app update (Android clears all alarms; reminders already in the past are dropped, not fired late),</li>
+ *   <li>time-zone change (reminders keep their local wall-clock time, e.g. still 08:00 after travelling),</li>
+ *   <li>exact-alarm access granted (Android 12+; switch the stored reminders to exact alarms).</li>
+ * </ul>
  */
 public class BootReceiver extends BroadcastReceiver {
+    static final String ACTION_EXACT_ALARM_CHANGED = "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED";
+
     @Override public void onReceive(Context context, Intent intent) {
         String a = intent == null ? null : intent.getAction();
-        if (Intent.ACTION_BOOT_COMPLETED.equals(a) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) {
+        if (Intent.ACTION_BOOT_COMPLETED.equals(a) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)
+                || Intent.ACTION_TIMEZONE_CHANGED.equals(a) || ACTION_EXACT_ALARM_CHANGED.equals(a)) {
             ReminderScheduler.rescheduleAll(context);
+            MainActivity.notifyIfRunning("remindersChanged");
         }
     }
 }

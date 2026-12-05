@@ -104,7 +104,7 @@ Git ignores the following, which must never be committed: `build/`, `.gradle/`, 
 ### Build steps
 
 ```bash
-npm test                                   # Node ≥18
+npm test                                   # Node ≥21
 ./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease
 ./gradlew connectedDebugAndroidTest        # with an emulator/device attached
 ```
@@ -172,8 +172,17 @@ To build in Android Studio, open the `PupTracker` folder and run **Build → Bui
   - Pausing yields no reminders.
 - After every change, JS sends the whole set to `setReminders`. `ReminderScheduler` then cancels every alarm that is no longer in the set and sets the rest. Editing, completing, deleting, importing and pausing are therefore all handled by one code path.
 - The alarm's identity is the intent data URI `puptracker://reminder/<id>`.
-- Alarms use `setAndAllowWhileIdle`, which is inexact. Because of that, no `SCHEDULE_EXACT_ALARM` permission is needed.
-- `BootReceiver` restores alarms on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`.
+- Timing:
+  - Where allowed, alarms use `setExactAndAllowWhileIdle`. That is always the case before Android 12. On Android 12+ the manifest declares `SCHEDULE_EXACT_ALARM`, and the user decides in **Alarms & reminders**. The setting defaults to on for Android 12–13 and off for Android 14+.
+  - Without that permission, alarms fall back to `setAndAllowWhileIdle`, which is inexact. On the API 35 emulator the window was about +1.5 minutes.
+  - Settings shows the state. When exact alarms are denied, the **Allow precise reminder times** button opens the system screen (`openExactAlarmSettings`).
+  - Revoking the permission makes Android drop the app's exact alarms. Android sends no broadcast for that, so the reminders return the next time the app opens. Granting sends `SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED`, and the alarms are rescheduled as exact right away.
+- `BootReceiver` reschedules on these broadcasts:
+  - `BOOT_COMPLETED`
+  - `MY_PACKAGE_REPLACED`
+  - `TIMEZONE_CHANGED`
+  - `SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED`
+- Time zones: due times are floating local times. `replaceAll` records the zone the set was computed in (`tz` pref). On a zone change, `rescheduleAll` moves each stored reminder to the same local wall-clock time in the new zone (`shiftWallClock`, which is DST-aware), so this works with the app closed. Snoozes are absolute and are not shifted. When the app next opens, JS recomputes the set anyway.
 - The notification channel is `pup_task_reminders` (default importance, lock-screen visibility private). A generic public version is used for the lock screen.
 - Actions:
   - **Done** queues a completion that JS applies once on the next resume.
@@ -333,6 +342,8 @@ The proposed logical entities map onto the local model:
 - `ReminderTest` covers:
   - alarms set, replaced and cancelled through the bridge
   - boot restore
+  - time-zone change while closed (same local time) and the DST-aware wall-clock shift
+  - exact alarms used where allowed
   - invalid entries ignored
   - the Done action queued and applied once
   - Snooze rescheduling
@@ -412,7 +423,9 @@ At the end of each development pass, report:
 | Repeats: daily, weekdays, weekly (days and interval), monthly, end date | ✅ Includes DST and month/year-end tests |
 | Reminder lead time, quiet hours, privacy | ✅ |
 | Notification Done and Snooze actions | ✅ Instrumentation test |
-| Reboot and app-update reminder restore | ✅ Instrumentation test (simulated boot broadcast). A real `adb reboot` was not run. |
+| Reboot and app-update reminder restore | ✅ Instrumentation test plus a real `adb reboot` (API 33) |
+| Exact reminder times, time-zone changes while closed | ✅ Instrumentation tests plus manual checks (§13.8) |
+| Continuous integration | ✅ GitHub Actions: `.github/workflows/android.yml` (npm test, lint, JVM tests, debug and release builds) |
 | Reward catalog editor and redemption | ✅ |
 | Progress: streaks, weekly chart, badges, history | ✅ |
 | Backup export/import (validated, all-or-nothing, v1 compatible) | ✅ |
@@ -460,8 +473,8 @@ At the end of each development pass, report:
 | Sync B → A after pairing | ✅ "Synced just now". B's pause appeared on A ("Pup is taking a break"). |
 | Sync A → B after pairing | ✅ A's resume cleared the break note on B. |
 | Wrong address or unreachable partner | ✅ Clear error ("Couldn't reach that phone…"). The UI recovers. |
-| Rotation, export through DocumentsUI, real reboot, real delivered notification, TalkBack, large font | ⏸ Not run manually. Rotation is handled through `configChanges`. Import, boot restore and the notification actions are covered by instrumentation tests. |
-| Doze/battery-saver timing | ⏸ Not run. Alarms are inexact by design. |
+| Rotation, export through DocumentsUI, real reboot, real delivered notification, TalkBack, large font | First pass: not run. All but TalkBack were run in the second pass (§13.8). |
+| Doze/battery-saver timing | First pass: not run. Passed in the second pass (§13.8). |
 
 **Emulator networking note:** two emulators can't reach each other's guest IPs, so the pairing test used `adb forward` (host 47391 → A, host 47392 → B), with each phone pointed at `10.0.2.2:<port>`. Debug builds accept loopback and the emulator gateway. On real Wi-Fi, the address shown on the partner's screen is used directly, and mDNS fills it in automatically.
 
@@ -482,13 +495,51 @@ At the end of each development pass, report:
 
 ### 13.6 Known remaining defects and limitations
 1. Sync only works while both apps are open on the same network. There is no background or internet sync.
-2. Reminders are inexact (`setAndAllowWhileIdle`). Expect delays of a few minutes under Doze.
-3. After a time-zone change, reminders are recalculated only the next time the app is opened. Due times are floating local times.
+2. On Android 14+, reminders are inexact (about 1–2 minutes late) unless the user allows **Alarms & reminders**. If the user later revokes that permission, Android drops the alarms until the app is opened again.
+3. TalkBack has not been run end-to-end. The markup has labels, roles and focus handling, but it hasn't been tested with a screen reader.
 4. Strings are hard-coded in English. Localization is not started.
 5. Phones that were already paired on the earlier build may still show duplicated starter tasks. Delete the extras by hand; the deletions sync.
 6. Some routers block discovery (mDNS) or peer-to-peer traffic (client isolation). If discovery is blocked, type the address by hand. If peer-to-peer traffic is blocked, sync isn't possible on that network.
 7. Not verified on API 23–31 or on physical hardware.
 8. Requires a reasonably current Android System WebView (Chrome 80+ recommended). Older WebViews show the update message from `boot-check.js`.
+
+### 13.8 Second pass (same day): emulator-only hardening
+Everything below was verified without a physical phone.
+
+**Changes**
+- Exact alarms where allowed, plus the Settings status and button (§4.8).
+- Reminders keep their local time across time-zone changes while the app is closed (§4.8).
+- The notification-action test now polls for the posted notification, because `notify()` is asynchronous. It had been flaky on API 33.
+- Narrow screens (≤520 px CSS):
+  - Task rows put the title and details on the first line and the points and buttons on the second. At 320 dp the title used to wrap one word per line.
+  - The status pill no longer cuts off "ON THIS DEVICE".
+  - Chips don't break mid-word.
+- Choosing a tab scrolls it into view in the sideways tab strip.
+- Form-field borders now use `--field-line` for 3:1 non-text contrast.
+- `.gitattributes` keeps `gradlew` LF and executable for CI.
+- CI: `.github/workflows/android.yml` (Ubuntu, JDK 17, Node 22) runs `npm test`, `lintDebug`, `testDebugUnitTest`, `assembleDebug` and `assembleRelease`, and uploads the APKs. Instrumentation tests still run locally.
+
+**Manual results**
+
+| Case | Result |
+|---|---|
+| Real reboot (`adb reboot`, API 33) | ✅ The alarm was restored after boot with no app launch (exact, `window=0`). |
+| Delivered notification in forced deep Doze, app killed, unplugged, screen off (API 35, exact alarms denied) | ✅ Posted at about +1.5 min. Detailed privacy showed the task title on the private version and the generic text on the public version. Both actions were present. |
+| Exact alarms granted (`appops … allow`, API 35) | ✅ Settings changed to "delivered at the exact minute" and the button hid. A new reminder was exact (`exactAllowReason=permission`). |
+| Exact alarms revoked | ⚠️ Android dropped the alarm. Reopening the app restored it as inexact. Documented in §13.6. |
+| Time zone LA → NY with the app closed (API 33) | ✅ The alarm moved to 08:00 New York time. Reopening the app left it unchanged. |
+| Time zone → Berlin with the app open | ✅ The WebView picked up the zone live, and the alarm moved to 08:00 CET. |
+| Export through DocumentsUI, then clear data and import (API 33) | ✅ A v2 file with 4 tasks; the confirmation dialog showed; all 4 tasks were restored and their alarms set. |
+| Rotation to landscape (API 35) | ✅ Layout fits, no horizontal overflow, data kept. An open Add-task dialog and its typed text survive rotation (`configChanges`). |
+| Font scale 1.3 (API 35) | ✅ WebView text scales; no overflow. |
+| 320 dp wide screen plus font scale 1.3 | ❌→✅ The task-row layout broke, then was fixed (see above). No element overflows on any tab. |
+| TalkBack | ⏸ Not run. |
+
+**Automated results after these changes**
+- `npm test`: 35/35.
+- `testDebugUnitTest`: 12/12.
+- `connectedDebugAndroidTest`: **21/21 on API 35** and **21/21 on API 33** (WebUiTest 12, ReminderTest 9).
+- Lint: no issues. `assembleDebug` and `assembleRelease` succeed.
 
 ### 13.7 Setup needed from the owner
 - **Release signing:** create a keystore and `keystore.properties` (README → "Release signing"). Never commit either file.

@@ -28,7 +28,7 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
 Requirements:
 - JDK 17
 - Android SDK Platform 35 and Build-Tools
-- Node.js 18 or newer, only for the JavaScript unit tests
+- Node.js 21 or newer (22 recommended), only for the JavaScript unit tests
 
 The Gradle wrapper (Gradle 8.9) is included.
 
@@ -46,6 +46,8 @@ npm test
 Build outputs:
 - Debug APK: `app/build/outputs/apk/debug/app-debug.apk`
 - Release APK: `app/build/outputs/apk/release/app-release-unsigned.apk`. It is unsigned unless signing is configured as shown below.
+
+GitHub Actions (`.github/workflows/android.yml` at the repository root) runs the JavaScript tests, lint, the JVM tests and both builds on every push and pull request. You can download the APKs from the run's **Artifacts** section. Instrumentation tests need an emulator, so run them locally.
 
 You can also open this folder in Android Studio and use **Build → Build APK(s)**.
 
@@ -78,9 +80,9 @@ Some networks block devices from talking to each other, such as guest Wi-Fi with
 
 ## Requirements and limitations
 - Android 6.0 (API 23) or newer, with an up-to-date **Android System WebView** (Chrome 80 or newer recommended). If the WebView is too old, the app shows a message asking you to update it.
-- Reminders use inexact alarms, so the system may deliver them a few minutes late under Doze or battery saver.
+- Reminders arrive at the exact minute where Android allows it. On Android 14 and newer, that needs **Alarms & reminders** to be allowed for the app; Settings in the app shows a button for it. Without it, reminders can be a minute or two late.
 - Sync only happens while both apps are open on the same network. There is no background or internet sync.
-- If the phone's time zone changes, reminders are recalculated the next time the app is opened.
+- Due times follow the phone's local time. If the time zone changes, reminders move to the same local time automatically, even while the app is closed.
 - Only English is available; the UI strings are not yet set up for translation.
 
 See `CLAUDE_HANDOFF_AND_TEST_PLAN.md` for the architecture, data model, security model and test results.
