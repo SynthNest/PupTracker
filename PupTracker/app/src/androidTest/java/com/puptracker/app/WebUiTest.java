@@ -105,10 +105,15 @@ public class WebUiTest {
     }
 
     @Test public void tabsSwitchAndBackReturnsToTasks() {
-        for (String tab : new String[]{"rewards", "connect", "agreements", "history", "together", "settings"}) {
+        for (String tab : new String[]{"rewards", "connect", "agreements", "history", "profile", "settings"}) {
             click("#tab-" + tab);
             js("return !document.getElementById('" + tab + "').hidden && document.getElementById('tasks').hidden;");
         }
+        // Check-in and Profile: your look and role on Profile; pairing, pausing and the rest in Settings.
+        expectText("#tab-connect", "Check-in");
+        expectText("#tab-profile", "Profile");
+        js("return !!document.querySelector('#profile #display-name') && !!document.querySelector('#profile #avatar-picker') && !!document.querySelector('#profile #role-group');");
+        js("return !!document.querySelector('#settings #pair-card') && !!document.querySelector('#settings #pause-toggle') && !document.querySelector('#settings #display-name');");
         js("return PupApp.handleBack() === true && !document.getElementById('tasks').hidden;");
         js("return PupApp.handleBack() === false;");
     }
@@ -254,7 +259,7 @@ public class WebUiTest {
     }
 
     @Test public void pauseStopsRemindersAndShowsBanner() {
-        click("#tab-together");
+        click("#tab-settings");
         click("#pause-toggle");
         js("return !document.getElementById('pause-banner').hidden && PupCore.computeReminders(JSON.parse(localStorage.getItem('pup_state_v2')), Date.now()).length === 0;");
         click("#pause-resume");
@@ -407,7 +412,7 @@ public class WebUiTest {
         // A photo that isn't small image data is refused.
         eval("PupApp.onNative('photoPicked', {ok: true, dataUrl: 'https://example.com/x.jpg'}); true");
         js("return JSON.parse(localStorage.getItem('pup_state_v2')).profile.photo.startsWith('data:image/jpeg');");
-        eval("document.querySelector('#tab-settings').click(); document.querySelector('#photo-remove').click(); true");
+        eval("document.querySelector('#tab-profile').click(); document.querySelector('#photo-remove').click(); true");
         SystemClock.sleep(300);
         eval("document.querySelector('#confirm-ok').click(); true");
         SystemClock.sleep(300);
@@ -423,13 +428,13 @@ public class WebUiTest {
         SystemClock.sleep(800);
         waitForApp();
         js("const s = JSON.parse(localStorage.getItem('pup_state_v2')); return s.partner === null && s.profile.role === 'solo';");
-        eval("document.querySelector('#tab-more').click(); document.querySelector('#tab-settings').click(); true");
+        eval("document.querySelector('#tab-more').click(); document.querySelector('#tab-profile').click(); true");
         SystemClock.sleep(300);
         js("const r = document.querySelector('#role-group input[value=solo]'); return r.checked && !r.disabled && document.querySelector('#role-lock').hidden;");
     }
 
     @Test public void ownersGetOwnerLooksARingAndABadge() {
-        eval("document.querySelector('#tab-settings').click(); const r = document.querySelector('#role-group input[value=organizer]');" +
+        eval("document.querySelector('#tab-profile').click(); const r = document.querySelector('#role-group input[value=organizer]');" +
              "r.checked = true; r.dispatchEvent(new Event('change', {bubbles: true})); true");
         SystemClock.sleep(300);
         // The untouched starting pup avatar becomes a crown, drawn with a ring instead of a collar.

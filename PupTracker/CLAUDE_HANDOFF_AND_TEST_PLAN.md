@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.6.1 (`versionCode 10`)
+**Project snapshot:** v1.6.2 (`versionCode 11`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -131,7 +131,7 @@ To build in Android Studio, open the `PupTracker` folder and run **Build → Bui
 ## 4. Functionality — what actually exists
 
 ### 4.1 Navigation
-- Five tabs: **Tasks, Rewards, Progress, Together, Settings**. They use the ARIA tablist pattern with arrow-key support.
+- Sections: **Tasks, Rewards, Check-in, Agreements**, and under More **Progress, Profile, Settings** (see §4.8e and §20; the original tablist was replaced in v1.6).
 - The system back button closes an open dialog first, then returns to the Tasks tab, then leaves the app.
 - Rotation doesn't recreate the activity because `configChanges` is set.
 - Edge-to-edge insets are handled. This is required on Android 15, and the v1 header drew under the status bar there.
@@ -261,7 +261,7 @@ To build in Android Studio, open the `PupTracker` folder and run **Build → Bui
   - **Owner home:** an overview of the pup (avatar, latest check-in, a "requests waiting" button, open consequences) and "Nebula: N pts".
   - **Tasks tab:** a Requests panel (Ask button for the pup; Approve or Decline for the owner) and role-aware titles. Edit and Add are hidden from the pup.
   - **Rewards tab:** the pup sees "Ask for it"; the owner sees no redeem button.
-  - **Together tab:** explains the current mode, including when both chose the same role.
+  - **Profile page** (Together before v1.6.2): explains the current mode, including when both chose the same role.
 - **Sync:** `SYNC_FORMAT` is now `pup-tracker-sync-v2`. A v1 payload gets "Your partner's Pup Tracker is an older version…", so 1.3 and 1.4 phones never merge points with different rules. Storage and backups stay `schemaVersion` 2: the new fields are optional.
 
 ### 4.8d Avatars and photos (v1.5)
@@ -299,7 +299,7 @@ To build in Android Studio, open the `PupTracker` folder and run **Build → Bui
   - Seen alert ids are kept for 3 days in prefs `pup_live_seen`. Ids in payloads handled while the app is open (and in our own sync replies) are marked seen without a notification, so nothing is announced twice.
   - On resume the page calls `takeInbox()` and merges it, and `LiveAlerts.clearPosted` removes the partner notifications.
 - **Sync format** is now `pup-tracker-sync-v3`, because older phones reject clicks with empty text and the `selfclick` kind. v1 and v2 get "older version"; a higher version gets "newer version".
-- **Navigation:** a fixed bottom bar (`#bottom-nav`) with Tasks, Rewards, Connect, Agreements and More. More opens `#more-menu` with Progress (`#tab-history`), Together and Settings.
+- **Navigation:** a fixed bottom bar (`#bottom-nav`) with Tasks, Rewards, Check-in (`#tab-connect`), Agreements and More. More opens `#more-menu` with Progress (`#tab-history`), Profile (`#tab-profile`, Together before v1.6.2) and Settings.
   - The More button shows the current More section, and buttons use `aria-current="page"`. `handleBack` closes the menu first.
   - Choosing a section scrolls to it (Tasks scrolls to the top). The bar hides while a text field has focus, and toasts sit above it.
 
@@ -314,7 +314,7 @@ To build in Android Studio, open the `PupTracker` folder and run **Build → Bui
 - `parseBackup` validates every field (types, ranges, ids, dates and ledger references). It is all-or-nothing: an invalid file changes nothing and lists the first problems.
 - A confirmation dialog shows what will be replaced. v1 backups are accepted and migrated.
 
-### 4.11 Together (optional pairing; Phase 2)
+### 4.11 Pairing (optional; Phase 2; in Settings since v1.6.2)
 See §6 for the design decision and §7 for the security model.
 - **Pairing:**
   1. Phone A shows a code and its Wi-Fi address.
@@ -865,3 +865,16 @@ Emulators, adb and the files they left on C: were removed afterwards.
 - **Tests:**
   - `npm test`: 68/68. Two new tests cover the lock against the picker, partner data, backups and saved state, its forming only at an owner/pup split, and unlinking back to "Just me".
   - New device test `aPhoneThatIsNotReallyPairedGoesBackToJustMe`.
+
+---
+
+## 20. Layout pass: v1.6.2 Check-in and Profile (2026-12-05)
+
+The owner asked to rename two pages and move some panels:
+- **Check-in:** the bottom-bar button "Connect" is now "Check-in". The page's id stays `connect`.
+- **Profile:** the old Together page (`#together` / `#tab-together`) is now `#profile` / `#tab-profile` in More, with 🐾.
+  - It holds the look panel moved from Settings, now titled "Name and look" (name, photo, avatar, style, color, badge, accent theme), and **Your role**.
+- **Settings:** now starts with **Pair two phones** and **Take a break**, and ends with the Privacy note.
+  - Opening Settings refreshes the pairing status, as opening Together used to.
+- **Wording:** "in Together" became "in Settings" (pairing hints, Live status, the role-lock reason "unlink in Settings").
+- **Tests:** the device tests check the new labels and where each panel sits.

@@ -268,7 +268,7 @@
     $("#balance-chip").textContent = iAmOwner() ? `${pupName}: ${sum.balance} pts` : `${sum.balance} pts`;
     $("#hero-sub").textContent = iAmOwner() ? `You're overseeing ${pupName}, your ${pupWord().toLowerCase()}.`
       : iAmPup() ? `Your ${ownerWord().toLowerCase()} ${personName(r.owner)} sets your tasks. Small steps count.`
-      : state.profile.role === "organizer" && !state.partner ? `Pair with your ${pupWord().toLowerCase()} in Together to start overseeing.`
+      : state.profile.role === "organizer" && !state.partner ? `Pair with your ${pupWord().toLowerCase()} in Settings to start overseeing.`
       : "Small steps count. Celebrate what gets done.";
     renderOverview(r);
     renderClicker(r);
@@ -323,7 +323,7 @@
   }
 
   function pairFirstForClicks() {
-    return `Pair with your ${C.roleOf(state, state.deviceId) === "organizer" ? pupWord().toLowerCase() : "partner"} in Together first to send clicks.`;
+    return `Pair with your ${C.roleOf(state, state.deviceId) === "organizer" ? pupWord().toLowerCase() : "partner"} in Settings first to send clicks.`;
   }
 
   let clickBurst = 0, clickTimer = null;
@@ -516,8 +516,8 @@
 
   // ------------------------------------------------------------ tabs (WAI-ARIA tabs pattern)
 
-  // Bottom bar: Tasks, Rewards, Connect, Agreements, and More (Progress, Together, Settings).
-  const MORE_TABS = { history: ["📊", "Progress"], together: ["🤝", "Together"], settings: ["⚙️", "Settings"] };
+  // Bottom bar: Tasks, Rewards, Check-in, Agreements, and More (Progress, Profile, Settings).
+  const MORE_TABS = { history: ["📊", "Progress"], profile: ["🐾", "Profile"], settings: ["⚙️", "Settings"] };
   let currentTab = "tasks";
   function selectTab(id, focus, scroll) {
     currentTab = id;
@@ -535,7 +535,7 @@
     if (focus) { const b = $(`[data-tab="${id}"]`); if (b && !b.closest("[hidden]")) b.focus(); else $("#tab-more").focus(); }
     // The sections sit below the home card: bring the chosen one into view (Tasks shows the home card too).
     if (scroll) { if (id === "tasks") window.scrollTo(0, 0); else $("#" + id).scrollIntoView({ block: "start" }); }
-    if (id === "together") refreshSyncStatus();
+    if (id === "settings") refreshSyncStatus();
   }
   function openMore() { $("#more-menu").hidden = false; $("#tab-more").setAttribute("aria-expanded", "true"); const f = $("#more-menu .more-item"); if (f) f.focus(); }
   function closeMore() { $("#more-menu").hidden = true; $("#tab-more").setAttribute("aria-expanded", "false"); }
@@ -1128,7 +1128,7 @@
     const s = state.settings, paired = !!state.partner;
     $("#live-toggle").checked = !!s.live;
     $("#live-toggle").disabled = !paired && !s.live;
-    $("#live-status").textContent = !paired ? "Pair with your partner in Together first."
+    $("#live-status").textContent = !paired ? "Pair with your partner at the top of Settings first."
       : s.live ? `On. ${state.partner.name}'s clicks and updates arrive as notifications while you're on the same Wi-Fi.` : "Off. Clicks and updates arrive when you open the app.";
     $("#live-battery").hidden = !s.live;
     $("#live-battery-hint").hidden = !s.live;
@@ -1379,7 +1379,7 @@
     }
     if (pairing) {
       const mins = Math.max(0, Math.ceil(((pairing.expiresAt || 0) - Date.now()) / 60000));
-      body.innerHTML = `<p>On your partner's phone, open <strong>Together → Enter a code</strong> and type:</p>
+      body.innerHTML = `<p>On your partner's phone, open <strong>Settings → Enter a code</strong> and type:</p>
         <div class="pair-code" aria-label="Pairing code ${esc(pairing.code.split("").join(" "))}">${esc(pairing.code)}</div>
         <p>Address: <strong>${esc((pairing.addresses || []).map((a) => `${a}${pairing.port !== 47391 ? ":" + pairing.port : ""}`).join(" or ") || "connect to Wi-Fi first")}</strong></p>
         <p class="muted tiny">The code works once and expires in about ${mins} min. Keep this screen open.</p>
