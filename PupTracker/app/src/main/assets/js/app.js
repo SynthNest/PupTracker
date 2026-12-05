@@ -1113,7 +1113,7 @@
     $("#quiet-times").hidden = !s.quietEnabled;
     $("#privacy-select").value = s.notificationPrivacy;
     $("#pause-toggle").checked = s.paused;
-    $$('#role-group input').forEach((r) => { r.checked = r.value === p.role; });
+    renderRolePicker();
     $("#role-names").value = s.roleNames;
     $("#checkin-reminder-toggle").checked = s.checkinReminder;
     $("#checkin-time").value = s.checkinTime;
@@ -1242,6 +1242,8 @@
 
   $("#role-group").addEventListener("change", (e) => {
     const p = state.profile;
+    const blocked = C.roleChangeBlocked(state);
+    if (blocked) { fillSettingsForm(); toast(blocked); return; }
     p.role = e.target.value;
     // Swap the untouched starting avatar for one that fits the new role.
     if (p.role === "organizer" && p.avatar === "🐶") p.avatar = "👑";
@@ -1319,6 +1321,7 @@
     if (!await ask("Reset to demo data?", msg, "Reset", { danger: true })) return;
     const fresh = C.createState({ now: Date.now(), deviceId: state.deviceId });
     fresh.partner = state.partner; fresh.members = { ...state.members, ...fresh.members };
+    C.settleRoles(fresh, Date.now()); // a reset keeps the locked roles
     state = fresh;
     save({ noSync: true }); renderAll(); fillSettingsForm();
     toast("Demo data restored");
@@ -1333,7 +1336,7 @@
   function refreshSyncStatus() {
     const s = nativeJson("getSyncStatus");
     syncStatus = s || { paired: false };
-    if (!syncStatus.paired && state.partner) { state.partner = null; persist(); }
+    if (!syncStatus.paired && state.partner) { C.forgetPartner(state, Date.now()); persist(); fillSettingsForm(); }
     if (syncStatus.pairing && !pairing) pairing = { code: syncStatus.code, addresses: syncStatus.addresses || [], port: syncStatus.port, expiresAt: syncStatus.expiresAt };
     if (!syncStatus.pairing) pairing = null;
     renderTogether(); renderHeader(C.summary(state, Date.now()));
@@ -1341,7 +1344,17 @@
 
   function deviceInfo() { return JSON.stringify({ deviceId: state.deviceId, name: state.profile.name, role: state.profile.role }); }
 
+  /** The role picker, greyed out with the reason while paired roles are locked. */
+  function renderRolePicker() {
+    const blocked = C.roleChangeBlocked(state);
+    $$('#role-group input').forEach((r) => { r.checked = r.value === state.profile.role; r.disabled = !!blocked; });
+    $("#role-group").classList.toggle("locked", !!blocked);
+    $("#role-lock").hidden = !blocked;
+    $("#role-lock").textContent = blocked ? `🔒 ${blocked}` : "";
+  }
+
   function renderTogether() {
+    renderRolePicker();
     const body = $("#pair-body");
     const partnerMember = state.partner && state.members[state.partner.deviceId];
     $("#partner-pause").textContent = partnerMember && partnerMember.paused ? `${partnerMember.name} is taking a break right now. Their reminders are paused.` : "";
@@ -1428,7 +1441,7 @@
       if (!await ask(`Unlink from ${name}?`, "Sharing stops right away. Each phone keeps its own copy of tasks, points and history. You don't need anyone's permission, and you can pair again anytime.", "Unlink", { danger: true })) return;
       callNative("unpair");
       state.activity.push({ id: C.newId("a"), at: Date.now(), by: state.deviceId, type: "unpaired", ref: "", text: name });
-      state.partner = null; persist(); refreshSyncStatus(); pushLive(); renderLive(); toast("Unlinked");
+      C.forgetPartner(state, Date.now()); persist(); refreshSyncStatus(); pushLive(); renderLive(); fillSettingsForm(); renderAll(); toast("Unlinked. You're back to \"Just me\".");
     }
   });
 
@@ -1537,6 +1550,9 @@
         const peer = data.peer || {};
         if (data.ok && typeof peer.deviceId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(peer.deviceId)) {
           state.partner = { deviceId: peer.deviceId, name: String(peer.name || "Partner").slice(0, 32), role: C.ROLES.includes(peer.role) ? peer.role : "solo", pairedAt: Date.now() };
+          // A record left from an earlier pairing mustn't decide the roles: use what the phone says now.
+          if (state.members[peer.deviceId]) state.members[peer.deviceId] = { ...state.members[peer.deviceId], role: state.partner.role };
+          C.settleRoles(state, Date.now());
           state.activity.push({ id: C.newId("a"), at: Date.now(), by: state.deviceId, type: "paired", ref: "", text: state.partner.name });
           persist(); refreshSyncStatus(); pushLive(); renderLive(); toast(`Paired with ${state.partner.name} 🤝`);
           if (data.initiator) startSync(false);

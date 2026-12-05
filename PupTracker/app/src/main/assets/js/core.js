@@ -347,7 +347,20 @@
 
   // ------------------------------------------------------------ roles (owner / pup)
 
+  /**
+   * The owner and pup two paired phones settled on, kept on each phone until they unlink. While it
+   * stands, nobody's role can change: not from the role picker, a backup, a reset or the partner's data.
+   */
+  function roleLock(state) {
+    const p = state.partner, l = p && p.lock;
+    if (!isObj(l)) return null;
+    const pair = [state.deviceId, p.deviceId];
+    return l.owner !== l.pup && pair.includes(l.owner) && pair.includes(l.pup) ? l : null;
+  }
+
   function roleOf(state, id) {
+    const lock = roleLock(state);
+    if (lock) return id === lock.owner ? "organizer" : id === lock.pup ? "participant" : "solo";
     if (id === state.deviceId) return state.profile.role;
     const m = state.members && state.members[id];
     if (m && ROLES.includes(m.role)) return m.role;
@@ -366,6 +379,34 @@
     if (a === "organizer" && b === "participant") return { mode: "owner-pup", owner: me, pup: them };
     if (a === "participant" && b === "organizer") return { mode: "owner-pup", owner: them, pup: me };
     return { mode: "equal", owner: null, pup: null };
+  }
+
+  /**
+   * Lock the roles the first time the paired phones are owner and pup, and keep this phone's own role
+   * in line with the lock (a restored backup or a reset can't make a pup the owner). Returns true when locked.
+   */
+  function settleRoles(state, now) {
+    if (!state.partner) return false;
+    if (!roleLock(state)) {
+      const r = roles(state);
+      if (r.mode !== "owner-pup") return false;
+      state.partner.lock = { owner: r.owner, pup: r.pup, at: now };
+    }
+    const mine = roleOf(state, state.deviceId);
+    if (state.profile.role !== mine) { state.profile.role = mine; touchMember(state, now); }
+    return true;
+  }
+
+  /** Why this phone's role can't be changed right now, or "" when it can. */
+  function roleChangeBlocked(state) {
+    return roleLock(state) ? "Roles stay as they are while you're paired. To change them, unlink below and pair again." : "";
+  }
+
+  /** Unlinking: the pairing and its role lock go, and this phone goes back to "Just me". */
+  function forgetPartner(state, now) {
+    state.partner = null;
+    state.profile.role = "solo";
+    touchMember(state, now);
   }
 
   /** Whose points an action earns or spends: always the pup in owner/pup mode, otherwise the person acting. */
@@ -1633,6 +1674,7 @@
     state.requests = data.requests || [];
     assignLedgerOwners(state);
     touchMember(state, now);
+    settleRoles(state, now); // a restored backup can't change a locked role
     return state;
   }
 
@@ -1650,6 +1692,7 @@
             st.members = cleanMembers(obj.members, st.deviceId) || st.members;
             touchMember(st, now);
             st.partner = cleanPartner(obj.partner);
+            settleRoles(st, now);
             return { state: st, source: "v2" };
           }
           return { state: null, source: "corrupt", errors: v.errors };
@@ -1668,7 +1711,12 @@
 
   function cleanPartner(p) {
     if (!isObj(p) || typeof p.deviceId !== "string" || !ID_RE.test(p.deviceId)) return null;
-    return { deviceId: p.deviceId, name: cleanText(p.name, LIMITS.name) || "Partner", role: ROLES.includes(p.role) ? p.role : "solo", pairedAt: Number.isFinite(p.pairedAt) ? p.pairedAt : 0 };
+    const out = { deviceId: p.deviceId, name: cleanText(p.name, LIMITS.name) || "Partner", role: ROLES.includes(p.role) ? p.role : "solo", pairedAt: Number.isFinite(p.pairedAt) ? p.pairedAt : 0 };
+    const l = p.lock;
+    if (isObj(l) && typeof l.owner === "string" && ID_RE.test(l.owner) && typeof l.pup === "string" && ID_RE.test(l.pup) && l.owner !== l.pup) {
+      out.lock = { owner: l.owner, pup: l.pup, at: Number.isFinite(l.at) ? l.at : 0 };
+    }
+    return out;
   }
 
   function cleanMembers(m, selfId) {
@@ -1795,6 +1843,7 @@
     state.members = { ...merged.members };
     // Our own profile is authoritative for our own member record.
     touchMember(state, Math.max(now, (state.members[state.deviceId] && state.members[state.deviceId].updatedAt) || 0));
+    settleRoles(state, now);
     return state;
   }
 
@@ -1816,7 +1865,7 @@
     REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, OWNER_AVATARS, ALL_AVATARS, AVATAR_FRAMES, AVATAR_BADGES, LEAD_TIMES,
     validPhoto, avatarLook,
     CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, SHARED_KINDS, CONSEQUENCE_STATUS, ROLE_NAMES, REQUEST_KINDS, REQUEST_STATUS,
-    roles, roleOf, earnerFor, pointsPerson, canManage, forOf,
+    roles, roleOf, roleLock, settleRoles, roleChangeBlocked, forgetPartner, earnerFor, pointsPerson, canManage, forOf,
     canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
     defaultRepeat, normalizeRepeat, nextDue, repeatLabel,

@@ -414,6 +414,20 @@ public class WebUiTest {
         js("return !document.querySelector('#hero-avatar img') && document.querySelector('#photo-remove').hidden;");
     }
 
+    @Test public void aPhoneThatIsNotReallyPairedGoesBackToJustMe() {
+        // Saved data says this phone is a locked pup, but Android has no pairing: the app drops the
+        // partner and the lock on load, and the role picker is back to "Just me" and usable.
+        eval("(function(){ const s = JSON.parse(localStorage.getItem('pup_state_v2')); const me = s.deviceId;" +
+             "s.profile.role = 'participant'; s.partner = {deviceId: 'd-partner', name: 'Sam', role: 'organizer', pairedAt: 1, lock: {owner: 'd-partner', pup: me, at: 1}};" +
+             "localStorage.setItem('pup_state_v2', JSON.stringify(s)); location.reload(); return true; })()");
+        SystemClock.sleep(800);
+        waitForApp();
+        js("const s = JSON.parse(localStorage.getItem('pup_state_v2')); return s.partner === null && s.profile.role === 'solo';");
+        eval("document.querySelector('#tab-more').click(); document.querySelector('#tab-settings').click(); true");
+        SystemClock.sleep(300);
+        js("const r = document.querySelector('#role-group input[value=solo]'); return r.checked && !r.disabled && document.querySelector('#role-lock').hidden;");
+    }
+
     @Test public void ownersGetOwnerLooksARingAndABadge() {
         eval("document.querySelector('#tab-settings').click(); const r = document.querySelector('#role-group input[value=organizer]');" +
              "r.checked = true; r.dispatchEvent(new Event('change', {bubbles: true})); true");

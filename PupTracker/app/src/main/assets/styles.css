@@ -134,6 +134,7 @@ input[aria-invalid="true"]{border-color:#e07b8b}
 .check{display:flex;align-items:center;gap:10px;margin:6px 0;color:var(--ink);font-weight:600;font-size:15px;min-height:44px}
 .check input{width:24px;height:24px;min-height:0;accent-color:var(--accent2)}
 .check:has(input:disabled){opacity:.55}
+#role-group.locked label:not(:has(input:checked)){opacity:.45}
 #note-click-why{margin:-4px 0 8px 34px}
 .two-col{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .two-col>div{display:grid;gap:6px}

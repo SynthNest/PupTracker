@@ -852,6 +852,51 @@ test("roles: owner/pup mode needs one organizer and one participant; alone or eq
   assert.ok(C.addTask(solo, task("Walk"), as("d-s", "2026-03-01T10:00")).ok);
 });
 
+test("owner/pup roles lock once paired: no role picker, backup, reset or partner data can make the pup the owner", () => {
+  const { owner, pup } = ownerPup();
+  for (const s of [owner, pup]) assert.deepEqual({ owner: C.roleLock(s).owner, pup: C.roleLock(s).pup }, { owner: "d-a", pup: "d-b" });
+  assert.match(C.roleChangeBlocked(pup), /unlink/);
+  assert.match(C.roleChangeBlocked(owner), /unlink/);
+  // The pup's phone claims the owner role anyway (an edited app, or a backup made before pairing).
+  pup.profile.role = "organizer"; C.touchMember(pup, at("2026-03-01T09:04"));
+  syncBoth(owner, pup, at("2026-03-01T09:05"));
+  for (const s of [owner, pup]) assert.deepEqual(C.roles(s), { mode: "owner-pup", owner: "d-a", pup: "d-b" });
+  assert.equal(pup.profile.role, "participant", "the pup's phone puts its own role back");
+  assert.equal(C.addTask(pup, task("Nap"), P("2026-03-01T10:00")).ok, false);
+  // Even the owner's phone doesn't take the pup's word for it when the lock has been removed there.
+  owner.members["d-b"] = { ...owner.members["d-b"], role: "organizer", updatedAt: at("2026-03-01T09:06") };
+  assert.equal(C.roles(owner).owner, "d-a");
+  // A restored backup or saved state can't bring a different role back while paired.
+  const data = { ...JSON.parse(JSON.stringify(pup)) };
+  data.profile.role = "organizer";
+  C.applyData(pup, C.validateData(data).data, at("2026-03-01T09:07"));
+  assert.equal(pup.profile.role, "participant");
+  const reloaded = C.loadState(JSON.stringify({ ...JSON.parse(C.serializeState(pup)), profile: { ...pup.profile, role: "organizer" } }), null, { now: at("2026-03-01T09:08") }).state;
+  assert.equal(reloaded.profile.role, "participant");
+  assert.equal(C.roleLock(reloaded).pup, "d-b");
+  // Unlinking ends the lock and puts the phone back to "Just me".
+  C.forgetPartner(pup, at("2026-03-01T09:09"));
+  assert.equal(pup.partner, null);
+  assert.equal(pup.profile.role, "solo");
+  assert.equal(pup.members["d-b"].role, "solo");
+  assert.equal(C.roleChangeBlocked(pup), "");
+  assert.equal(C.roles(pup).mode, "solo");
+});
+
+test("equals can still pick roles after pairing; the lock forms when one is owner and the other pup", () => {
+  const { a, b } = linked();
+  syncBoth(a, b, at("2026-03-01T09:01"));
+  assert.equal(C.roleLock(a), null);
+  assert.equal(C.roleChangeBlocked(a), "");
+  a.profile.role = "organizer"; C.touchMember(a, at("2026-03-01T09:02"));
+  syncBoth(a, b, at("2026-03-01T09:03"));
+  assert.equal(C.roleLock(b), null, "one owner and one 'Just me' are equals, not locked");
+  b.profile.role = "participant"; C.touchMember(b, at("2026-03-01T09:04"));
+  syncBoth(a, b, at("2026-03-01T09:05"));
+  assert.equal(C.roleLock(a).owner, "d-a");
+  assert.equal(C.roleLock(b).pup, "d-b");
+});
+
 test("only the owner manages tasks and rewards; the pup earns the points, even when the owner ticks", () => {
   const { owner, pup } = ownerPup();
   assert.equal(C.addTask(pup, task("Nap"), P("2026-03-01T10:00")).ok, false);

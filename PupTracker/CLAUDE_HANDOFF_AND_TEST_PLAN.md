@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.6.0 (`versionCode 9`)
+**Project snapshot:** v1.6.1 (`versionCode 10`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -242,6 +242,14 @@ To build in Android Studio, open the `PupTracker` folder and run **Build → Bui
 - **Separate points:** each ledger entry has `for` (the person whose points it is). `forOf(e) = e.for || e.by`. `foldLedger(ledger, who)` totals only that person, while the `done` map stays global. `summary`, `dailyCounts`, `streaks` and `badges` take a person, which defaults to `pointsPerson(state)` (the pup on the owner's phone, otherwise yourself).
   - Completions credit `task.assignee` (set to the pup on new owner tasks) or `earnerFor(state, by)`. Reopens credit the original entry's person. Note bonuses go to `note.to`, and consequence charges and refunds to `q.to`.
   - `assignLedgerOwners` fills `for` on pre-1.4 note bonuses and consequence charges after load, import and merge.
+- **Role lock (v1.6.1):** the first time `roles(state)` comes out `owner-pup`, `settleRoles` stores `partner.lock = { owner, pup, at }` on that phone. `settleRoles` runs after `applyMerge`, `applyData` (backup import), `loadState`, pairing and reset.
+  - While the lock stands, `roleOf` reads roles from the lock, not from `members` or the profile. A partner's member record saying otherwise changes nothing.
+  - `settleRoles` also forces this phone's own `profile.role` back to its locked role.
+  - `roleChangeBlocked` greys out the role picker with the reason.
+  - `forgetPartner` (unlink, or Android reporting no pairing on start) clears the partner and lock and sets the role to `solo` ("Just me").
+  - Equals (no owner/pup split yet) can still pick roles after pairing; the lock forms when one is owner and the other pup.
+  - On a new pairing, the peer's announced role replaces any role left in `members` from an earlier pairing.
+  - Limit: rules are checked by the phone doing the action. A modified app on the pup's phone could still send changes the owner's phone merges; the lock stops role changes through the app itself.
 - **Owner/pup rules:** only the owner adds, edits or deletes tasks and rewards, gives consequences, attaches bonus points to notes, and deducts. The pup can't redeem directly (`redeemReward` returns `reason: "request"`) and asks instead. The owner can tick a task on the pup's behalf, and the points still go to the pup.
 - **Requests** (`sendRequest`, `answerRequest`, `withdrawRequest`): kinds are `reward`, `permission`, `task` and `attention`; status is pending → approved, declined or withdrawn.
   - Approving a reward checks the pup's balance and adds a `redeem` entry `l-rq-<id>`. If the request ends up not approved after a conflicting merge, `reconcileConsequencePoints` refunds it (`l-rqr-<id>`).
@@ -339,7 +347,7 @@ See §6 for the design decision and §7 for the security model.
   rewards: [{ id, title, emoji, cost, description, updatedAt, updatedBy, deleted }],
   activity:[{ id, at, by, type, ref, text }],
   members: { [deviceId]: { name, role, avatar, collar, frame, badge, photo, paused, updatedAt } },
-  partner: null | { deviceId, name, role, pairedAt },
+  partner: null | { deviceId, name, role, pairedAt, lock?: { owner, pup, at } /* v1.6.1: roles locked while paired */ },
   // v1.2 additions (optional in backups and sync payloads, so v1.1 data and partners still work):
   checkins:   [{ id, at, by, color: "green"|"yellow"|"red", mood: 0-5, needs: [..NEEDS], note, private,
                  updatedAt, updatedBy, deleted }],
@@ -847,3 +855,13 @@ The design is in §4.8e.
 Emulator note: syncs coming in through `adb forward` look like they come from 127.0.0.1, so the owner's stored partner address had to be set to `10.0.2.2:47392` again before each owner-to-pup sync. On real Wi-Fi the partner's real address is learned.
 
 Emulators, adb and the files they left on C: were removed afterwards.
+
+---
+
+## 19. Fix pass: v1.6.1 click options before pairing, role lock (2026-12-05)
+
+- **Click options before pairing:** an unpaired owner saw neither the Click button nor "Send a click with it". Both now show greyed out, with "Pair with your … in Together first to send clicks."
+- **Role lock:** the owner asked that a pup can't switch roles after pairing to get owner controls, and that an unpaired app defaults to "Just me". The design is in §4.8c ("Role lock").
+- **Tests:**
+  - `npm test`: 68/68. Two new tests cover the lock against the picker, partner data, backups and saved state, its forming only at an owner/pup split, and unlinking back to "Just me".
+  - New device test `aPhoneThatIsNotReallyPairedGoesBackToJustMe`.
