@@ -195,3 +195,8 @@ textarea{min-height:75px;resize:vertical}
   .two-col{grid-template-columns:1fr}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+/* Consequences */
+.agreement.consequence.pending{border-color:#b08a3c}
+.agreement.consequence.declined,.agreement.consequence.cancelled,.agreement.consequence.done{opacity:.8}
+#consequence-panel{margin-top:0}
+.agreement .task-actions:empty{display:none}

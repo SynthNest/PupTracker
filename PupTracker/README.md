@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v1.2.0)
+# Pup Tracker — Android (v1.3.0)
 
 A puppy-themed routine tracker for one person or two partners. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Two phones can pair and sync directly
@@ -17,7 +17,13 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
 - **Agreements:**
   - **Rules and protocols** count only when both partners agree to the current wording. Any change asks for fresh agreement, and either person can withdraw at any time.
   - **Hard limits**, **soft limits** and **aftercare needs** belong to the person who sets them. They apply straight away, only that person can change or remove them, and the partner can acknowledge them.
+  - **Consequences** are agreed in advance like rules, optionally with a point cost (0–50).
   - Each agreement can have a "review together" date.
+- **Consequences (opt-in punishments):**
+  - Only a consequence you both agreed to can be given, with an optional reason. The other person can **accept** or **decline**, even after accepting, and never needs a reason. Declining returns any points.
+  - The giver can **let it go** at any time.
+  - Nothing can be given while either of you is paused or right after a yellow or red check-in, and at most three can be open at once. Calling **red** sets aside every open consequence for you and returns the points.
+  - Accepting never takes the balance below zero.
 - **Role names:** choose what the two roles are called on your phone: Organizer/Participant, Handler/Pup, Dom/sub, Owner/Pet or Trainer/Pup. Both people keep equal controls whatever the labels.
 - **Progress:** streaks, a weekly summary, badges and an activity history.
 - **Personalization:** puppy avatar, collar colour, four colour themes and three completion sounds (soft clicker, chime, pop).
@@ -29,7 +35,7 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
   - Completing, editing or deleting a task cancels its old reminder.
 - **Together (optional):**
   - Pair two phones with a single-use 12-character code that expires after 10 minutes.
-  - Tasks, completions, rewards, check-ins (except private ones), kind notes, agreements, history and the pause state sync between the phones, encrypted end to end.
+  - Tasks, completions, rewards, check-ins (except private ones), kind notes, agreements, consequences, history and the pause state sync between the phones, encrypted end to end.
   - Either person can pause their own participation or unlink at any time, without the other's permission.
 - **Backup:** export and import a JSON backup through the Android file picker. Imports are validated in full and either applied completely or not at all, and older v1 backups are still accepted.
 - **Privacy:** Android cloud backup is disabled, the WebView can't make network requests, and there is no analytics.
@@ -94,7 +100,8 @@ Some networks block devices from talking to each other, such as guest Wi-Fi with
 - Sync only happens while both apps are open on the same network. There is no background or internet sync.
 - Due times follow the phone's local time. If the time zone changes, reminders move to the same local time automatically, even while the app is closed.
 - Only English is available; the UI strings are not yet set up for translation.
+- Both paired phones should run the same version. Once a consequence agreement exists, a phone on 1.2 can no longer sync with a phone on 1.3.
 
-See `CLAUDE_HANDOFF_AND_TEST_PLAN.md` for the architecture, data model, security model and test results.
+See `PHONE_TESTING.md` for installing on real phones and a test checklist, and `CLAUDE_HANDOFF_AND_TEST_PLAN.md` for the architecture, data model, security model and test results.
 
 The app is built around voluntary routines, positive reinforcement, clear boundaries, and easy ways to pause or renegotiate.

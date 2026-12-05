@@ -139,8 +139,12 @@
     <!-- AGREEMENTS -->
     <section id="agreements" class="view" role="tabpanel" aria-labelledby="tab-agreements" hidden>
       <div class="section-head"><div><p class="eyebrow">WHAT WE AGREED</p><h2>Agreements</h2></div><button class="primary" id="add-agreement-open">＋ Add</button></div>
+      <div class="panel card" id="consequence-panel" hidden>
+        <h3>Consequences</h3>
+        <div class="agreement-list" id="consequence-list"></div>
+      </div>
       <div id="agreement-groups"></div>
-      <p class="footnote">A rule counts only when both of you agree to its current wording. Changing a rule asks for fresh agreement, and either of you can withdraw at any time. Limits and aftercare needs belong to the person who sets them: they apply straight away, and only that person can change or remove them.</p>
+      <p class="footnote">A rule or consequence counts only when both of you agree to its current wording. Changing one asks for fresh agreement, and either of you can withdraw at any time. A consequence can only be one you both agreed to in advance. The person receiving it can accept or decline, even after accepting, and never needs a reason. Declining or calling red returns any points. Limits and aftercare needs belong to the person who sets them: they apply straight away, and only that person can change or remove them.</p>
     </section>
 
     <!-- PROGRESS -->
@@ -314,6 +318,7 @@
       <label for="agreement-kind">Kind</label>
       <select id="agreement-kind">
         <option value="rule">Rule or protocol (both agree)</option>
+        <option value="consequence">Consequence (both agree in advance)</option>
         <option value="limit">Hard limit (never)</option>
         <option value="soft-limit">Soft limit (only after talking first)</option>
         <option value="aftercare">Aftercare and care needs</option>
@@ -324,10 +329,28 @@
       <p class="field-error" id="err-agreement-title" role="alert"></p>
       <label for="agreement-details">Details (optional)</label>
       <textarea id="agreement-details" maxlength="400"></textarea>
+      <div id="agreement-points-row" hidden>
+        <label for="agreement-points">Points it costs when accepted (0–50)</label>
+        <input id="agreement-points" type="number" min="0" max="50" value="0" inputmode="numeric" aria-describedby="err-agreement-points">
+        <p class="field-error" id="err-agreement-points" role="alert"></p>
+      </div>
       <label for="agreement-review">Review together on (optional)</label>
       <input id="agreement-review" type="date" aria-describedby="err-agreement-review">
       <p class="field-error" id="err-agreement-review" role="alert"></p>
       <div class="dialog-actions"><button type="button" class="danger-outline" id="agreement-delete" hidden>Remove</button><span class="spacer"></span><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="save-agreement">Add</button></div>
+    </form>
+  </dialog>
+
+  <!-- Give a consequence -->
+  <dialog id="consequence-dialog" aria-labelledby="consequence-dialog-title">
+    <form method="dialog" id="consequence-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">AGREED IN ADVANCE</p><h2 id="consequence-dialog-title">Give a consequence</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <p id="consequence-summary"></p>
+      <label for="consequence-reason">Why (optional, kind and specific)</label>
+      <textarea id="consequence-reason" maxlength="200" aria-describedby="err-consequence"></textarea>
+      <p class="muted tiny">Your partner can accept or decline it. Declining is always okay and returns any points.</p>
+      <p class="field-error" id="err-consequence" role="alert"></p>
+      <div class="dialog-actions"><span class="spacer"></span><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="give-consequence">Give</button></div>
     </form>
   </dialog>
 

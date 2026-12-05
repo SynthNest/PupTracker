@@ -1,0 +1,78 @@
+# Testing Pup Tracker on real phones
+
+Everything below can be done without accounts, cloud services or Android Studio.
+
+## 1. Get the app onto the phones (no keystore needed)
+
+The **debug APK** is enough for testing. It is signed automatically with a local debug key.
+
+1. On the PC, build it (or use the one already built):
+
+   ```powershell
+   . F:\Tools\env.ps1
+   cd F:\PupTracker
+   .\gradlew.bat assembleDebug
+   ```
+
+   The file is `F:\PupTracker\app\build\outputs\apk\debug\app-debug.apk`.
+
+2. Copy `app-debug.apk` to each phone. A USB cable is easiest: plug in, choose **File transfer** on the phone, and drop the file into `Download`.
+3. On the phone, open **Files → Downloads → app-debug.apk**. Android asks you to allow installs from the Files app once; allow it, then tap **Install**.
+4. Open Pup Tracker and allow notifications when asked.
+5. On Android 14 or newer, open **Settings** in the app. If it says reminders may be late, tap the button below that message and allow **Alarms & reminders** for Pup Tracker.
+
+> To update later, install a newer `app-debug.apk` over the old one. Data is kept, as long as the new APK was built on this same PC (same debug key).
+
+## 2. When you need a keystore (later, not for testing)
+
+Only for a **release** build you want to keep long-term or share. A release APK has to be signed, and every future update must be signed with the same key. Steps are in `README.md` → "Release signing".
+
+- Keep `puptracker.jks` and `keystore.properties` backed up somewhere safe and **never** commit them.
+- Switching a phone from the debug build to the release build needs an uninstall first. **Export a backup** (Settings → **Export backup**) before uninstalling, then import it afterwards.
+
+## 3. Pair the two phones
+
+1. Put both phones on the same home Wi-Fi (not a guest network).
+2. Phone A: **Together → Show a pairing code**.
+3. Phone B: **Together → Enter a code from your partner**, type phone A's address and the code, tap **Pair**.
+4. Both should say "Paired with …". Each person sets their own name in **Settings**, and role names (Dom/sub, Handler/Pup, …) in **Together**.
+
+## 4. Checklist
+
+Tick each one; note anything odd (screenshot plus what you tapped).
+
+**Basics**
+- [ ] Add a task due in 3 minutes. The reminder arrives with **Done** and **Snooze**, also with the app closed.
+- [ ] Tap **Done** on the notification. The task is completed and the points are added when you open the app.
+- [ ] Restart the phone. A task due after the restart still reminds you.
+- [ ] Quiet hours: a reminder inside quiet hours arrives when they end.
+
+**Together**
+- [ ] A task added on one phone shows up on the other within a few seconds while both apps are open.
+- [ ] Turn Wi-Fi off on one phone, complete the same task on both, then turn Wi-Fi back on and sync. The points are only counted once.
+
+**Check-ins**
+- [ ] **Red** on the home screen pauses that phone at once with no question. The other phone shows the red banner after syncing.
+- [ ] Only the person who called red can resume.
+- [ ] A private check-in never appears on the other phone.
+- [ ] The daily check-in reminder (Settings) arrives at the chosen time.
+
+**Notes and agreements**
+- [ ] A kind note with bonus points arrives with a chime, and the balance goes up on both phones.
+- [ ] A rule shows "Waiting for …" until the other person taps **Agree**.
+- [ ] A hard limit can't be edited from the partner's phone.
+
+**Consequences**
+- [ ] Add a consequence agreement with a point cost. **Give** only appears after both of you agree to it.
+- [ ] Give it with a reason. The other phone gets a chime and a toast.
+- [ ] **Accept** takes the points off and **Decline** gives them back, even after accepting.
+- [ ] **Let it go** on the giver's phone closes it, and any points come back.
+- [ ] After a yellow or red check-in, or while either person is paused, **Give** explains why it can't be used.
+- [ ] Calling red sets aside every open consequence for that person.
+
+**Accessibility (optional)**
+- [ ] With TalkBack on, you can reach and read every button on the Connect and Agreements tabs.
+
+## 5. Sending results back
+
+Tell Claude which items failed and what you saw. If a sync fails, the message under **Together → Sync now** helps. Screenshots are fine; nothing else needs to be collected.
