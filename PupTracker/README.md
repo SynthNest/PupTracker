@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v1.3.1)
+# Pup Tracker — Android (v1.3.2)
 
 A puppy-themed routine tracker for one person or two partners. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Two phones can pair and sync directly
@@ -26,7 +26,7 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
   - Accepting never takes the balance below zero.
 - **Role names:** choose what the two roles are called on your phone: Organizer/Participant, Handler/Pup, Dom/sub, Owner/Pet or Trainer/Pup. Both people keep equal controls whatever the labels.
 - **Progress:** streaks, a weekly summary, badges and an activity history.
-- **Personalization:** puppy avatar, collar colour, four colour themes and three completion sounds (soft clicker, chime, pop).
+- **Personalization:** puppy avatar, collar colour, four colour themes and three completion sounds (a recorded dog-training clicker, chime, pop).
 - **Reminders:**
   - Remind at the due time or up to 1 day before, with optional quiet hours.
   - Notification text can be generic (the default) or show the task title.

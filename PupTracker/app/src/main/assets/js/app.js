@@ -156,6 +156,18 @@
   // ------------------------------------------------------------ sounds (one shared AudioContext)
 
   let audio = null;
+  // A real recorded dog-training clicker, bundled with the app. If it can't play, the synthesized click is used.
+  let clickerEl = null;
+  function playClickerFile(fallback) {
+    try {
+      if (!clickerEl) { clickerEl = new Audio("sounds/clicker.mp3"); clickerEl.preload = "auto"; }
+      clickerEl.volume = Math.max(0, Math.min(1, state.settings.volume));
+      clickerEl.currentTime = 0;
+      const p = clickerEl.play();
+      if (p && p.catch) p.catch(fallback);
+      return true;
+    } catch (e) { return false; }
+  }
   function playSound(kind) {
     const sound = kind || state.settings.sound;
     if (sound === "off") return;
@@ -173,8 +185,10 @@
         osc.connect(gain); gain.connect(audio.destination);
         osc.start(t0 + start); osc.stop(t0 + start + len + 0.02);
       };
-      if (sound === "clicker") tone(1450, 0, 0.09);
-      else if (sound === "chime") { tone(880, 0, 0.25); tone(1320, 0.11, 0.3); }
+      if (sound === "clicker") {
+        if (playClickerFile(() => tone(1450, 0, 0.09))) return;
+        tone(1450, 0, 0.09);
+      } else if (sound === "chime") { tone(880, 0, 0.25); tone(1320, 0.11, 0.3); }
       else if (sound === "pop") tone(320, 0, 0.09, "sine", 900);
     } catch (e) { /* audio unavailable: stay silent */ }
   }
