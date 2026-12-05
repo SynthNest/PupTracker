@@ -308,6 +308,55 @@ public class WebUiTest {
         throw new AssertionError("clicker.mp3 did not load: " + eval("window.__clk"));
     }
 
+    @Test public void photoIsCroppedToASmallUprightSquare() throws Exception {
+        // A tall picture, as a phone photo would be: the crop must be square, 160 px, and small enough to sync.
+        Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        android.graphics.Bitmap tall = android.graphics.Bitmap.createBitmap(900, 1600, android.graphics.Bitmap.Config.ARGB_8888);
+        tall.eraseColor(0xFF3366CC);
+        java.io.File file = new java.io.File(ctx.getCacheDir(), "photo-test.png");
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) { tall.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out); }
+        String url = PhotoCrop.toDataUrl(ctx.getContentResolver(), android.net.Uri.fromFile(file));
+        assertTrue(file.delete());
+        assertTrue(url.startsWith("data:image/jpeg;base64,"));
+        assertTrue("too large: " + url.length(), url.length() <= PhotoCrop.MAX_DATA_URL);
+        byte[] jpeg = android.util.Base64.decode(url.substring(url.indexOf(',') + 1), android.util.Base64.DEFAULT);
+        android.graphics.Bitmap back = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
+        assertEquals(160, back.getWidth());
+        assertEquals(160, back.getHeight());
+        assertEquals(16, PhotoCrop.sampleSize(4000, 3000)); // short side 3000 / 16 = 187, still at least 160
+        assertEquals(1, PhotoCrop.sampleSize(200, 200));
+
+        // The picked photo shows as the avatar on the home and settings screens, and can be removed.
+        eval("PupApp.onNative('photoPicked', {ok: true, dataUrl: " + JSONObject.quote(url) + "}); true");
+        SystemClock.sleep(400);
+        js("const img = document.querySelector('#hero-avatar img.avatar-photo');" +
+           "return !!img && img.complete && img.naturalWidth === 160 && !!document.querySelector('#settings-avatar img') && !document.querySelector('#photo-remove').hidden;");
+        js("return JSON.parse(localStorage.getItem('pup_state_v2')).profile.photo.length > 100;");
+        // A photo that isn't small image data is refused.
+        eval("PupApp.onNative('photoPicked', {ok: true, dataUrl: 'https://example.com/x.jpg'}); true");
+        js("return JSON.parse(localStorage.getItem('pup_state_v2')).profile.photo.startsWith('data:image/jpeg');");
+        eval("document.querySelector('#tab-settings').click(); document.querySelector('#photo-remove').click(); true");
+        SystemClock.sleep(300);
+        eval("document.querySelector('#confirm-ok').click(); true");
+        SystemClock.sleep(300);
+        js("return !document.querySelector('#hero-avatar img') && document.querySelector('#photo-remove').hidden;");
+    }
+
+    @Test public void ownersGetOwnerLooksARingAndABadge() {
+        eval("document.querySelector('#tab-settings').click(); const r = document.querySelector('#role-group input[value=organizer]');" +
+             "r.checked = true; r.dispatchEvent(new Event('change', {bubbles: true})); true");
+        SystemClock.sleep(300);
+        // The untouched starting pup avatar becomes a crown, drawn with a ring instead of a collar.
+        js("const h = document.querySelector('#hero-avatar'); return h.textContent.includes('👑') && h.dataset.frame === 'ring' && !h.querySelector('.collar');");
+        // Owner looks are listed first on an owner's phone.
+        js("return document.querySelector('#avatar-picker input').value === '👑' && document.querySelector('#collar-label').textContent === 'Ring color';");
+        eval("const b = document.querySelector('#badge-picker input[value=\"🗝️\"]'); b.checked = true; b.dispatchEvent(new Event('change', {bubbles: true}));" +
+             "const s = document.querySelector('#collar-select'); s.value = 'black'; s.dispatchEvent(new Event('change')); true");
+        SystemClock.sleep(300);
+        js("const h = document.querySelector('#hero-avatar'); return h.querySelector('.avatar-badge').textContent === '🗝️' && h.dataset.collar === 'black';");
+        js("const p = JSON.parse(localStorage.getItem('pup_state_v2')).profile; return p.badge === '🗝️' && p.collar === 'black' && p.avatar === '👑';");
+    }
+
     @Test public void syncStatusIsAvailableAndUnpaired() {
         js("const s = JSON.parse(AndroidBridge.getSyncStatus()); return s.paired === false && Array.isArray(s.addresses);");
         js("return AndroidBridge.syncNow('{}') === false;"); // not paired: nothing is sent

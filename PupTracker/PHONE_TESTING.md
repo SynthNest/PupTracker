@@ -72,6 +72,13 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] A deduction allowance works only after the pup agrees. The owner's **Deduct** needs a reason, stays within the limit, and the pup sees why.
 - [ ] After the pup checks in yellow or red, **Deduct** and **Give** explain why they can't be used.
 
+**Avatars and photos**
+- [ ] On the owner's phone, Settings lists owner looks first. Choosing the owner role swaps the starting 🐶 for 👑.
+- [ ] Style, colour and badge change the avatar on the home screen. "Automatic" shows a ring for the owner and a collar for the pup.
+- [ ] **Use a photo** opens Android's photo picker. The chosen photo shows on the home screen, rotated the right way up.
+- [ ] After a sync, the partner's photo or avatar shows on the owner's overview and in Connect → How we're doing.
+- [ ] **Remove photo** goes back to the chosen avatar on both phones.
+
 **Consequences**
 - [ ] Add a consequence agreement with a point cost. **Give** only appears after both of you agree to it.
 - [ ] Give it with a reason. The other phone gets a chime and a toast.

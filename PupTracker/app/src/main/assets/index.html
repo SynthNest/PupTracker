@@ -30,7 +30,7 @@
   <main id="main">
     <section class="hero panel" aria-label="Today">
       <div class="hero-copy">
-        <div class="avatar" id="hero-avatar" aria-hidden="true"><span id="hero-emoji">🐶</span><i class="collar"></i></div>
+        <div class="avatar" id="hero-avatar" aria-hidden="true"><span class="avatar-emoji">🐶</span><i class="collar"></i></div>
         <div>
           <p class="eyebrow">TODAY'S CHECK-IN</p>
           <h1 id="greeting">Welcome, pup!</h1>
@@ -215,16 +215,33 @@
         <h3>Profile</h3>
         <label for="display-name">Display name</label>
         <input id="display-name" maxlength="32" autocomplete="nickname">
+        <div class="photo-row">
+          <div class="avatar big" id="settings-avatar" aria-hidden="true"></div>
+          <div>
+            <p class="field-label">Your picture</p>
+            <div class="row wrap"><button class="secondary small" id="photo-pick" type="button">📷 Use a photo</button><button class="secondary small" id="photo-remove" type="button" hidden>Remove photo</button></div>
+            <p class="muted tiny">The photo is cropped to a small square on this phone. Only your paired partner sees it.</p>
+            <input type="file" id="photo-input" accept="image/*" hidden>
+          </div>
+        </div>
         <fieldset>
           <legend>Avatar</legend>
-          <div class="avatar-picker" id="avatar-picker"></div>
+          <p class="muted tiny" id="avatar-hint" hidden>Your photo is showing. Remove it to use one of these.</p>
+          <div id="avatar-picker"></div>
         </fieldset>
         <div class="two-col">
-          <div><label for="collar-select">Collar color</label>
-            <select id="collar-select"><option value="pink">Pink</option><option value="purple">Purple</option><option value="mint">Mint</option><option value="gold">Gold</option><option value="blue">Blue</option><option value="red">Red</option></select></div>
-          <div><label for="theme-select">Accent theme</label>
-            <select id="theme-select"><option value="berry">Berry pink</option><option value="lilac">Lilac</option><option value="mint">Mint</option><option value="honey">Honey</option></select></div>
+          <div><label for="frame-select">Style</label>
+            <select id="frame-select"><option value="auto">Automatic</option><option value="collar">Collar</option><option value="ring">Ring</option><option value="plain">Nothing</option></select></div>
+          <div><label for="collar-select" id="collar-label">Collar color</label>
+            <select id="collar-select"><option value="pink">Pink</option><option value="purple">Purple</option><option value="mint">Mint</option><option value="gold">Gold</option><option value="blue">Blue</option><option value="red">Red</option><option value="black">Black</option><option value="silver">Silver</option></select></div>
         </div>
+        <p class="muted tiny" id="frame-hint">Automatic: a collar for pups, a ring for owners.</p>
+        <fieldset>
+          <legend>Badge</legend>
+          <div class="avatar-picker badge-picker" id="badge-picker"></div>
+        </fieldset>
+        <label for="theme-select">Accent theme</label>
+        <select id="theme-select"><option value="berry">Berry pink</option><option value="lilac">Lilac</option><option value="mint">Mint</option><option value="honey">Honey</option></select>
       </div>
 
       <div class="panel settings-panel">

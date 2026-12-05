@@ -8,6 +8,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.View;
 import android.view.WindowInsets;
@@ -50,6 +51,7 @@ public class MainActivity extends Activity implements LanSync.Listener {
     private static final int REQ_NOTIFICATIONS = 41;
     private static final int REQ_SAVE = 51;
     private static final int REQ_OPEN = 52;
+    private static final int REQ_PHOTO = 53;
     private static final int MAX_FILE_BYTES = 10 * 1024 * 1024;
     private static final Pattern FILE_NAME = Pattern.compile("^[A-Za-z0-9._-]{1,80}\\.json$");
 
@@ -188,6 +190,21 @@ public class MainActivity extends Activity implements LanSync.Listener {
                 }
                 d.put("ok", ok);
                 sendEvent("fileSaved", d);
+            } else if (requestCode == REQ_PHOTO) {
+                if (resultCode != RESULT_OK || uri == null) return; // cancelled: nothing to report
+                new Thread(() -> {
+                    JSONObject r = new JSONObject();
+                    try {
+                        try {
+                            r.put("dataUrl", PhotoCrop.toDataUrl(getContentResolver(), uri));
+                            r.put("ok", true);
+                        } catch (Exception | OutOfMemoryError e) {
+                            r.put("ok", false);
+                            r.put("error", "That picture couldn't be read. Try another one.");
+                        }
+                    } catch (JSONException ignored) { }
+                    sendEvent("photoPicked", r);
+                }, "photo-crop").start();
             } else if (requestCode == REQ_OPEN) {
                 if (resultCode != RESULT_OK || uri == null) { d.put("ok", false); sendEvent("fileOpened", d); return; }
                 try (InputStream in = getContentResolver().openInputStream(uri)) {
@@ -334,6 +351,20 @@ public class MainActivity extends Activity implements LanSync.Listener {
                 Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                         .setType("application/json").putExtra(Intent.EXTRA_TITLE, name);
                 try { startActivityForResult(i, REQ_SAVE); } catch (ActivityNotFoundException e) { pendingSave = null; }
+            });
+        }
+
+        /** Opens the system photo picker (no storage permission needed); the result arrives as "photoPicked". */
+        @JavascriptInterface public void pickPhoto() {
+            if (!trusted()) return;
+            runOnUiThread(() -> {
+                Intent i = Build.VERSION.SDK_INT >= 33 ? new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*")
+                        : new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
+                try { startActivityForResult(i, REQ_PHOTO); }
+                catch (ActivityNotFoundException e) {
+                    try { startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), REQ_PHOTO); }
+                    catch (ActivityNotFoundException ignored) { }
+                }
             });
         }
 

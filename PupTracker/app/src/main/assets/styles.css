@@ -32,6 +32,23 @@ main{max-width:980px;margin:auto;padding:12px 22px calc(70px + var(--safe-bottom
 .avatar .collar{position:absolute;bottom:4px;left:12px;right:12px;height:7px;border-radius:99px;background:var(--collar,#e6a4ef);box-shadow:0 0 0 2px #17111f}
 .avatar[data-collar="pink"]{--collar:#e6a4ef}.avatar[data-collar="purple"]{--collar:#9d6fe0}.avatar[data-collar="mint"]{--collar:#a9e8c2}
 .avatar[data-collar="gold"]{--collar:#f3d18a}.avatar[data-collar="blue"]{--collar:#8ab8f3}.avatar[data-collar="red"]{--collar:#f08a9a}
+.avatar[data-collar="black"]{--collar:#121015}.avatar[data-collar="silver"]{--collar:#c9ccd6}
+.avatar[data-collar="black"] .collar{box-shadow:0 0 0 2px #8a7a96}
+.avatar-photo{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
+.avatar[data-frame="ring"]{border:3px solid var(--collar,#e6a4ef);box-shadow:0 0 0 2px #17111f,0 0 14px var(--collar,#e6a4ef)}
+.avatar[data-frame="ring"][data-collar="black"]{box-shadow:0 0 0 2px #8a7a96}
+.avatar-badge{position:absolute;right:-5px;bottom:-5px;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:15px;font-style:normal;font-weight:400;background:#241a2d;border:2px solid var(--line)}
+.avatar.mini{width:36px;height:36px;font-size:20px;border-width:2px;vertical-align:middle}
+.avatar.mini .collar{bottom:2px;left:7px;right:7px;height:4px;box-shadow:0 0 0 1px #17111f}
+.avatar.mini .avatar-badge{width:17px;height:17px;font-size:9px;right:-4px;bottom:-4px;border-width:1px}
+.avatar.big{width:88px;height:88px;font-size:50px}
+.avatar.big .collar{left:16px;right:16px;height:9px}
+.photo-row{display:flex;gap:16px;align-items:center;margin:12px 0 4px}
+.field-label{margin:0 0 6px;font-weight:600}
+.picker-label{margin:10px 0 0;font-size:.85rem;color:var(--muted,#bba9c8)}
+.badge-picker .avatar-option span{width:40px;height:40px;font-size:20px}
+.badge-picker .avatar-option span.none{font-size:11px;font-weight:600}
+.person h4{display:flex;align-items:center;gap:8px}
 .eyebrow{font-size:10px;letter-spacing:.17em;color:var(--accent);font-weight:800;margin:0 0 7px}
 h1{font-size:clamp(26px,5vw,40px);line-height:1.1;margin:0 0 8px;overflow-wrap:anywhere}
 h2{font-size:24px;margin:0}h3{margin:8px 0 6px;font-size:17px}

@@ -34,7 +34,8 @@
     checkinNote: 200, checkins: 1000, noteText: 200, notes: 500, praiseMax: 50,
     agreementTitle: 70, agreementDetails: 400, agreements: 200,
     penaltyMax: 50, consequenceReason: 200, consequences: 500, openConsequences: 3,
-    requestText: 200, requests: 500, openRequests: 10, deductionsPerDay: 3
+    requestText: 200, requests: 500, openRequests: 10, deductionsPerDay: 3,
+    photo: 60000
   });
 
   const REPEAT_FREQS = ["none", "daily", "weekdays", "weekly", "monthly"];
@@ -43,8 +44,16 @@
   const SOUNDS = ["off", "clicker", "chime", "pop"];
   const PRIVACY = ["generic", "detailed"];
   const THEMES = ["berry", "lilac", "mint", "honey"];
-  const COLLARS = ["pink", "purple", "mint", "gold", "blue", "red"];
-  const AVATARS = ["🐶", "🐕", "🐩", "🦮", "🐾", "🐺", "🦊", "🐱"];
+  const COLLARS = ["pink", "purple", "mint", "gold", "blue", "red", "black", "silver"];
+  // Premade avatars: pup looks, and looks for the owner (Dom, handler...). Anyone may pick from either set.
+  const AVATARS = ["🐶", "🐕", "🐩", "🦮", "🐾", "🐺", "🦊", "🐱", "🐰", "🦝", "🐼"];
+  const OWNER_AVATARS = ["👑", "🦁", "🐯", "🐆", "🦅", "🐉", "🦉", "🐻", "🗝️", "🎩", "🌙", "🔥", "💎", "⚜️"];
+  const ALL_AVATARS = AVATARS.concat(OWNER_AVATARS);
+  // How the avatar is dressed: a collar (pups), a ring (owners), or nothing. "auto" follows the role.
+  const AVATAR_FRAMES = ["auto", "collar", "ring", "plain"];
+  const AVATAR_BADGES = ["", "👑", "🗝️", "⭐", "💜", "🔒", "🐾", "🔥", "🌙", "🎀", "🦴"];
+  // A small square photo, made on this phone (center crop, 160 px JPEG). Never a link to anything.
+  const PHOTO_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
   const LEAD_TIMES = [0, 5, 10, 15, 30, 60, 120, 1440];
   // Traffic-light check-ins: green = all good, yellow = slow down / need something, red = stop.
   const CHECKIN_COLORS = ["green", "yellow", "red"];
@@ -257,7 +266,22 @@
   }
 
   function defaultProfile() {
-    return { name: "Pup", role: "solo", avatar: "🐶", collar: "pink", theme: "berry" };
+    return { name: "Pup", role: "solo", avatar: "🐶", collar: "pink", theme: "berry", frame: "auto", badge: "", photo: "" };
+  }
+
+  function validPhoto(p) { return typeof p === "string" && p.length <= LIMITS.photo && PHOTO_RE.test(p); }
+
+  /** What to draw for a person: their photo or emoji, the collar or ring colour, and a small badge. */
+  function avatarLook(p, role) {
+    const x = p || {};
+    const frame = AVATAR_FRAMES.includes(x.frame) && x.frame !== "auto" ? x.frame : (role || x.role) === "organizer" ? "ring" : "collar";
+    return {
+      emoji: ALL_AVATARS.includes(x.avatar) ? x.avatar : "🐶",
+      photo: validPhoto(x.photo) ? x.photo : "",
+      color: COLLARS.includes(x.collar) ? x.collar : "pink",
+      frame,
+      badge: AVATAR_BADGES.includes(x.badge) ? x.badge : ""
+    };
   }
 
   function defaultRewards(now, by) {
@@ -308,7 +332,10 @@
   }
 
   function memberFromProfile(profile, settings, now) {
-    return { name: profile.name, role: profile.role, avatar: profile.avatar, paused: !!settings.paused, updatedAt: now };
+    return {
+      name: profile.name, role: profile.role, avatar: profile.avatar, paused: !!settings.paused, updatedAt: now,
+      collar: profile.collar || "pink", frame: profile.frame || "auto", badge: profile.badge || "", photo: profile.photo || ""
+    };
   }
 
   function touchMember(state, now) {
@@ -1364,7 +1391,9 @@
     const out = { ...d };
     if (p.name !== undefined) { if (typeof p.name !== "string" || p.name.length > LIMITS.name) fail(errors, `${path}.name`, "invalid"); else out.name = cleanText(p.name, LIMITS.name) || "Pup"; }
     const pick = (k, list) => { if (p[k] !== undefined) { if (!list.includes(p[k])) fail(errors, `${path}.${k}`, "unsupported value"); else out[k] = p[k]; } };
-    pick("role", ROLES); pick("avatar", AVATARS); pick("collar", COLLARS); pick("theme", THEMES);
+    pick("role", ROLES); pick("avatar", ALL_AVATARS); pick("collar", COLLARS); pick("theme", THEMES);
+    pick("frame", AVATAR_FRAMES); pick("badge", AVATAR_BADGES);
+    if (p.photo !== undefined && p.photo !== "") { if (!validPhoto(p.photo)) fail(errors, `${path}.photo`, "must be a small picture"); else out.photo = p.photo; }
     return out;
   }
 
@@ -1545,7 +1574,11 @@
       out[id] = {
         name: cleanText(v.name, LIMITS.name) || "Pup",
         role: ROLES.includes(v.role) ? v.role : "solo",
-        avatar: AVATARS.includes(v.avatar) ? v.avatar : "🐶",
+        avatar: ALL_AVATARS.includes(v.avatar) ? v.avatar : "🐶",
+        collar: COLLARS.includes(v.collar) ? v.collar : "pink",
+        frame: AVATAR_FRAMES.includes(v.frame) ? v.frame : "auto",
+        badge: AVATAR_BADGES.includes(v.badge) ? v.badge : "",
+        photo: validPhoto(v.photo) ? v.photo : "",
         paused: v.paused === true,
         updatedAt: Number.isFinite(v.updatedAt) ? v.updatedAt : 0
       };
@@ -1670,7 +1703,8 @@
 
   return {
     SCHEMA_VERSION, BACKUP_FORMAT, LEGACY_BACKUP_FORMAT, SYNC_FORMAT, LIMITS,
-    REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, LEAD_TIMES,
+    REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, OWNER_AVATARS, ALL_AVATARS, AVATAR_FRAMES, AVATAR_BADGES, LEAD_TIMES,
+    validPhoto, avatarLook,
     CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, SHARED_KINDS, CONSEQUENCE_STATUS, ROLE_NAMES, REQUEST_KINDS, REQUEST_STATUS,
     roles, roleOf, earnerFor, pointsPerson, canManage, forOf,
     canDeduct, deductPoints, sendRequest, answerRequest, withdrawRequest, requestLabel,
