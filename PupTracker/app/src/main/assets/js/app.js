@@ -308,14 +308,22 @@
   function renderClicker(r) {
     const row = $("#clicker-row");
     const paired = !!state.partner;
-    const canSend = paired && !(r.mode === "owner-pup" && !iAmOwner());
-    const showSelf = !iAmOwner();
-    if (!canSend && !showSelf) { row.hidden = true; return; }
+    // Someone who picked the owner role sees their Click button even before pairing (greyed out, with the reason).
+    const ownerAlone = !paired && C.roleOf(state, state.deviceId) === "organizer";
+    const showSend = (paired || ownerAlone) && !(r.mode === "owner-pup" && !iAmOwner());
+    const sendWhy = showSend ? (ownerAlone ? pairFirstForClicks() : C.canClick(state)) : "";
+    const showSelf = !iAmOwner() && !ownerAlone;
+    if (!showSend && !showSelf) { row.hidden = true; return; }
     const self = C.canSelfClick(state, Date.now());
     row.hidden = false;
-    row.innerHTML = (canSend ? `<button class="primary clicker-btn" id="click-send">${clickBurst ? `🔔 ×${clickBurst}` : `🔔 Click ${esc(personName(state.partner.deviceId))}`}</button>` : "")
+    row.innerHTML = (showSend ? `<button class="primary clicker-btn" id="click-send"${sendWhy ? ` aria-disabled="true"` : ""}>${clickBurst ? `🔔 ×${clickBurst}` : `🔔 Click ${paired ? esc(personName(state.partner.deviceId)) : `your ${esc(pupWord().toLowerCase())}`}`}</button>` : "")
+      + (showSend && sendWhy ? `<p class="muted tiny">${esc(sendWhy)}</p>` : "")
       + (showSelf ? `<button class="secondary clicker-btn" id="click-self"${self.ok ? "" : ` aria-disabled="true"`}>🔔 Click myself${self.cost ? ` · ${self.cost} pts` : ""}</button>` : "")
       + (showSelf && !self.ok ? `<p class="muted tiny">${esc(self.reason)}</p>` : "");
+  }
+
+  function pairFirstForClicks() {
+    return `Pair with your ${C.roleOf(state, state.deviceId) === "organizer" ? pupWord().toLowerCase() : "partner"} in Together first to send clicks.`;
   }
 
   let clickBurst = 0, clickTimer = null;
@@ -718,7 +726,13 @@
   function renderConnect() {
     const now = Date.now();
     $("#note-points-box").hidden = iAmPup();
-    $("#note-click-box").hidden = !state.partner || (R().mode === "owner-pup" && !iAmOwner());
+    // Shown to everyone who may click (greyed out with the reason until they can); pups in owner/pup mode can't.
+    const clickWhy = state.partner ? C.canClick(state) : pairFirstForClicks();
+    $("#note-click-box").hidden = R().mode === "owner-pup" && !iAmOwner();
+    $("#note-click").disabled = !!clickWhy;
+    if (clickWhy) $("#note-click").checked = false;
+    $("#note-click-why").textContent = clickWhy || "";
+    $("#note-click-why").hidden = !clickWhy;
     const people = [state.deviceId].concat(state.partner ? [state.partner.deviceId] : []);
     $("#checkin-people").innerHTML = people.map((id) => {
       const last = C.latestCheckin(state, id);
@@ -777,7 +791,7 @@
 
   $("#note-form").addEventListener("submit", (e) => {
     e.preventDefault(); clearErrors(e.currentTarget);
-    const withClick = !$("#note-click-box").hidden && $("#note-click").checked;
+    const withClick = !$("#note-click-box").hidden && !$("#note-click").disabled && $("#note-click").checked;
     const res = C.sendNote(state, { text: $("#note-text").value, emoji: $("#note-emoji").value, points: $("#note-points").value, clicks: withClick ? 1 : 0 }, ctx());
     if (!res.ok) return showErrors(res.errors, { text: ["#note-text", "#err-note-text"], points: ["#note-points", "#err-note-points"], _: ["#note-text", "#err-note-text"] });
     $("#note-text").value = ""; $("#note-points").value = "0"; $("#note-click").checked = false;
