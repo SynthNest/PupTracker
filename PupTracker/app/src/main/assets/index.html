@@ -34,7 +34,7 @@
         <div>
           <p class="eyebrow">TODAY'S CHECK-IN</p>
           <h1 id="greeting">Welcome, pup!</h1>
-          <p class="muted">Small steps count. Celebrate what gets done.</p>
+          <p class="muted" id="hero-sub">Small steps count. Celebrate what gets done.</p>
         </div>
       </div>
       <div class="progress-wrap">
@@ -42,6 +42,7 @@
         <div class="track" role="progressbar" aria-label="Today's progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-track"><div id="progress-bar"></div></div>
         <p class="muted tiny" id="progress-label">Ready when you are</p>
       </div>
+      <div class="pup-overview" id="pup-overview" hidden></div>
       <div class="quick-checkin" role="group" aria-labelledby="quick-checkin-label">
         <p class="muted tiny" id="quick-checkin-label">How are you right now?</p>
         <div class="light-row">
@@ -65,19 +66,23 @@
 
     <!-- TASKS -->
     <section id="tasks" class="view active" role="tabpanel" aria-labelledby="tab-tasks">
-      <div class="section-head"><div><p class="eyebrow">YOUR ROUTINE</p><h2>Open tasks</h2></div><button class="primary" id="add-task-open">＋ Add task</button></div>
+      <div class="panel card" id="request-panel" hidden>
+        <div class="card-head"><h3 id="request-title">Requests</h3><button class="secondary small" id="request-open">🙋 Ask</button></div>
+        <div class="agreement-list" id="request-list"></div>
+      </div>
+      <div class="section-head"><div><p class="eyebrow" id="tasks-eyebrow">YOUR ROUTINE</p><h2 id="tasks-title">Open tasks</h2></div><button class="primary" id="add-task-open">＋ Add task</button></div>
       <div id="task-list" class="task-list"></div>
       <details class="done-section" id="done-section">
         <summary>Completed <span id="done-total">(0)</span></summary>
         <div id="done-list" class="task-list"></div>
       </details>
-      <p class="footnote">Tasks are reminders and agreements, not punishments. Either person can pause, reschedule or remove an item at any time.</p>
+      <p class="footnote" id="tasks-foot">Tasks are reminders and agreements, not punishments. Either person can pause, reschedule or remove an item at any time.</p>
     </section>
 
     <!-- REWARDS -->
     <section id="rewards" class="view" role="tabpanel" aria-labelledby="tab-rewards" hidden>
       <div class="section-head"><div><p class="eyebrow">POSITIVE REINFORCEMENT</p><h2>Reward shelf</h2></div><button class="primary" id="add-reward-open">＋ Add reward</button></div>
-      <p class="balance-line">You have <strong id="reward-balance">0</strong> points to spend.</p>
+      <p class="balance-line" id="balance-line">You have <strong id="reward-balance">0</strong> points to spend.</p>
       <div class="reward-grid" id="reward-grid"></div>
       <h3 class="subhead">Treats enjoyed</h3>
       <ul class="plain-list" id="redeem-history"></ul>
@@ -126,7 +131,7 @@
           <p class="field-error" id="err-note-text" role="alert"></p>
           <div class="two-col">
             <div><label for="note-emoji">Sticker</label><select id="note-emoji"></select></div>
-            <div><label for="note-points">Bonus points (0–50)</label><input id="note-points" type="number" min="0" max="50" inputmode="numeric" value="0" aria-describedby="err-note-points"></div>
+            <div id="note-points-box"><label for="note-points">Bonus points (0–50)</label><input id="note-points" type="number" min="0" max="50" inputmode="numeric" value="0" aria-describedby="err-note-points"></div>
           </div>
           <p class="field-error" id="err-note-points" role="alert"></p>
           <div class="row wrap"><button type="submit" class="primary" id="note-send">Send note</button></div>
@@ -149,7 +154,7 @@
 
     <!-- PROGRESS -->
     <section id="history" class="view" role="tabpanel" aria-labelledby="tab-history" hidden>
-      <div class="section-head"><div><p class="eyebrow">A LITTLE PROGRESS</p><h2>Progress snapshot</h2></div></div>
+      <div class="section-head"><div><p class="eyebrow">A LITTLE PROGRESS</p><h2 id="progress-title">Progress snapshot</h2></div></div>
       <div class="stats-grid">
         <article class="stat panel"><span>Completed</span><strong id="stat-done">0</strong></article>
         <article class="stat panel"><span>Points to spend</span><strong id="stat-points">0</strong></article>
@@ -178,7 +183,7 @@
       <div class="section-head"><div><p class="eyebrow">SHARED ROUTINES</p><h2>Together</h2></div></div>
       <div class="panel card">
         <h3>Your role</h3>
-        <p class="muted">Roles only change labels and who usually sets up tasks. Both people can always add, edit, pause or remove tasks.</p>
+        <p class="muted">When two paired phones choose different roles, the first role (owner, Dom, handler…) sets up tasks and rewards, oversees, and answers requests. The second (pup, sub, pet…) earns the points and sends requests. Either person can always pause, call red or unlink. On your own, you can do everything.</p>
         <div class="segmented" role="radiogroup" aria-label="Role" id="role-group">
           <label><input type="radio" name="role" value="solo"> Just me</label>
           <label><input type="radio" name="role" value="organizer"> Organizer</label>
@@ -187,6 +192,7 @@
         <label for="role-names">What you call the roles</label>
         <select id="role-names"><option value="organizer">Organizer and Participant</option><option value="handler">Handler and Pup</option><option value="dom">Dom and sub</option><option value="owner">Owner and Pet</option><option value="trainer">Trainer and Pup</option></select>
         <p class="muted tiny">Names are shown on this phone only.</p>
+        <p class="tiny" id="role-mode" role="status"></p>
       </div>
       <div class="panel card" id="pair-card">
         <h3>Pair two phones</h3>
@@ -319,6 +325,7 @@
       <select id="agreement-kind">
         <option value="rule">Rule or protocol (both agree)</option>
         <option value="consequence">Consequence (both agree in advance)</option>
+        <option value="deduction">Point deductions (pup agrees in advance)</option>
         <option value="limit">Hard limit (never)</option>
         <option value="soft-limit">Soft limit (only after talking first)</option>
         <option value="aftercare">Aftercare and care needs</option>
@@ -330,7 +337,7 @@
       <label for="agreement-details">Details (optional)</label>
       <textarea id="agreement-details" maxlength="400"></textarea>
       <div id="agreement-points-row" hidden>
-        <label for="agreement-points">Points it costs when accepted (0–50)</label>
+        <label for="agreement-points" id="agreement-points-label">Points it costs when accepted (0–50)</label>
         <input id="agreement-points" type="number" min="0" max="50" value="0" inputmode="numeric" aria-describedby="err-agreement-points">
         <p class="field-error" id="err-agreement-points" role="alert"></p>
       </div>
@@ -351,6 +358,42 @@
       <p class="muted tiny">Your partner can accept or decline it. Declining is always okay and returns any points.</p>
       <p class="field-error" id="err-consequence" role="alert"></p>
       <div class="dialog-actions"><span class="spacer"></span><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="give-consequence">Give</button></div>
+    </form>
+  </dialog>
+
+  <!-- Send a request -->
+  <dialog id="request-dialog" aria-labelledby="request-dialog-title">
+    <form method="dialog" id="request-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">ASK NICELY</p><h2 id="request-dialog-title">Send a request</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <label for="request-kind">What are you asking for?</label>
+      <select id="request-kind">
+        <option value="permission">Permission ("May I…?")</option>
+        <option value="attention">Attention, time or care</option>
+        <option value="reward">A reward</option>
+        <option value="task">A task or routine change</option>
+      </select>
+      <div id="request-reward-row" hidden>
+        <label for="request-reward">Reward</label>
+        <select id="request-reward" aria-describedby="err-request"></select>
+      </div>
+      <label for="request-text" id="request-text-label">Your request</label>
+      <textarea id="request-text" maxlength="200" aria-describedby="err-request"></textarea>
+      <p class="field-error" id="err-request" role="alert"></p>
+      <div class="dialog-actions"><span class="spacer"></span><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="send-request">Send</button></div>
+    </form>
+  </dialog>
+
+  <!-- Deduct points (within an allowance the pup agreed to) -->
+  <dialog id="deduct-dialog" aria-labelledby="deduct-dialog-title">
+    <form method="dialog" id="deduct-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">AGREED IN ADVANCE</p><h2 id="deduct-dialog-title">Deduct points</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <p id="deduct-summary"></p>
+      <label for="deduct-points">Points</label>
+      <input id="deduct-points" type="number" min="1" inputmode="numeric" aria-describedby="err-deduct">
+      <label for="deduct-reason">Why (they'll see this)</label>
+      <textarea id="deduct-reason" maxlength="200" aria-describedby="err-deduct"></textarea>
+      <p class="field-error" id="err-deduct" role="alert"></p>
+      <div class="dialog-actions"><span class="spacer"></span><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="danger" id="deduct-save">Deduct</button></div>
     </form>
   </dialog>
 

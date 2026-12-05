@@ -1,13 +1,18 @@
-# Pup Tracker — Android (v1.3.2)
+# Pup Tracker — Android (v1.4.0)
 
 A puppy-themed routine tracker for one person or two partners. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Two phones can pair and sync directly
 over the same Wi-Fi network. There is **no account, no cloud server and no third-party service**.
 
 ## Features
+- **Owner and pup roles:** when two paired phones choose different roles (Owner/Pet, Dom/sub, Handler/Pup…):
+  - the **owner** sets up tasks and rewards, sees the pup's day, points and check-ins on the home screen, answers requests, gives agreed consequences, and can deduct points within an allowance the pup agreed to;
+  - the **pup** earns the points, completes tasks and sends **requests** (a reward, permission, attention, or a task change). The pup can always pause, call red, decline a consequence, withdraw agreement, or unlink.
+  - On your own, you can do everything. Paired phones with the same role keep equal controls.
+- **Separate points:** every point belongs to one person. In owner/pup mode only the pup earns and spends points.
 - **Tasks:** create, edit and delete tasks with a due date and time, points and a note. Input is validated, and titles and notes are shown as plain text.
 - **Repeats:** daily, weekdays, weekly on chosen days (every N weeks), or monthly. A repeat can have an end date. Completing a task late skips the missed slots, and completing the same occurrence twice never creates two next occurrences.
-- **Points ledger:** points come from an append-only ledger of completions, reopens, redemptions and adjustments. A double tap or two partners completing the same task can't award points twice.
+- **Points ledger:** points come from an append-only ledger, each entry belonging to one person, of completions, reopens, redemptions and adjustments. A double tap or two partners completing the same task can't award points twice.
 - **Rewards:** add, edit and delete your own rewards and redeem them with points. Redemption history appears under Progress.
 - **Check-ins (traffic light):**
   - Green means all good, yellow means slow down, red means stop. Mood, needs (attention, reassurance, space, rest, structure, play, aftercare, to talk) and a short note are optional.
@@ -18,6 +23,7 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
   - **Rules and protocols** count only when both partners agree to the current wording. Any change asks for fresh agreement, and either person can withdraw at any time.
   - **Hard limits**, **soft limits** and **aftercare needs** belong to the person who sets them. They apply straight away, only that person can change or remove them, and the partner can acknowledge them.
   - **Consequences** are agreed in advance like rules, optionally with a point cost (0–50).
+  - **Point deductions** (owner/pup mode): the pup agrees in advance to the most one deduction may take (1–50). The owner can then deduct with a reason, at most 3 times a day, never while either person is paused or after a yellow or red check-in. Withdrawing the agreement stops it.
   - Each agreement can have a "review together" date.
 - **Consequences (opt-in punishments):**
   - Only a consequence you both agreed to can be given, with an optional reason. The other person can **accept** or **decline**, even after accepting, and never needs a reason. Declining returns any points.
@@ -35,7 +41,7 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
   - Completing, editing or deleting a task cancels its old reminder.
 - **Together (optional):**
   - Pair two phones with a single-use 12-character code that expires after 10 minutes.
-  - Tasks, completions, rewards, check-ins (except private ones), kind notes, agreements, consequences, history and the pause state sync between the phones, encrypted end to end.
+  - Tasks, completions, rewards, check-ins (except private ones), kind notes, agreements, consequences, requests, history and the pause state sync between the phones, encrypted end to end.
   - Either person can pause their own participation or unlink at any time, without the other's permission.
 - **Backup:** export and import a JSON backup through the Android file picker. Imports are validated in full and either applied completely or not at all, and older v1 backups are still accepted.
 - **Privacy:** Android cloud backup is disabled, the WebView can't make network requests, and there is no analytics.
@@ -100,7 +106,7 @@ Some networks block devices from talking to each other, such as guest Wi-Fi with
 - Sync only happens while both apps are open on the same network. There is no background or internet sync.
 - Due times follow the phone's local time. If the time zone changes, reminders move to the same local time automatically, even while the app is closed.
 - Only English is available; the UI strings are not yet set up for translation.
-- Both paired phones should run the same version. Once a consequence agreement exists, a phone on 1.2 can no longer sync with a phone on 1.3.
+- Both paired phones must run the same version. From 1.4 the sync format changed, so a 1.4 phone refuses to sync with 1.3 or older and says so.
 
 See `PHONE_TESTING.md` for installing on real phones and a test checklist, and `CLAUDE_HANDOFF_AND_TEST_PLAN.md` for the architecture, data model, security model and test results.
 

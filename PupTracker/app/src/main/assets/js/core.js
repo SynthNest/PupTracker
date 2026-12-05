@@ -22,7 +22,9 @@
   const SCHEMA_VERSION = 2;
   const BACKUP_FORMAT = "pup-tracker-backup-v2";
   const LEGACY_BACKUP_FORMAT = "pup-tracker-backup-v1";
-  const SYNC_FORMAT = "pup-tracker-sync-v1";
+  // v2 (app 1.4): points belong to a person and owner/pup roles apply, so 1.3 and older can't sync with it.
+  const SYNC_FORMAT = "pup-tracker-sync-v2";
+  const OLD_SYNC_FORMAT = "pup-tracker-sync-v1";
 
   const LIMITS = Object.freeze({
     title: 70, note: 180, name: 32, pointsMax: 100,
@@ -31,7 +33,8 @@
     interval: 99, idLength: 64,
     checkinNote: 200, checkins: 1000, noteText: 200, notes: 500, praiseMax: 50,
     agreementTitle: 70, agreementDetails: 400, agreements: 200,
-    penaltyMax: 50, consequenceReason: 200, consequences: 500, openConsequences: 3
+    penaltyMax: 50, consequenceReason: 200, consequences: 500, openConsequences: 3,
+    requestText: 200, requests: 500, openRequests: 10, deductionsPerDay: 3
   });
 
   const REPEAT_FREQS = ["none", "daily", "weekdays", "weekly", "monthly"];
@@ -48,8 +51,11 @@
   const NEEDS = ["attention", "reassurance", "space", "rest", "structure", "play", "aftercare", "talk"];
   const NOTE_EMOJI = ["💖", "🐾", "🦴", "⭐", "🌟", "🎀", "🏅", "🤗", "😊", "🌈"];
   // rule and consequence need both people's agreement; the others belong to the person who sets them.
-  const AGREEMENT_KINDS = ["rule", "consequence", "limit", "soft-limit", "aftercare"];
-  const SHARED_KINDS = ["rule", "consequence"];
+  const AGREEMENT_KINDS = ["rule", "consequence", "deduction", "limit", "soft-limit", "aftercare"];
+  const SHARED_KINDS = ["rule", "consequence", "deduction"];
+  // What a pup can ask the owner for. The owner approves or declines each request.
+  const REQUEST_KINDS = ["reward", "permission", "task", "attention"];
+  const REQUEST_STATUS = ["pending", "approved", "declined", "withdrawn"];
   // pending -> accepted -> done; the receiver may decline at any point; the giver may let it go.
   const CONSEQUENCE_STATUS = ["pending", "accepted", "declined", "done", "cancelled"];
   // Display names for the two roles. Only labels: both people keep equal rights in the app.
@@ -295,6 +301,7 @@
       notes: [],
       agreements: [],
       consequences: [],
+      requests: [],
       members: { [deviceId]: memberFromProfile(profile, defaultSettings(), now) },
       partner: null
     };
@@ -309,6 +316,37 @@
     state.members[state.deviceId] = memberFromProfile(state.profile, state.settings, now);
   }
 
+  // ------------------------------------------------------------ roles (owner / pup)
+
+  function roleOf(state, id) {
+    if (id === state.deviceId) return state.profile.role;
+    const m = state.members && state.members[id];
+    if (m && ROLES.includes(m.role)) return m.role;
+    return state.partner && state.partner.deviceId === id ? state.partner.role : "solo";
+  }
+
+  /**
+   * "owner-pup" when paired and one phone chose the organizer role (owner, Dom, handler...) and the
+   * other the participant role (pup, sub, pet...). "solo" when not paired: one person does everything.
+   * "equal" when paired without that split: both people have the same controls.
+   */
+  function roles(state) {
+    if (!state.partner) return { mode: "solo", owner: null, pup: state.deviceId };
+    const me = state.deviceId, them = state.partner.deviceId;
+    const a = roleOf(state, me), b = roleOf(state, them);
+    if (a === "organizer" && b === "participant") return { mode: "owner-pup", owner: me, pup: them };
+    if (a === "participant" && b === "organizer") return { mode: "owner-pup", owner: them, pup: me };
+    return { mode: "equal", owner: null, pup: null };
+  }
+
+  /** Whose points an action earns or spends: always the pup in owner/pup mode, otherwise the person acting. */
+  function earnerFor(state, by) { const r = roles(state); return r.mode === "owner-pup" ? r.pup : by; }
+  /** Whose points this phone shows: the pup's on the owner's phone, otherwise your own. */
+  function pointsPerson(state) { return earnerFor(state, state.deviceId); }
+  /** In owner/pup mode only the owner sets up tasks and rewards. Alone or as equals, anyone can. */
+  function canManage(state, by) { const r = roles(state); return r.mode !== "owner-pup" || r.owner === by; }
+  const NOT_OWNER = [{ field: "_", message: "Only the owner can do this. Send a request instead." }];
+
   // ------------------------------------------------------------ ledger
 
   function sortLedger(ledger) {
@@ -320,23 +358,32 @@
    * done (e.g. both partners ticked it while offline) are ignored, as are reopens of a task
    * that is not done, so merged ledgers can never award points twice.
    */
-  function foldLedger(ledger) {
-    const done = new Map();       // taskId -> complete entry currently in effect
-    const effective = [];         // complete entries that were not undone
+  /** The person whose points a ledger entry counts for. Entries from before 1.4 count for whoever made them. */
+  function forOf(e) { return e.for || e.by; }
+
+  function foldLedger(ledger, who) {
+    const done = new Map();       // taskId -> complete entry currently in effect (for everyone)
+    const effective = [];         // complete entries for `who` that were not undone
     let earned = 0, spent = 0, adjusted = 0, redemptions = 0;
+    // Points are per person: with `who`, only that person's entries are totalled.
+    const mine = (e) => who === undefined || forOf(e) === who;
     for (const e of sortLedger(ledger || [])) {
       if (e.type === "complete") {
         if (done.has(e.taskId)) continue;
-        done.set(e.taskId, e); earned += e.points; effective.push(e);
+        done.set(e.taskId, e);
+        if (mine(e)) { earned += e.points; effective.push(e); }
       } else if (e.type === "reopen") {
         const c = done.get(e.taskId);
         if (!c) continue;
-        done.delete(e.taskId); earned -= c.points;
-        const idx = effective.lastIndexOf(c); if (idx >= 0) effective.splice(idx, 1);
+        done.delete(e.taskId);
+        if (mine(c)) {
+          earned -= c.points;
+          const idx = effective.lastIndexOf(c); if (idx >= 0) effective.splice(idx, 1);
+        }
       } else if (e.type === "redeem") {
-        spent += Math.abs(e.points); redemptions++;
+        if (mine(e)) { spent += Math.abs(e.points); redemptions++; }
       } else if (e.type === "adjust") {
-        adjusted += e.points;
+        if (mine(e)) adjusted += e.points;
       }
     }
     return { done, effective, earned: earned + adjusted, spent, balance: earned + adjusted - spent, redemptions };
@@ -377,9 +424,11 @@
   function findTask(state, id) { return state.tasks.find((t) => t.id === id && !t.deleted) || null; }
 
   function addTask(state, input, ctx) {
+    if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const v = validateTaskInput(input);
     if (!v.ok) return { ok: false, errors: v.errors };
-    const task = { id: newId("t"), ...v.value, seriesId: newId("s"), createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
+    const r = roles(state);
+    const task = { id: newId("t"), ...v.value, ...(r.mode === "owner-pup" ? { assignee: r.pup } : {}), seriesId: newId("s"), createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
     state.tasks.push(task);
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-added", ref: task.id, text: task.title });
     return { ok: true, task };
@@ -391,6 +440,7 @@
    * reminder (reminders are recomputed from scratch after every change).
    */
   function updateTask(state, id, input, ctx) {
+    if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const task = findTask(state, id);
     if (!task) return { ok: false, errors: [{ field: "id", message: "Task not found." }] };
     const v = validateTaskInput(input);
@@ -404,6 +454,7 @@
 
   /** Soft delete (a tombstone is needed for sync). Points already earned stay earned. */
   function deleteTask(state, id, ctx) {
+    if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const task = findTask(state, id);
     if (!task) return { ok: false };
     task.deleted = true; task.updatedAt = ctx.now; task.updatedBy = ctx.by;
@@ -415,7 +466,8 @@
     const task = findTask(state, id);
     if (!task) return { ok: false, reason: "missing" };
     if (isDone(state, id)) return { ok: false, reason: "already-done" };
-    state.ledger.push({ id: newId("l"), type: "complete", taskId: id, title: task.title, points: task.points, at: ctx.now, by: ctx.by, due: task.due });
+    // The points go to the pup the task is for, even when the owner ticks it on their behalf.
+    state.ledger.push({ id: newId("l"), type: "complete", taskId: id, title: task.title, points: task.points, at: ctx.now, by: ctx.by, for: task.assignee || earnerFor(state, ctx.by), due: task.due });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-completed", ref: id, text: task.title });
     let next = null;
     const nd = nextDue(task, ctx.now);
@@ -435,7 +487,7 @@
     const c = folded.done.get(id);
     const task = state.tasks.find((t) => t.id === id);
     if (!c || !task) return { ok: false, reason: "not-done" };
-    state.ledger.push({ id: newId("l"), type: "reopen", taskId: id, title: task.title, points: -c.points, at: Math.max(ctx.now, c.at), by: ctx.by });
+    state.ledger.push({ id: newId("l"), type: "reopen", taskId: id, title: task.title, points: -c.points, at: Math.max(ctx.now, c.at), by: ctx.by, for: forOf(c) });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-reopened", ref: id, text: task.title });
     return { ok: true, points: c.points };
   }
@@ -468,6 +520,7 @@
   }
 
   function saveReward(state, id, input, ctx) {
+    if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const v = validateRewardInput(input);
     if (!v.ok) return { ok: false, errors: v.errors };
     let reward = id ? state.rewards.find((r) => r.id === id && !r.deleted) : null;
@@ -483,6 +536,7 @@
   }
 
   function deleteReward(state, id, ctx) {
+    if (!canManage(state, ctx.by)) return { ok: false };
     const r = state.rewards.find((x) => x.id === id && !x.deleted);
     if (!r) return { ok: false };
     r.deleted = true; r.updatedAt = ctx.now; r.updatedBy = ctx.by;
@@ -493,9 +547,11 @@
   function redeemReward(state, id, ctx) {
     const r = state.rewards.find((x) => x.id === id && !x.deleted);
     if (!r) return { ok: false, reason: "missing" };
-    const { balance } = foldLedger(state.ledger);
+    // In owner/pup mode the pup asks for a reward and the owner approves (see sendRequest).
+    if (roles(state).mode === "owner-pup") return { ok: false, reason: "request" };
+    const { balance } = foldLedger(state.ledger, ctx.by);
     if (balance < r.cost) return { ok: false, reason: "insufficient", needed: r.cost - balance };
-    state.ledger.push({ id: newId("l"), type: "redeem", rewardId: id, title: r.title, points: -r.cost, at: ctx.now, by: ctx.by });
+    state.ledger.push({ id: newId("l"), type: "redeem", rewardId: id, title: r.title, points: -r.cost, at: ctx.now, by: ctx.by, for: ctx.by });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "reward-redeemed", ref: id, text: r.title });
     return { ok: true };
   }
@@ -585,8 +641,8 @@
 
   // ------------------------------------------------------------ progress
 
-  function dailyCounts(state, now, days) {
-    const { effective } = foldLedger(state.ledger);
+  function dailyCounts(state, now, days, who) {
+    const { effective } = foldLedger(state.ledger, who === undefined ? pointsPerson(state) : who);
     const out = [];
     const today = new Date(now);
     for (let i = days - 1; i >= 0; i--) {
@@ -601,8 +657,8 @@
     return out;
   }
 
-  function streaks(state, now) {
-    const { effective } = foldLedger(state.ledger);
+  function streaks(state, now, who) {
+    const { effective } = foldLedger(state.ledger, who === undefined ? pointsPerson(state) : who);
     const days = new Set(effective.map((e) => dateKey(new Date(e.at))));
     const sortedNums = Array.from(days).map((k) => dayNumber(parseDateKey(k))).sort((a, b) => a - b);
     let best = 0, run = 0, prev = null;
@@ -615,9 +671,11 @@
     return { current, best };
   }
 
-  function summary(state, now) {
-    const folded = foldLedger(state.ledger);
-    const last14 = dailyCounts(state, now, 14);
+  /** Totals for one person (default: whose points this phone shows). */
+  function summary(state, now, who) {
+    const person = who === undefined ? pointsPerson(state) : who;
+    const folded = foldLedger(state.ledger, person);
+    const last14 = dailyCounts(state, now, 14, person);
     const thisWeek = last14.slice(7), lastWeek = last14.slice(0, 7);
     const sum = (arr, k) => arr.reduce((a, b) => a + b[k], 0);
     const t = new Date(now);
@@ -633,7 +691,7 @@
       week: { days: thisWeek, count: sum(thisWeek, "count"), points: sum(thisWeek, "points") },
       lastWeek: { count: sum(lastWeek, "count"), points: sum(lastWeek, "points") },
       month: { count: monthEntries.length, points: monthEntries.reduce((a, e) => a + e.points, 0) },
-      streak: streaks(state, now),
+      streak: streaks(state, now, person),
       redemptions: folded.redemptions
     };
   }
@@ -648,8 +706,8 @@
     { id: "first-treat", emoji: "🎁", name: "Treat time", hint: "Redeem your first reward", test: (s) => s.redemptions >= 1 }
   ];
 
-  function badges(state, now) {
-    const s = summary(state, now);
+  function badges(state, now, who) {
+    const s = summary(state, now, who);
     return BADGES.map((b) => ({ id: b.id, emoji: b.emoji, name: b.name, hint: b.hint, earned: !!b.test(s) }));
   }
 
@@ -766,6 +824,8 @@
     if (!text) errors.push({ field: "text", message: "Write a few kind words." });
     const points = i.points === undefined || i.points === null || i.points === "" ? 0 : Number(i.points);
     if (!Number.isInteger(points) || points < 0 || points > LIMITS.praiseMax) errors.push({ field: "points", message: `Bonus points must be 0–${LIMITS.praiseMax}.` });
+    const r = roles(state);
+    if (points > 0 && r.mode === "owner-pup" && r.owner !== ctx.by) errors.push({ field: "points", message: "Only the pup earns points, so only the owner can add bonus points." });
     if (errors.length) return { ok: false, errors };
     const note = {
       id: newId("n"), at: ctx.now, by: ctx.by, to: state.partner ? state.partner.deviceId : "",
@@ -775,7 +835,7 @@
     state.notes.push(note);
     state.notes = trimNewest(state.notes, LIMITS.notes);
     // Bonus points use the existing "adjust" ledger type, so older app versions can still read the ledger.
-    if (points > 0) state.ledger.push({ id: "l-" + note.id, type: "adjust", points, at: ctx.now, by: ctx.by, title: cleanText(`${note.emoji} ${text}`, 140) });
+    if (points > 0) state.ledger.push({ id: "l-" + note.id, type: "adjust", points, at: ctx.now, by: ctx.by, for: note.to || ctx.by, title: cleanText(`${note.emoji} ${text}`, 140) });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "praise", ref: note.id, text });
     return { ok: true, note };
   }
@@ -805,7 +865,9 @@
     // Points only apply to consequences: how many points accepting it costs (agreed in advance).
     const rawPoints = i.points === undefined || i.points === null || i.points === "" ? 0 : Number(i.points);
     if (!Number.isInteger(rawPoints) || rawPoints < 0 || rawPoints > LIMITS.penaltyMax) errors.push({ field: "points", message: `Points must be 0–${LIMITS.penaltyMax}.` });
-    const points = i.kind === "consequence" && Number.isInteger(rawPoints) ? Math.min(LIMITS.penaltyMax, Math.max(0, rawPoints)) : 0;
+    // For a deduction allowance, points is the most one deduction may take, so it must be at least 1.
+    if (i.kind === "deduction" && Number.isInteger(rawPoints) && rawPoints < 1) errors.push({ field: "points", message: `Set the most one deduction can take (1–${LIMITS.penaltyMax}).` });
+    const points = (i.kind === "consequence" || i.kind === "deduction") && Number.isInteger(rawPoints) ? Math.min(LIMITS.penaltyMax, Math.max(0, rawPoints)) : 0;
     return { ok: errors.length === 0, errors, value: { kind: i.kind, title, details, reviewOn, points } };
   }
 
@@ -898,13 +960,22 @@
    * Whether a consequence may be given right now. Only pre-agreed consequences can be given, never
    * while either person is paused, and never right after the receiver checked in yellow or red.
    */
+  /** Nothing corrective happens while either person is paused or right after a yellow or red check-in. */
+  function partnerReadiness(state, now) {
+    if (!state.partner) return "Pair with your partner first.";
+    if (state.settings.paused) return "You're paused right now.";
+    const pm = state.members && state.members[state.partner.deviceId];
+    if (pm && pm.paused) return "Your partner is paused. Check in with them instead.";
+    if (partnerAlert(state, now)) return "Your partner checked in yellow or red recently. Check in with them instead.";
+    return "";
+  }
+
   function canGiveConsequence(state, now) {
-    if (!state.partner) return { ok: false, reason: "Pair with your partner first." };
+    const r = roles(state);
+    if (r.mode === "owner-pup" && r.owner !== state.deviceId) return { ok: false, reason: "Only the owner gives consequences." };
+    const notReady = partnerReadiness(state, now);
+    if (notReady) return { ok: false, reason: notReady };
     const to = state.partner.deviceId;
-    if (state.settings.paused) return { ok: false, reason: "You're paused right now." };
-    const pm = state.members && state.members[to];
-    if (pm && pm.paused) return { ok: false, reason: "Your partner is paused. Check in with them instead." };
-    if (partnerAlert(state, now)) return { ok: false, reason: "Your partner checked in yellow or red recently. Check in with them instead." };
     const open = (state.consequences || []).filter((q) => !q.deleted && q.to === to && (q.status === "pending" || q.status === "accepted")).length;
     if (open >= LIMITS.openConsequences) return { ok: false, reason: `There are already ${open} open consequences. Let one finish first.` };
     return { ok: true };
@@ -945,8 +1016,16 @@
     for (const q of state.consequences || []) {
       const charge = state.ledger.find((e) => e.id === "l-q-" + q.id);
       if (charge && (q.status === "declined" || q.status === "cancelled") && !ids.has("l-qr-" + q.id) && charge.points < 0) {
-        state.ledger.push({ id: "l-qr-" + q.id, type: "adjust", points: -charge.points, at: Math.max(q.updatedAt, charge.at), by: q.updatedBy, title: cleanText(`↩️ ${q.title}`, 140) });
+        state.ledger.push({ id: "l-qr-" + q.id, type: "adjust", points: -charge.points, at: Math.max(q.updatedAt, charge.at), by: q.updatedBy, for: forOf(charge), title: cleanText(`↩️ ${q.title}`, 140) });
         ids.add("l-qr-" + q.id);
+      }
+    }
+    // A reward request that was approved on one phone but withdrawn on the other gives the points back.
+    for (const q of state.requests || []) {
+      const charge = state.ledger.find((e) => e.id === "l-rq-" + q.id);
+      if (charge && q.status !== "approved" && !ids.has("l-rqr-" + q.id)) {
+        state.ledger.push({ id: "l-rqr-" + q.id, type: "adjust", points: Math.abs(charge.points), at: Math.max(q.updatedAt, charge.at), by: q.updatedBy, for: forOf(charge), title: cleanText(`↩️ ${q.title}`, 140) });
+        ids.add("l-rqr-" + q.id);
       }
     }
   }
@@ -969,9 +1048,9 @@
     if (action === "done" && q.status === "accepted") { closeConsequence(state, q, "done", ctx); return { ok: true }; }
     if (action === "accept" && q.status === "pending") {
       q.status = "accepted"; q.updatedAt = Math.max(ctx.now, q.updatedAt + 1); q.updatedBy = ctx.by;
-      const cost = Math.min(q.points, Math.max(0, foldLedger(state.ledger).balance));
+      const cost = Math.min(q.points, Math.max(0, foldLedger(state.ledger, q.to).balance));
       if (cost > 0 && !state.ledger.some((e) => e.id === "l-q-" + q.id)) {
-        state.ledger.push({ id: "l-q-" + q.id, type: "adjust", points: -cost, at: ctx.now, by: ctx.by, title: cleanText(`⚖️ ${q.title}`, 140) });
+        state.ledger.push({ id: "l-q-" + q.id, type: "adjust", points: -cost, at: ctx.now, by: ctx.by, for: q.to, title: cleanText(`⚖️ ${q.title}`, 140) });
       }
       addActivity(state, { at: ctx.now, by: ctx.by, type: "consequence-accepted", ref: q.id, text: q.title });
       return { ok: true, cost };
@@ -987,6 +1066,122 @@
     return { ok: true };
   }
 
+  // ------------------------------------------------------------ direct deductions (pre-agreed by the pup)
+
+  function canDeduct(state, now) {
+    const r = roles(state);
+    if (r.mode !== "owner-pup" || r.owner !== state.deviceId) return { ok: false, reason: "Only the owner can deduct points, once paired with the pup." };
+    const notReady = partnerReadiness(state, now);
+    if (notReady) return { ok: false, reason: notReady };
+    const recent = state.ledger.filter((e) => e.id.startsWith("l-d-") && forOf(e) === r.pup && now - e.at < 86400000).length;
+    if (recent >= LIMITS.deductionsPerDay) return { ok: false, reason: `There have already been ${recent} deductions in the last 24 hours.` };
+    return { ok: true };
+  }
+
+  /**
+   * Take points off the pup without asking, but only within an allowance the pup agreed to in advance
+   * (an agreement of kind "deduction"; its points are the most one deduction may take). The pup can
+   * withdraw that agreement at any time, and pauses and yellow/red check-ins block it.
+   */
+  function deductPoints(state, agreementId, input, ctx) {
+    const a = state.agreements.find((x) => x.id === agreementId && !x.deleted);
+    if (!a || a.kind !== "deduction") return { ok: false, errors: [{ field: "_", message: "Choose a deduction allowance you both agreed to." }] };
+    if (!agreementStatus(state, a, ctx.now).active) return { ok: false, errors: [{ field: "_", message: "Your pup needs to agree to this allowance first." }] };
+    const can = canDeduct(state, ctx.now);
+    if (!can.ok) return { ok: false, errors: [{ field: "_", message: can.reason }] };
+    const i = input || {};
+    const pts = Number(i.points);
+    if (!Number.isInteger(pts) || pts < 1 || pts > a.points) return { ok: false, errors: [{ field: "points", message: `Choose 1–${a.points} points.` }] };
+    const reason = cleanText(i.reason, LIMITS.consequenceReason);
+    if (!reason) return { ok: false, errors: [{ field: "reason", message: "Say briefly why." }] };
+    const pup = roles(state).pup;
+    const cost = Math.min(pts, Math.max(0, foldLedger(state.ledger, pup).balance));
+    if (cost <= 0) return { ok: false, errors: [{ field: "points", message: "Your pup has no points to take." }] };
+    const e = { id: newId("l-d"), type: "adjust", points: -cost, at: ctx.now, by: ctx.by, for: pup, title: cleanText(`➖ ${reason}`, 140) };
+    state.ledger.push(e);
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "points-deducted", ref: e.id, text: `${cost} pts: ${reason}` });
+    return { ok: true, cost, entry: e };
+  }
+
+  // ------------------------------------------------------------ requests (pup asks, owner answers)
+
+  function requestLabel(q) {
+    return q.kind === "reward" ? q.title : q.text || (q.kind === "attention" ? "Some attention" : q.kind);
+  }
+
+  function sendRequest(state, input, ctx) {
+    const i = input || {};
+    const no = (field, message) => ({ ok: false, errors: [{ field, message }] });
+    if (!state.partner) return no("_", "Pair with your partner first.");
+    const r = roles(state);
+    if (r.mode === "owner-pup" && r.owner === ctx.by) return no("_", "Requests go from the pup to the owner.");
+    if (!REQUEST_KINDS.includes(i.kind)) return no("kind", "Choose what you're asking for.");
+    const text = cleanText(i.text, LIMITS.requestText);
+    let rewardId = "", title = "", cost = 0;
+    if (i.kind === "reward") {
+      const rw = state.rewards.find((x) => x.id === i.rewardId && !x.deleted);
+      if (!rw) return no("rewardId", "Choose a reward.");
+      const bal = foldLedger(state.ledger, earnerFor(state, ctx.by)).balance;
+      if (bal < rw.cost) return no("rewardId", `You need ${rw.cost - bal} more points for that.`);
+      rewardId = rw.id; title = rw.title; cost = rw.cost;
+    } else if (i.kind !== "attention" && !text) return no("text", "Write what you're asking for.");
+    const open = (state.requests || []).filter((q) => !q.deleted && q.by === ctx.by && q.status === "pending").length;
+    if (open >= LIMITS.openRequests) return no("_", "You already have plenty of requests waiting. Give your partner a moment.");
+    const q = {
+      id: newId("rq"), at: ctx.now, by: ctx.by, to: state.partner.deviceId, kind: i.kind, text, rewardId, title, cost,
+      status: "pending", reply: "", updatedAt: ctx.now, updatedBy: ctx.by, deleted: false
+    };
+    state.requests.push(q);
+    state.requests = trimNewest(state.requests, LIMITS.requests);
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "request-sent", ref: q.id, text: requestLabel(q) });
+    return { ok: true, request: q };
+  }
+
+  /** The person asked approves or declines. Approving a reward request spends the pup's points. */
+  function answerRequest(state, id, approve, input, ctx) {
+    const q = (state.requests || []).find((x) => x.id === id && !x.deleted);
+    if (!q || q.to !== ctx.by || q.status !== "pending") return { ok: false, errors: [{ field: "_", message: "This request has already been answered." }] };
+    if (approve && q.kind === "reward") {
+      const earner = earnerFor(state, q.by);
+      const bal = foldLedger(state.ledger, earner).balance;
+      if (bal < q.cost) return { ok: false, errors: [{ field: "_", message: `Not enough points any more (${bal} of ${q.cost}).` }] };
+      if (!state.ledger.some((e) => e.id === "l-rq-" + q.id)) {
+        state.ledger.push({ id: "l-rq-" + q.id, type: "redeem", rewardId: q.rewardId, title: q.title, points: -q.cost, at: ctx.now, by: ctx.by, for: earner });
+      }
+    }
+    q.status = approve ? "approved" : "declined";
+    q.reply = cleanText((input || {}).reply, LIMITS.requestText);
+    q.updatedAt = Math.max(ctx.now, q.updatedAt + 1); q.updatedBy = ctx.by;
+    addActivity(state, { at: ctx.now, by: ctx.by, type: approve ? "request-approved" : "request-declined", ref: q.id, text: requestLabel(q) });
+    return { ok: true, request: q };
+  }
+
+  function withdrawRequest(state, id, ctx) {
+    const q = (state.requests || []).find((x) => x.id === id && !x.deleted);
+    if (!q || q.by !== ctx.by || q.status !== "pending") return { ok: false };
+    q.status = "withdrawn"; q.updatedAt = Math.max(ctx.now, q.updatedAt + 1); q.updatedBy = ctx.by;
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "request-withdrawn", ref: q.id, text: requestLabel(q) });
+    reconcileConsequencePoints(state);
+    return { ok: true };
+  }
+
+  /**
+   * Ledger entries made before 1.4 have no owner. Bonus points from kind notes and consequence
+   * charges are given to the person they were meant for; everything else counts for whoever made it.
+   */
+  function assignLedgerOwners(state) {
+    const notes = new Map((state.notes || []).map((n) => ["l-" + n.id, n]));
+    const qs = new Map((state.consequences || []).map((q) => [q.id, q]));
+    for (const e of state.ledger) {
+      if (e.for) continue;
+      const n = notes.get(e.id);
+      if (n && n.to) { e.for = n.to; continue; }
+      const m = /^l-qr?-(.+)$/.exec(e.id);
+      const q = m && qs.get(m[1]);
+      if (q) e.for = q.to;
+    }
+  }
+
   // ------------------------------------------------------------ validation & migration
 
   function fail(errors, path, message) { errors.push(`${path}: ${message}`); }
@@ -1000,12 +1195,13 @@
     for (const k of ["createdAt", "updatedAt"]) if (!Number.isFinite(t[k]) || t[k] < 0) fail(errors, `${path}.${k}`, "invalid timestamp");
     if (typeof t.updatedBy !== "string" || t.updatedBy.length > LIMITS.idLength) fail(errors, `${path}.updatedBy`, "invalid");
     if (typeof t.deleted !== "boolean") fail(errors, `${path}.deleted`, "must be true/false");
+    if (t.assignee !== undefined && (typeof t.assignee !== "string" || (t.assignee && !ID_RE.test(t.assignee)))) fail(errors, `${path}.assignee`, "invalid");
     return v.value;
   }
 
   function cleanTask(t) {
     const v = validateTaskInput(t, { strict: true }).value;
-    return { id: t.id, ...v, seriesId: t.seriesId, createdAt: t.createdAt, updatedAt: t.updatedAt, updatedBy: t.updatedBy, deleted: t.deleted };
+    return { id: t.id, ...v, ...(t.assignee ? { assignee: t.assignee } : {}), seriesId: t.seriesId, createdAt: t.createdAt, updatedAt: t.updatedAt, updatedBy: t.updatedBy, deleted: t.deleted };
   }
 
   function validateLedgerEntry(e, path, errors) {
@@ -1019,6 +1215,7 @@
     if (e.type === "complete" && e.points < 0) fail(errors, `${path}.points`, "must not be negative");
     if (e.type === "redeem" && e.points > 0) fail(errors, `${path}.points`, "must not be positive");
     if (e.title !== undefined && (typeof e.title !== "string" || e.title.length > 140)) fail(errors, `${path}.title`, "invalid");
+    if (e.for !== undefined && (typeof e.for !== "string" || !ID_RE.test(e.for))) fail(errors, `${path}.for`, "invalid");
   }
 
   function cleanLedgerEntry(e) {
@@ -1026,6 +1223,7 @@
     if (e.taskId) out.taskId = e.taskId;
     if (e.rewardId && ID_RE.test(e.rewardId)) out.rewardId = e.rewardId;
     if (e.due && parseLocal(e.due)) out.due = e.due;
+    if (e.for) out.for = e.for;
     return out;
   }
 
@@ -1116,6 +1314,27 @@
     };
   }
 
+  function validateRequestRecord(q, path, errors) {
+    if (!isObj(q)) return fail(errors, path, "must be an object");
+    validateMeta(q, path, errors, ["at", "updatedAt"]);
+    for (const k of ["by", "to"]) if (typeof q[k] !== "string" || !ID_RE.test(q[k])) fail(errors, `${path}.${k}`, "invalid");
+    if (!REQUEST_KINDS.includes(q.kind)) fail(errors, `${path}.kind`, "unsupported value");
+    if (!REQUEST_STATUS.includes(q.status)) fail(errors, `${path}.status`, "unsupported value");
+    for (const [k, max] of [["text", LIMITS.requestText], ["reply", LIMITS.requestText], ["title", LIMITS.rewardTitle]]) {
+      if (typeof q[k] !== "string" || q[k].length > max) fail(errors, `${path}.${k}`, "invalid");
+    }
+    if (typeof q.rewardId !== "string" || (q.rewardId && !ID_RE.test(q.rewardId))) fail(errors, `${path}.rewardId`, "invalid");
+    if (!Number.isInteger(q.cost) || q.cost < 0 || q.cost > LIMITS.rewardCostMax) fail(errors, `${path}.cost`, "invalid");
+  }
+
+  function cleanRequest(q) {
+    return {
+      id: q.id, at: q.at, by: q.by, to: q.to, kind: q.kind, text: cleanText(q.text, LIMITS.requestText),
+      rewardId: q.rewardId, title: cleanText(q.title, LIMITS.rewardTitle), cost: q.cost, status: q.status,
+      reply: cleanText(q.reply, LIMITS.requestText), updatedAt: q.updatedAt, updatedBy: String(q.updatedBy || q.by), deleted: q.deleted
+    };
+  }
+
   function cleanActivity(a) {
     if (!isObj(a) || typeof a.id !== "string" || !ID_RE.test(a.id) || !Number.isFinite(a.at)) return null;
     return { id: a.id, at: a.at, by: String(a.by || "").slice(0, LIMITS.idLength), type: cleanText(a.type, 32), ref: cleanText(a.ref, LIMITS.idLength), text: cleanText(a.text, 140) };
@@ -1163,19 +1382,22 @@
     if (!isObj(d)) return { ok: false, errors: ["data: must be an object"] };
     for (const k of ["tasks", "ledger", "rewards"]) if (!Array.isArray(d[k])) fail(errors, k, "must be a list");
     // activity, checkins, notes and agreements are optional so older backups and partners still work.
-    for (const k of ["activity", "checkins", "notes", "agreements", "consequences"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
+    for (const k of ["activity", "checkins", "notes", "agreements", "consequences", "requests"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
     if (errors.length) return { ok: false, errors };
-    const checkins = d.checkins || [], notes = d.notes || [], agreements = d.agreements || [], consequences = d.consequences || [];
+    const checkins = d.checkins || [], notes = d.notes || [], agreements = d.agreements || [], consequences = d.consequences || [], requests = d.requests || [];
     if (checkins.length > LIMITS.checkins * 2) fail(errors, "checkins", "too many entries");
     if (notes.length > LIMITS.notes * 2) fail(errors, "notes", "too many entries");
     if (agreements.length > LIMITS.agreements * 5) fail(errors, "agreements", "too many entries");
     if (consequences.length > LIMITS.consequences * 2) fail(errors, "consequences", "too many entries");
+    if (requests.length > LIMITS.requests * 2) fail(errors, "requests", "too many entries");
     if (errors.length) return { ok: false, errors };
     checkins.forEach((c, i) => validateCheckinRecord(c, `checkins[${i}]`, errors));
     notes.forEach((n, i) => validateNoteRecord(n, `notes[${i}]`, errors));
     agreements.forEach((a, i) => validateAgreementRecord(a, `agreements[${i}]`, errors));
     consequences.forEach((q, i) => validateConsequenceRecord(q, `consequences[${i}]`, errors));
     checkUnique(consequences, "consequences", errors);
+    requests.forEach((q, i) => validateRequestRecord(q, `requests[${i}]`, errors));
+    checkUnique(requests, "requests", errors);
     checkUnique(checkins, "checkins", errors); checkUnique(notes, "notes", errors); checkUnique(agreements, "agreements", errors);
     if (d.tasks.length > LIMITS.tasks) fail(errors, "tasks", "too many tasks");
     if (d.ledger.length > LIMITS.ledger) fail(errors, "ledger", "too many entries");
@@ -1198,7 +1420,8 @@
         checkins: trimNewest(checkins.map(cleanCheckin), LIMITS.checkins),
         notes: trimNewest(notes.map(cleanNote), LIMITS.notes),
         agreements: agreements.map(cleanAgreement),
-        consequences: trimNewest(consequences.map(cleanConsequence), LIMITS.consequences)
+        consequences: trimNewest(consequences.map(cleanConsequence), LIMITS.consequences),
+        requests: trimNewest(requests.map(cleanRequest), LIMITS.requests)
       }
     };
   }
@@ -1260,7 +1483,8 @@
       data: {
         profile: state.profile, settings: state.settings,
         tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity,
-        checkins: state.checkins, notes: state.notes, agreements: state.agreements, consequences: state.consequences
+        checkins: state.checkins, notes: state.notes, agreements: state.agreements, consequences: state.consequences,
+        requests: state.requests
       }
     };
   }
@@ -1271,6 +1495,8 @@
     state.tasks = data.tasks; state.ledger = data.ledger; state.rewards = data.rewards; state.activity = data.activity;
     state.checkins = data.checkins || []; state.notes = data.notes || []; state.agreements = data.agreements || [];
     state.consequences = data.consequences || [];
+    state.requests = data.requests || [];
+    assignLedgerOwners(state);
     touchMember(state, now);
     return state;
   }
@@ -1340,7 +1566,7 @@
         tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity, members: state.members,
         // Private check-ins never leave this phone.
         checkins: (state.checkins || []).filter((c) => !c.private), notes: state.notes || [], agreements: state.agreements || [],
-        consequences: state.consequences || []
+        consequences: state.consequences || [], requests: state.requests || []
       }
     };
   }
@@ -1386,11 +1612,13 @@
     const notes = trimNewest(mergeById(local.notes || [], remote.notes || [], newer), LIMITS.notes);
     const agreements = mergeById(local.agreements || [], remote.agreements || [], mergeAgreement).sort(byCreation);
     const consequences = trimNewest(mergeById(local.consequences || [], remote.consequences || [], newer), LIMITS.consequences);
-    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences };
+    const requests = trimNewest(mergeById(local.requests || [], remote.requests || [], newer), LIMITS.requests);
+    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests };
   }
 
   /** Validate a partner's sync payload before merging. */
   function validateSyncPayload(p) {
+    if (isObj(p) && p.format === OLD_SYNC_FORMAT) return { ok: false, errors: ["Your partner's Pup Tracker is an older version. Update both phones to the same version."] };
     if (!isObj(p) || p.format !== SYNC_FORMAT || p.schemaVersion !== SCHEMA_VERSION || typeof p.from !== "string" || !ID_RE.test(p.from)) {
       return { ok: false, errors: ["Not a Pup Tracker sync message."] };
     }
@@ -1417,6 +1645,8 @@
       return out;
     });
     state.consequences = (merged.consequences || []).map((q) => ({ ...q }));
+    state.requests = (merged.requests || []).map((q) => ({ ...q }));
+    assignLedgerOwners(state);
     // If one phone accepted while the other let it go, make sure the points come back.
     reconcileConsequencePoints(state);
     state.members = { ...merged.members };
@@ -1441,7 +1671,9 @@
   return {
     SCHEMA_VERSION, BACKUP_FORMAT, LEGACY_BACKUP_FORMAT, SYNC_FORMAT, LIMITS,
     REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, LEAD_TIMES,
-    CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, SHARED_KINDS, CONSEQUENCE_STATUS, ROLE_NAMES,
+    CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, SHARED_KINDS, CONSEQUENCE_STATUS, ROLE_NAMES, REQUEST_KINDS, REQUEST_STATUS,
+    roles, roleOf, earnerFor, pointsPerson, canManage, forOf,
+    canDeduct, deductPoints, sendRequest, answerRequest, withdrawRequest, requestLabel,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
     defaultRepeat, normalizeRepeat, nextDue, repeatLabel,
     createState, defaultSettings, defaultProfile, touchMember,

@@ -35,7 +35,8 @@ Only for a **release** build you want to keep long-term or share. A release APK 
 1. Put both phones on the same home Wi-Fi (not a guest network).
 2. Phone A: **Together → Show a pairing code**.
 3. Phone B: **Together → Enter a code from your partner**, type phone A's address and the code, tap **Pair**.
-4. Both should say "Paired with …". Each person sets their own name in **Settings**, and role names (Dom/sub, Handler/Pup, …) in **Together**.
+4. Both should say "Paired with …". Each person sets their own name in **Settings**.
+5. In **Together → Your role**, the owner picks the first role and the pup the second. Pick what the roles are called (Owner/Pet, Dom/sub, …) on each phone. The line under it should say "You're the owner…" or "You're the pet…".
 
 ## 4. Checklist
 
@@ -61,6 +62,15 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] A kind note with bonus points arrives with a chime, and the balance goes up on both phones.
 - [ ] A rule shows "Waiting for …" until the other person taps **Agree**.
 - [ ] A hard limit can't be edited from the partner's phone.
+
+**Owner and pup**
+- [ ] The owner's home screen says "You're overseeing …" and shows the pup's points and latest check-in.
+- [ ] The pup has no **Add task** or **Edit** buttons, and has an **Ask** button instead.
+- [ ] Points the pup earns show on both phones; the owner has no points of their own.
+- [ ] The pup asks for a reward. Points come off only when the owner approves.
+- [ ] The pup asks permission and suggests a task. The owner can approve, decline, or **Add as task**.
+- [ ] A deduction allowance works only after the pup agrees. The owner's **Deduct** needs a reason, stays within the limit, and the pup sees why.
+- [ ] After the pup checks in yellow or red, **Deduct** and **Give** explain why they can't be used.
 
 **Consequences**
 - [ ] Add a consequence agreement with a point cost. **Give** only appears after both of you agree to it.

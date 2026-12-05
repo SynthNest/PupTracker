@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.3.2 (`versionCode 6`)
+**Project snapshot:** v1.4.0 (`versionCode 7`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -16,7 +16,7 @@
 
 Pup Tracker is a mobile-first routine and task tracker with a puppy-themed visual style:
 
-- An **organizer** who usually creates and schedules tasks, and a **participant** who completes them. Roles only change labels; both people can always add, edit, pause or remove tasks.
+- An **owner** (role value `organizer`) who sets up tasks and rewards and oversees, and a **pup** (role value `participant`) who completes them, earns the points and sends requests. This owner/pup mode applies only when two paired phones chose different roles (`C.roles`); alone, or paired with the same role, everyone has full and equal controls. The owner never gets control over the pup's safety tools: pause, red, declining, withdrawing and unlinking stay with each person.
 - Due dates, reminders and repeating tasks.
 - Points, a user-editable reward catalog and a redemption history.
 - Puppy avatar, collar colour, themes, sound packs and badges.
@@ -237,6 +237,25 @@ To build in Android Studio, open the `PupTracker` folder and run **Build → Bui
 - Only the giver can remove a closed one from the list (`deleteConsequence`; the tombstone drops the reason and details).
 - The UI is in the Agreements tab: a "Consequences" panel shows open ones and those closed in the last 14 days, and consequence agreements have a **Give** button when paired. An incoming one plays a chime and shows a toast. Both people have the same buttons whatever their role names.
 
+### 4.8c Owner/pup roles, separate points, requests and deductions (v1.4)
+- **Mode** (`roles(state)`): `solo` (not paired, `pup` = self), `owner-pup` (paired, one `organizer` and one `participant`, read from `members[id].role`), or `equal`. `canManage` (tasks and rewards) is the owner only in `owner-pup` mode.
+- **Separate points:** each ledger entry has `for` (the person whose points it is). `forOf(e) = e.for || e.by`. `foldLedger(ledger, who)` totals only that person, while the `done` map stays global. `summary`, `dailyCounts`, `streaks` and `badges` take a person, which defaults to `pointsPerson(state)` (the pup on the owner's phone, otherwise yourself).
+  - Completions credit `task.assignee` (set to the pup on new owner tasks) or `earnerFor(state, by)`. Reopens credit the original entry's person. Note bonuses go to `note.to`, and consequence charges and refunds to `q.to`.
+  - `assignLedgerOwners` fills `for` on pre-1.4 note bonuses and consequence charges after load, import and merge.
+- **Owner/pup rules:** only the owner adds, edits or deletes tasks and rewards, gives consequences, attaches bonus points to notes, and deducts. The pup can't redeem directly (`redeemReward` returns `reason: "request"`) and asks instead. The owner can tick a task on the pup's behalf, and the points still go to the pup.
+- **Requests** (`sendRequest`, `answerRequest`, `withdrawRequest`): kinds are `reward`, `permission`, `task` and `attention`; status is pending → approved, declined or withdrawn.
+  - Approving a reward checks the pup's balance and adds a `redeem` entry `l-rq-<id>`. If the request ends up not approved after a conflicting merge, `reconcileConsequencePoints` refunds it (`l-rqr-<id>`).
+  - The UI's "Add as task" opens the task dialog prefilled and approves the request on save. At most 10 can be pending per person.
+- **Deductions** (`canDeduct`, `deductPoints`): need an active `deduction` agreement, whose `points` is the most one deduction may take (1–50).
+  - Only the owner, and only in owner/pup mode. Blocked by the same readiness checks as consequences (`partnerReadiness`: either person paused, or the pup yellow or red in the last 24 h). At most 3 per 24 h.
+  - A reason is required, the amount is capped at the pup's balance, and the ledger id is `l-d-…`. The pup gets a toast with the reason.
+- **UI:**
+  - **Owner home:** an overview of the pup (avatar, latest check-in, a "requests waiting" button, open consequences) and "Nebula: N pts".
+  - **Tasks tab:** a Requests panel (Ask button for the pup; Approve or Decline for the owner) and role-aware titles. Edit and Add are hidden from the pup.
+  - **Rewards tab:** the pup sees "Ask for it"; the owner sees no redeem button.
+  - **Together tab:** explains the current mode, including when both chose the same role.
+- **Sync:** `SYNC_FORMAT` is now `pup-tracker-sync-v2`. A v1 payload gets "Your partner's Pup Tracker is an older version…", so 1.3 and 1.4 phones never merge points with different rules. Storage and backups stay `schemaVersion` 2: the new fields are optional.
+
 ### 4.9 Persistence and migration
 - State is stored under `localStorage["pup_state_v2"]` with `schemaVersion 2`.
 - On first run, the v1 keys (`pup_tasks`, `pup_settings`, `pup_points`) are migrated to v2. The aggregate v1 points become one `adjust` ledger entry. The v1 keys are left in place.
@@ -289,7 +308,10 @@ See §6 for the design decision and §7 for the security model.
                  createdAt, createdBy, updatedAt, updatedBy, deleted, consents: { [deviceId]: { v, yes, at } } }],
   // v1.3: agreements may also have kind "consequence" and every agreement carries points (0-50, non-zero only for consequences).
   consequences: [{ id, at, by, to, agreementId, title, details, points: 0-50, reason,
-                   status: "pending"|"accepted"|"declined"|"done"|"cancelled", updatedAt, updatedBy, deleted }]
+                   status: "pending"|"accepted"|"declined"|"done"|"cancelled", updatedAt, updatedBy, deleted }],
+  // v1.4: ledger entries may carry `for` (whose points), tasks may carry `assignee`, agreements may be kind "deduction".
+  requests: [{ id, at, by, to, kind: "reward"|"permission"|"task"|"attention", text, rewardId, title, cost,
+               status: "pending"|"approved"|"declined"|"withdrawn", reply, updatedAt, updatedBy, deleted }]
 }
 ```
 
@@ -343,6 +365,7 @@ The proposed logical entities map onto the local model:
 - **members:** last writer wins per device. Each phone only writes its own member record, so nobody can un-pause the other person.
 - **checkins** and **notes:** last writer wins per id, with tombstones; the newest 1000 and 500 are kept.
 - **agreements:** wording is last writer wins (`newer`), and `consents` are merged per person (the latest `at` wins), so agreeing and editing at the same time can't lose either decision. `applyMerge` then restores this phone's own consent entries, and its own limits and aftercare items, from local state. Partner data can't change them.
+- **requests:** last writer wins per id, with tombstones; the newest 500 are kept. Reward refunds are reconciled after the merge.
 - **consequences:** last writer wins per id, with tombstones; the newest 500 are kept. After merging, `reconcileConsequencePoints` adds any missing refund, so conflicting answers from the two phones never lose points.
 - Both phones run the same pure function on the union, so they converge. Unit tests cover this, and §13 records it on two emulators.
 
@@ -686,3 +709,35 @@ Everything below was verified without a physical phone.
 | Sam taps **Mark done** | ✅ Alex sees ✅ Done. The activity history lists given, agreed and added. |
 
 The emulator-only sync address issue from §14 happened again on Alex's side, and syncing from Sam's side worked around it. Emulators and adb were stopped afterwards, and `C:\Users\xtsum\.android` was removed.
+
+---
+
+## 16. Feature pass report: v1.4.0 owner/pup roles (2026-12-05)
+
+**Asked for by the owner:**
+- separate points;
+- the owner's phone should reflect the owner role and let them oversee the pup;
+- pups don't give tasks but can make requests;
+- a solo pup keeps full control;
+- direct deductions only if pre-agreed.
+
+The design is in §4.8c. Earlier fixes on the same day: the current check-in colour is highlighted (1.3.1), and the clicker plays the owner's recording (1.3.2).
+
+**Automated results**
+- `npm test`: **59/59**. The 8 new tests cover the mode rules, task and reward rights, separate balances, notes and consequences only flowing from owner to pup, requests, approve/withdraw conflict refunds, the deduction allowance and its limits, older partners being refused, and the legacy ledger owner fix.
+- `testDebugUnitTest`: 12/12.
+- `connectedDebugAndroidTest`: **26/26 on API 35** and **26/26 on API 33**.
+- Lint: no issues. Debug and release builds succeed.
+
+**Two-emulator manual test** (API 35 "Alex" as Owner, API 33 "Nebula" as Pet, names "Owner and Pet")
+
+| Case | Result |
+|---|---|
+| Home screens | ✅ Alex: "You're overseeing Nebula, your pet", "Nebula: 0 pts", Nebula's check-in, "No requests waiting". Nebula: "Your owner Alex sets your tasks", **Ask Alex**, no Add task, no Edit buttons. |
+| Owner adds a task; pup completes it | ✅ Nebula 10 pts on both phones. |
+| Owner note with +20 | ✅ Nebula 30 pts. The pup's note form has no points field. |
+| Pup asks for "Pick the playlist" (15), permission, and a task | ✅ Alex gets a toast and "3 requests waiting". Approving the reward asks for confirmation, and Nebula goes to 15 pts. The permission is declined. "Add as task" opens the dialog prefilled, and saving adds the task and approves the request. |
+| Deduction allowance "Up to 5" | ✅ Waiting for Nebula, then agreed. Only Alex has **Deduct**. 9 pts is refused ("Choose 1–5 points"). 3 pts with "Ignored bedtime" brings Nebula to 12, and Nebula gets "➖ Ignored bedtime (-3 pts)". |
+| Nebula checks in yellow | ✅ Alex's **Deduct** says "Your partner checked in yellow or red recently…". |
+
+Emulators, adb and the files they left on C: were removed afterwards.

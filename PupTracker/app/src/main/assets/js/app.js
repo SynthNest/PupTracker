@@ -111,6 +111,13 @@
     if (id === state.deviceId) return state.profile.name || "You";
     return memberName(id);
   }
+  // Owner/pup mode: see C.roles. The words come from the role names chosen on this phone.
+  function R() { return C.roles(state); }
+  function ownerWord() { return roleLabel("organizer"); }
+  function pupWord() { return roleLabel("participant"); }
+  function iAmOwner() { const r = R(); return r.mode === "owner-pup" && r.owner === state.deviceId; }
+  function iAmPup() { const r = R(); return r.mode === "owner-pup" && r.pup === state.deviceId; }
+  function canManage() { return C.canManage(state, state.deviceId); }
   function defaultDue() {
     const d = new Date(Date.now() + 30 * 60000);
     d.setMinutes(d.getMinutes() < 30 ? 30 : 60, 0, 0);
@@ -212,7 +219,14 @@
     $("#progress-label").textContent = !sum.today.due ? "Nothing due today. Enjoy the day!"
       : sum.today.done === sum.today.due ? "Everything for today is done. Well done!"
       : `${sum.today.due - sum.today.done} left for today`;
-    $("#balance-chip").textContent = `${sum.balance} pts`;
+    const r = R();
+    const pupName = r.mode === "owner-pup" ? personName(r.pup) : "";
+    $("#balance-chip").textContent = iAmOwner() ? `${pupName}: ${sum.balance} pts` : `${sum.balance} pts`;
+    $("#hero-sub").textContent = iAmOwner() ? `You're overseeing ${pupName}, your ${pupWord().toLowerCase()}.`
+      : iAmPup() ? `Your ${ownerWord().toLowerCase()} ${personName(r.owner)} sets your tasks. Small steps count.`
+      : state.profile.role === "organizer" && !state.partner ? `Pair with your ${pupWord().toLowerCase()} in Together to start overseeing.`
+      : "Small steps count. Celebrate what gets done.";
+    renderOverview(r);
     const paired = !!(state.partner && syncStatus.paired);
     $("#status-text").textContent = state.settings.paused ? "PAUSED" : paired ? `PAIRED WITH ${state.partner.name.toUpperCase()}` : "ON THIS DEVICE";
     $("#status-pill").classList.toggle("paused", !!state.settings.paused);
@@ -228,6 +242,20 @@
       b.classList.toggle("current", cur);
       b.setAttribute("aria-pressed", cur ? "true" : "false");
     });
+  }
+
+  /** On the owner's phone: how the pup is doing and what is waiting, at a glance. */
+  function renderOverview(r) {
+    const box = $("#pup-overview");
+    if (!iAmOwner()) { box.hidden = true; return; }
+    const pup = r.pup, m = state.members[pup] || {};
+    const last = C.latestCheckin(state, pup);
+    const waiting = (state.requests || []).filter((q) => !q.deleted && q.to === state.deviceId && q.status === "pending").length;
+    const open = (state.consequences || []).filter((q) => !q.deleted && q.to === pup && (q.status === "pending" || q.status === "accepted")).length;
+    box.hidden = false;
+    box.innerHTML = `<div class="overview-row"><span class="overview-who"><span aria-hidden="true">${esc(m.avatar || "🐶")}</span> <strong>${esc(personName(pup))}</strong>${m.paused ? ` <span class="chip-soft">Taking a break</span>` : ""}</span>
+      <span>${last ? `<span class="light-dot ${last.color}" aria-hidden="true"></span> ${esc(COLOR_LABEL[last.color])} <span class="muted tiny">${esc(fmtWhen(last.at))}</span>` : `<span class="muted">No check-in yet</span>`}</span></div>
+      <div class="row wrap">${waiting ? `<button class="primary small" id="overview-requests">🙋 ${waiting} request${waiting > 1 ? "s" : ""} waiting</button>` : `<span class="muted tiny">No requests waiting.</span>`}${open ? ` <span class="chip-soft">${open} open consequence${open > 1 ? "s" : ""}</span>` : ""}</div>`;
   }
 
   function renderPartnerAlert() {
@@ -255,36 +283,86 @@
         <div class="task-meta">${earlier ? `<span class="chip-soft">Earlier</span> ` : ""}${esc(fmtDue(t.due))}${t.note ? " · " + esc(t.note) : ""}</div>
       </div>
       <span class="points">+${t.points} pts</span>
-      <div class="task-actions">
+      ${canManage() ? `<div class="task-actions">
         <button class="task-action" data-edit="${esc(t.id)}" aria-label="Edit ${esc(t.title)}">Edit</button>
         <button class="task-action delete" data-delete="${esc(t.id)}" aria-label="Delete ${esc(t.title)}">×</button>
-      </div>
+      </div>` : ""}
     </article>`;
   }
 
   function renderTasks() {
     const { open, done } = C.visibleTasks(state);
+    const r = R();
+    $("#add-task-open").hidden = !canManage();
+    $("#tasks-eyebrow").textContent = iAmOwner() ? `OVERSEEING ${personName(r.pup).toUpperCase()}` : iAmPup() ? `FROM ${personName(r.owner).toUpperCase()}` : "YOUR ROUTINE";
+    $("#tasks-title").textContent = iAmOwner() ? `${personName(r.pup)}'s tasks` : iAmPup() ? "Your tasks" : "Open tasks";
+    $("#tasks-foot").textContent = iAmPup() ? `Tasks come from your ${ownerWord().toLowerCase()}. Ask for changes with a request. You can always pause or call red.`
+      : iAmOwner() ? `Tasks are agreements, not punishments. ${personName(r.pup)} can always pause, call red, or ask for a change.`
+      : "Tasks are reminders and agreements, not punishments. Either person can pause, reschedule or remove an item at any time.";
     $("#task-list").innerHTML = open.length ? open.map((t) => taskRow(t, false)).join("")
-      : `<div class="empty">🐾 No open tasks. Add a small goal when you're ready.</div>`;
+      : `<div class="empty">🐾 ${iAmPup() ? "No open tasks right now. Good pup!" : "No open tasks. Add a small goal when you're ready."}</div>`;
     $("#done-total").textContent = `(${done.length})`;
     $("#done-list").innerHTML = done.slice(0, 30).map((t) => taskRow(t, true)).join("") || `<div class="empty small">Completed tasks show up here.</div>`;
   }
 
+  const REQ_ICON = { reward: "🎁", permission: "🙋", task: "📝", attention: "💞" };
+  const REQ_STATUS = { pending: "⏳ Waiting", approved: "✅ Approved", declined: "Declined", withdrawn: "Withdrawn" };
+  function canSendRequest() { return !!state.partner && !iAmOwner(); }
+  function requestCard(q) {
+    const me = state.deviceId, toMe = q.to === me;
+    const buttons = [];
+    if (toMe && q.status === "pending") {
+      buttons.push(`<button class="primary small" data-request="${esc(q.id)}" data-act="approve">${q.kind === "task" ? "Add as task" : "Approve"}</button>`);
+      buttons.push(`<button class="task-action" data-request="${esc(q.id)}" data-act="decline">Decline</button>`);
+    }
+    if (!toMe && q.status === "pending") buttons.push(`<button class="task-action" data-request="${esc(q.id)}" data-act="withdraw">Withdraw</button>`);
+    const head = toMe ? `From ${esc(personName(q.by))}` : `To ${esc(personName(q.to))}`;
+    return `<article class="agreement request ${q.status}">
+      <h4><span aria-hidden="true">${REQ_ICON[q.kind]}</span> ${esc(C.requestLabel(q))}</h4>
+      ${q.kind === "reward" && q.text ? `<p class="agreement-details">${esc(q.text)}</p>` : ""}
+      ${q.reply ? `<p class="agreement-details">Reply: “${esc(q.reply)}”</p>` : ""}
+      <p class="task-meta">${head} · ${esc(fmtWhen(q.at))}${q.kind === "reward" ? ` · ${q.cost} pts` : ""} · ${esc(REQ_STATUS[q.status])}</p>
+      ${buttons.length ? `<div class="task-actions">${buttons.join("")}</div>` : ""}
+    </article>`;
+  }
+  function renderRequests() {
+    const panel = $("#request-panel");
+    const now = Date.now();
+    const list = (state.requests || []).filter((q) => !q.deleted && (q.to === state.deviceId || q.by === state.deviceId));
+    const open = list.filter((q) => q.status === "pending").sort((a, b) => a.at - b.at);
+    const recent = list.filter((q) => q.status !== "pending" && now - q.updatedAt < 7 * 86400000).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 6);
+    panel.hidden = !state.partner;
+    if (panel.hidden) return;
+    $("#request-open").hidden = !canSendRequest();
+    $("#request-open").textContent = iAmPup() ? `🙋 Ask ${personName(R().owner)}` : "🙋 Ask";
+    $("#request-title").textContent = iAmOwner() ? `Requests from ${personName(R().pup)}` : "Requests";
+    const shown = open.concat(recent);
+    $("#request-list").innerHTML = shown.length ? shown.map(requestCard).join("")
+      : `<p class="muted tiny">${iAmOwner() ? "Nothing to answer right now." : "Ask for a reward, permission, attention or a change to your tasks."}</p>`;
+  }
+
   function renderRewards(sum) {
-    $("#reward-balance").textContent = sum.balance;
+    const r0 = R();
+    $("#add-reward-open").hidden = !canManage();
+    $("#balance-line").innerHTML = iAmOwner() ? `${esc(personName(r0.pup))} has <strong id="reward-balance">${sum.balance}</strong> points. Rewards are spent when you approve a request.`
+      : iAmPup() ? `You have <strong id="reward-balance">${sum.balance}</strong> points. Ask ${esc(personName(r0.owner))} for a reward when you're ready.`
+      : `You have <strong id="reward-balance">${sum.balance}</strong> points to spend.`;
     const rewards = state.rewards.filter((r) => !r.deleted).sort((a, b) => a.cost - b.cost);
     $("#reward-grid").innerHTML = rewards.length ? rewards.map((r) => {
       const short = r.cost - sum.balance;
+      const action = iAmOwner() ? ""
+        : iAmPup() ? `<button class="${short > 0 ? "secondary" : "primary"} small" data-ask-reward="${esc(r.id)}" ${short > 0 ? "disabled" : ""} aria-label="Ask for ${esc(r.title)} (${r.cost} points)">${short > 0 ? `${short} to go` : "Ask for it"}</button>`
+        : `<button class="${short > 0 ? "secondary" : "primary"} small" data-redeem="${esc(r.id)}" ${short > 0 ? "disabled" : ""} aria-label="Redeem ${esc(r.title)} for ${r.cost} points">${short > 0 ? `${short} to go` : "Redeem"}</button>`;
       return `<article class="reward-card">
-        <div class="reward-top"><div class="reward-emoji" aria-hidden="true">${esc(r.emoji)}</div><button class="task-action" data-edit-reward="${esc(r.id)}" aria-label="Edit ${esc(r.title)}">Edit</button></div>
+        <div class="reward-top"><div class="reward-emoji" aria-hidden="true">${esc(r.emoji)}</div>${canManage() ? `<button class="task-action" data-edit-reward="${esc(r.id)}" aria-label="Edit ${esc(r.title)}">Edit</button>` : ""}</div>
         <h3>${esc(r.title)}</h3><p>${esc(r.description)}</p>
-        <div class="reward-foot"><span class="tag">${r.cost} points</span>
-        <button class="${short > 0 ? "secondary" : "primary"} small" data-redeem="${esc(r.id)}" ${short > 0 ? "disabled" : ""} aria-label="Redeem ${esc(r.title)} for ${r.cost} points">${short > 0 ? `${short} to go` : "Redeem"}</button></div>
+        <div class="reward-foot"><span class="tag">${r.cost} points</span>${action}</div>
       </article>`;
-    }).join("") : `<div class="empty">No rewards yet. Add one you both agree on.</div>`;
-    const redeemed = state.ledger.filter((e) => e.type === "redeem").sort((a, b) => b.at - a.at).slice(0, 20);
+    }).join("") : `<div class="empty">No rewards yet.${canManage() ? " Add one you both agree on." : ""}</div>`;
+    const person = C.pointsPerson(state);
+    const redeemed = state.ledger.filter((e) => e.type === "redeem" && C.forOf(e) === person).sort((a, b) => b.at - a.at).slice(0, 20);
     $("#redeem-history").innerHTML = redeemed.length
-      ? redeemed.map((e) => `<li><span>🎁 ${esc(e.title)}</span><span class="muted">${-e.points} pts · ${esc(memberName(e.by))} · ${esc(fmtWhen(e.at))}</span></li>`).join("")
+      ? redeemed.map((e) => `<li><span>🎁 ${esc(e.title)}</span><span class="muted">${-e.points} pts · ${e.for && e.for !== e.by ? "approved by " : ""}${esc(memberName(e.by))} · ${esc(fmtWhen(e.at))}</span></li>`).join("")
       : `<li class="muted">Nothing redeemed yet.</li>`;
   }
 
@@ -298,10 +376,13 @@
     "agreement-acknowledged": "acknowledged", "agreement-deleted": "removed the agreement",
     "consequence-given": "gave the consequence", "consequence-accepted": "accepted the consequence",
     "consequence-declined": "declined the consequence", "consequence-done": "finished the consequence",
-    "consequence-cancelled": "let go of the consequence"
+    "consequence-cancelled": "let go of the consequence",
+    "request-sent": "asked for", "request-approved": "approved", "request-declined": "declined",
+    "request-withdrawn": "withdrew the request", "points-deducted": "deducted"
   };
 
   function renderProgress(sum) {
+    $("#progress-title").textContent = iAmOwner() ? `${personName(R().pup)}'s progress` : "Progress snapshot";
     $("#stat-done").textContent = sum.completedTotal;
     $("#stat-points").textContent = sum.balance;
     $("#stat-open").textContent = sum.open;
@@ -315,7 +396,7 @@
     $("#week-chart").setAttribute("aria-label", "Tasks completed per day: " + sum.week.days.map((d) => `${d.date.toLocaleDateString([], { weekday: "long" })} ${d.count}`).join(", "));
     $("#week-compare").textContent = `${sum.week.count} completed and ${sum.week.points} points in the last 7 days (the week before: ${sum.lastWeek.count}).`;
     $("#month-summary").textContent = `This month so far: ${sum.month.count} completed, ${sum.month.points} points.`;
-    $("#badge-grid").innerHTML = C.badges(state, Date.now()).map((b) =>
+    $("#badge-grid").innerHTML = C.badges(state, Date.now(), C.pointsPerson(state)).map((b) =>
       `<div class="badge ${b.earned ? "earned" : ""}" aria-label="${esc(b.name)}: ${b.earned ? "earned" : "not yet"}. ${esc(b.hint)}"><span aria-hidden="true">${b.emoji}</span><strong>${esc(b.name)}</strong><small>${esc(b.hint)}</small></div>`).join("");
     const acts = state.activity.slice(-30).reverse();
     $("#activity-list").innerHTML = acts.length ? acts.map((a) =>
@@ -325,7 +406,7 @@
 
   function renderAll() {
     const sum = C.summary(state, Date.now());
-    renderHeader(sum); renderTasks(); renderRewards(sum); renderConnect(); renderAgreements(); renderProgress(sum); renderTogether();
+    renderHeader(sum); renderRequests(); renderTasks(); renderRewards(sum); renderConnect(); renderAgreements(); renderProgress(sum); renderTogether();
   }
 
   // ------------------------------------------------------------ tabs (WAI-ARIA tabs pattern)
@@ -354,6 +435,7 @@
   // ------------------------------------------------------------ tasks
 
   let editingTaskId = null;
+  let taskFromRequestId = null; // set while the owner turns a pup's task suggestion into a task
   const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   $("#weekday-picker").innerHTML = WEEKDAYS.map((d, i) => `<label class="chip-check"><input type="checkbox" value="${i}"><span>${d}</span></label>`).join("");
 
@@ -418,8 +500,9 @@
       showErrors(res.errors, { title: ["#task-title", "#err-title"], due: ["#task-due", "#err-due"], until: ["#task-until", "#err-until"], repeat: ["#task-repeat", "#err-until"], _: ["#task-title", "#err-title"] });
       return;
     }
-    toast(editingTaskId ? "Task updated" : "New task added 🐾");
-    editingTaskId = null;
+    if (!editingTaskId && taskFromRequestId) { C.answerRequest(state, taskFromRequestId, true, {}, ctx()); }
+    toast(editingTaskId ? "Task updated" : taskFromRequestId ? "Added from the request 🐾" : "New task added 🐾");
+    editingTaskId = null; taskFromRequestId = null;
     $("#task-dialog").close();
     save(); renderAll();
   });
@@ -524,6 +607,7 @@
 
   function renderConnect() {
     const now = Date.now();
+    $("#note-points-box").hidden = iAmPup();
     const people = [state.deviceId].concat(state.partner ? [state.partner.deviceId] : []);
     $("#checkin-people").innerHTML = people.map((id) => {
       const last = C.latestCheckin(state, id);
@@ -611,6 +695,7 @@
 
   const KIND_INFO = {
     rule: { title: "Rules and protocols", hint: "Counts only when both of you agree. Either of you can withdraw at any time." },
+    deduction: { title: "Point deductions", hint: "How many points the owner may take off at once, without asking, for a broken rule. Only works while the pup agrees, and never while either of you is paused or after a yellow or red check-in. At most 3 a day." },
     consequence: { title: "Agreed consequences", hint: "Something you both agree, in advance, can follow a broken rule. Only usable when both of you agree to it. The person receiving it can always decline." },
     limit: { title: "Hard limits", hint: "A firm no. It applies straight away, and only you can change or remove it." },
     "soft-limit": { title: "Soft limits", hint: "Only after talking it through first. Only you can change or remove it." },
@@ -638,7 +723,9 @@
     }
     const buttons = [];
     const myCurrent = st.agreed.includes(me);
-    if (a.kind === "consequence" && st.active && partnerId) buttons.push(`<button class="secondary small" data-give-consequence="${esc(a.id)}">Give</button>`);
+    const mayCorrect = partnerId && (R().mode !== "owner-pup" || iAmOwner());
+    if (a.kind === "consequence" && st.active && mayCorrect) buttons.push(`<button class="secondary small" data-give-consequence="${esc(a.id)}">Give</button>`);
+    if (a.kind === "deduction" && st.active && iAmOwner()) buttons.push(`<button class="secondary small" data-deduct="${esc(a.id)}">Deduct</button>`);
     if (shared) {
       buttons.push(myCurrent ? `<button class="task-action" data-agree="${esc(a.id)}" data-yes="0">Withdraw</button>` : `<button class="primary small" data-agree="${esc(a.id)}" data-yes="1">Agree</button>`);
     } else if (!mine && !myCurrent) {
@@ -649,6 +736,7 @@
       <h4>${esc(a.title)}</h4>
       ${a.details ? `<p class="agreement-details">${esc(a.details)}</p>` : ""}
       ${a.kind === "consequence" && a.points ? `<p class="task-meta">Costs ${a.points} pts when accepted</p>` : ""}
+      ${a.kind === "deduction" ? `<p class="task-meta">Up to ${a.points} pts per deduction</p>` : ""}
       <p class="task-meta">${esc(status)}${st.needsReview ? ` <span class="chip-soft">Time to review</span>` : a.reviewOn ? ` · review ${esc(C.parseDateKey(a.reviewOn) ? new Date(a.reviewOn + "T00:00").toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }) : a.reviewOn)}` : ""}</p>
       <div class="task-actions">${buttons.join("")}</div>
     </article>`;
@@ -716,7 +804,8 @@
     let hint = KIND_INFO[k].hint;
     if (C.SHARED_KINDS.includes(k) && editingAgreementId) hint += " Saving a change asks your partner to agree again.";
     $("#agreement-kind-hint").textContent = hint;
-    $("#agreement-points-row").hidden = k !== "consequence";
+    $("#agreement-points-row").hidden = k !== "consequence" && k !== "deduction";
+    $("#agreement-points-label").textContent = k === "deduction" ? "Most points one deduction can take (1–50)" : "Points it costs when accepted (0–50)";
   }
   $("#agreement-kind").addEventListener("change", syncKindHint);
   $("#add-agreement-open").addEventListener("click", () => openAgreementDialog(null));
@@ -790,6 +879,84 @@
     if (!res.ok) { $("#err-consequence").textContent = res.errors[0].message; return; }
     $("#consequence-dialog").close(); givingAgreementId = null;
     save(); renderAll(); toast("Given. Your partner can accept or decline ⚖️");
+  });
+
+  // ------------------------------------------------------------ requests
+
+  function openRequestDialog(kind, rewardId) {
+    const rewards = state.rewards.filter((r) => !r.deleted).sort((a, b) => a.cost - b.cost);
+    $("#request-reward").innerHTML = rewards.map((r) => `<option value="${esc(r.id)}">${esc(r.emoji)} ${esc(r.title)} (${r.cost} pts)</option>`).join("");
+    $("#request-kind").value = kind || "permission";
+    if (rewardId) $("#request-reward").value = rewardId;
+    $("#request-text").value = ""; $("#err-request").textContent = "";
+    syncRequestKind();
+    openDialog($("#request-dialog"));
+    $("#request-text").focus();
+  }
+  function syncRequestKind() {
+    const k = $("#request-kind").value;
+    $("#request-reward-row").hidden = k !== "reward";
+    $("#request-text-label").textContent = k === "reward" ? "Message (optional)" : k === "attention" ? "What would you like? (optional)" : k === "task" ? "Which task or change?" : "What would you like to do?";
+    $("#request-text").placeholder = k === "permission" ? "e.g. May I stay up until 11 tonight?" : k === "task" ? "e.g. Add a short walk every morning" : k === "attention" ? "e.g. Cuddles and a movie" : "";
+  }
+  $("#request-kind").addEventListener("change", syncRequestKind);
+  $("#request-open").addEventListener("click", () => openRequestDialog("permission"));
+  $("#request-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const res = C.sendRequest(state, { kind: $("#request-kind").value, rewardId: $("#request-reward").value, text: $("#request-text").value }, ctx());
+    if (!res.ok) { $("#err-request").textContent = res.errors[0].message; return; }
+    $("#request-dialog").close();
+    save(); renderAll(); toast(`Sent to ${memberName(res.request.to)} 🙋`);
+  });
+  document.addEventListener("click", async (e) => {
+    if (e.target.closest("#overview-requests")) { selectTab("tasks"); $("#request-panel").scrollIntoView({ block: "start" }); return; }
+    const ar = e.target.closest("[data-ask-reward]");
+    if (ar) { openRequestDialog("reward", ar.dataset.askReward); return; }
+    const b = e.target.closest("[data-request]");
+    if (!b) return;
+    const q = state.requests.find((x) => x.id === b.dataset.request && !x.deleted);
+    if (!q) return;
+    const act = b.dataset.act;
+    if (act === "withdraw") { if (C.withdrawRequest(state, q.id, ctx()).ok) { save(); renderAll(); toast("Withdrawn"); } return; }
+    if (act === "approve" && q.kind === "task") {
+      // Turn the suggestion into a real task: the owner checks the details first.
+      openTaskDialog(null);
+      taskFromRequestId = q.id;
+      $("#task-title").value = q.text.slice(0, 70);
+      return;
+    }
+    if (act === "approve" && q.kind === "reward" && !await ask(`Approve "${q.title}"?`, `This spends ${q.cost} of ${memberName(q.by)}'s points.`, "Approve")) return;
+    const res = C.answerRequest(state, q.id, act === "approve", {}, ctx());
+    if (!res.ok) { await ask("Couldn't approve", res.errors[0].message, "OK", { alertOnly: true }); return; }
+    save(); renderAll();
+    toast(act === "approve" ? (q.kind === "reward" ? `Approved. Enjoy, ${memberName(q.by)} 🎁` : "Approved 💞") : "Declined");
+  });
+  $("#task-dialog").addEventListener("close", () => { taskFromRequestId = null; });
+
+  // ------------------------------------------------------------ deductions
+
+  let deductingAgreementId = null;
+  document.addEventListener("click", async (e) => {
+    const d = e.target.closest("[data-deduct]");
+    if (!d) return;
+    const a = state.agreements.find((x) => x.id === d.dataset.deduct && !x.deleted);
+    if (!a) return;
+    const can = C.canDeduct(state, Date.now());
+    if (!can.ok) { await ask("Not right now", can.reason, "OK", { alertOnly: true }); return; }
+    deductingAgreementId = a.id;
+    const pup = R().pup;
+    $("#deduct-summary").textContent = `${a.title}: up to ${a.points} pts. ${personName(pup)} has ${C.foldLedger(state.ledger, pup).balance} pts.`;
+    $("#deduct-points").max = String(a.points); $("#deduct-points").value = "1";
+    $("#deduct-reason").value = ""; $("#err-deduct").textContent = "";
+    openDialog($("#deduct-dialog"));
+    $("#deduct-reason").focus();
+  });
+  $("#deduct-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const res = C.deductPoints(state, deductingAgreementId, { points: Number($("#deduct-points").value), reason: $("#deduct-reason").value }, ctx());
+    if (!res.ok) { $("#err-deduct").textContent = res.errors[0].message; return; }
+    $("#deduct-dialog").close(); deductingAgreementId = null;
+    save(); renderAll(); toast(`Deducted ${res.cost} pts`);
   });
 
   // ------------------------------------------------------------ settings
@@ -954,6 +1121,10 @@
     const body = $("#pair-body");
     const partnerMember = state.partner && state.members[state.partner.deviceId];
     $("#partner-pause").textContent = partnerMember && partnerMember.paused ? `${partnerMember.name} is taking a break right now. Their reminders are paused.` : "";
+    const rm = R();
+    $("#role-mode").textContent = !state.partner ? (state.profile.role === "solo" ? "Just you: you set up and do everything." : "Not paired yet: you can do everything until you pair.")
+      : rm.mode === "owner-pup" ? (iAmOwner() ? `You're the ${ownerWord().toLowerCase()}; ${personName(rm.pup)} is your ${pupWord().toLowerCase()}.` : `You're the ${pupWord().toLowerCase()}; ${personName(rm.owner)} is your ${ownerWord().toLowerCase()}.`)
+      : `You and ${state.partner.name} haven't chosen different roles, so you both have the same controls and your own points. Choose ${ownerWord()} on one phone and ${pupWord()} on the other.`;
     $$("#role-group label").forEach((l) => { const input = $("input", l); if (input && l.lastChild && l.lastChild.nodeType === 3) l.lastChild.textContent = " " + roleLabel(input.value); });
     if (!native) {
       body.innerHTML = `<p class="muted">Pairing works in the Android app. In a browser you can move data between devices with Export and Import backup in Settings.</p>`;
@@ -1058,7 +1229,8 @@
     const v = C.validateSyncPayload(obj);
     if (!v.ok) return { ok: false, error: v.errors[0] };
     if (state.partner && v.from !== state.partner.deviceId) return { ok: false, error: "unknown-device" };
-    const before = { alert: (C.partnerAlert(state, Date.now()) || {}).id, notes: new Set(state.notes.map((n) => n.id)), consequences: new Set(state.consequences.map((q) => q.id)) };
+    const before = { alert: (C.partnerAlert(state, Date.now()) || {}).id, notes: new Set(state.notes.map((n) => n.id)), consequences: new Set(state.consequences.map((q) => q.id)),
+      requests: new Map(state.requests.map((q) => [q.id, q.status])), ledger: new Set(state.ledger.map((x) => x.id)) };
     C.applyMerge(state, C.mergeShared(state, v.data), Date.now());
     announceIncoming(before);
     const pm = state.members[v.from];
@@ -1070,6 +1242,12 @@
   function announceIncoming(before) {
     const alert = C.partnerAlert(state, Date.now());
     if (alert && alert.id !== before.alert) { playSound("chime"); toast(alert.color === "red" ? `${memberName(alert.by)} called red. Please check in gently.` : `${memberName(alert.by)} checked in yellow.`); return; }
+    const asked = state.requests.filter((q) => !q.deleted && q.to === state.deviceId && q.status === "pending" && !before.requests.has(q.id));
+    if (asked.length) { playSound("chime"); toast(`🙋 ${memberName(asked[asked.length - 1].by)} asked: ${C.requestLabel(asked[asked.length - 1])}`); return; }
+    const answered = state.requests.filter((q) => !q.deleted && q.by === state.deviceId && before.requests.get(q.id) === "pending" && (q.status === "approved" || q.status === "declined"));
+    if (answered.length) { const q = answered[answered.length - 1]; playSound("chime"); toast(`${q.status === "approved" ? "✅ Approved" : "Declined"}: ${C.requestLabel(q)}`); return; }
+    const taken = state.ledger.filter((x) => x.id.startsWith("l-d-") && x.for === state.deviceId && !before.ledger.has(x.id));
+    if (taken.length) { const x = taken[taken.length - 1]; toast(`${x.title} (${x.points} pts)`); return; }
     const given = state.consequences.filter((q) => !q.deleted && q.to === state.deviceId && q.status === "pending" && !before.consequences.has(q.id));
     if (given.length) { playSound("chime"); toast(`⚖️ ${memberName(given[given.length - 1].by)} gave you a consequence. See Agreements.`); return; }
     const fresh = state.notes.filter((n) => !n.deleted && n.by !== state.deviceId && !before.notes.has(n.id));
