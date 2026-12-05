@@ -1,610 +1,497 @@
 # Pup Tracker — Claude Project Handoff & Test Plan
 
-**Document purpose:** Give Claude (or another developer) a complete, accurate handoff for continuing the Pup Tracker Android project, understanding its current implementation, identifying defects, and testing it without assuming features exist when they do not.
+**Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.1 source project  
-**Package/application ID:** `com.puptracker.app`  
-**Android namespace:** `com.puptracker.app`  
-**Version:** `1.0.0` (`versionCode 1`)  
-**Language mix:** Java (Android shell), HTML, CSS, vanilla JavaScript  
-**Current architecture:** Native Android `WebView` wrapper around a local web app  
-**Build status:** Android Studio project files exist; an APK has not yet been built or verified  
-**Data model:** Local-only browser `localStorage`; no server or multi-device synchronization  
-**Primary design direction:** Dark purple / pink puppy-themed routine tracker with playful, accessible, positive reinforcement
+**Project snapshot:** v1.1.0 (`versionCode 2`)
+**Package/application ID:** `com.puptracker.app` (namespace is the same)
+**Language mix:** Java (Android shell, reminders, LAN sync), HTML, CSS, vanilla JavaScript (ES2017)
+**Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
+**Build status:** builds from the command line with the included Gradle wrapper. Debug and release (R8-minified) APKs are produced. Lint is clean. Tested on API 35 and API 33 emulators.
+**Data model:** local-first. State lives in WebView `localStorage` (`pup_state_v2`). Optional direct phone-to-phone sync runs over the local Wi-Fi network. There is no server.
+**Design direction:** dark purple/pink puppy-themed routine tracker with playful, accessible, positive reinforcement.
 
 ---
 
 ## 1. Project goals and product boundaries
 
-Pup Tracker is a mobile-first routine and task tracker with a puppy-themed visual style. The intended product direction includes:
+Pup Tracker is a mobile-first routine and task tracker with a puppy-themed visual style:
 
-- A task organizer who can create and schedule tasks.
-- A participant who can see tasks, complete them, and track progress.
-- Due dates and reminders.
-- Recurring tasks.
-- Points and a customizable reward catalog.
-- Puppy-themed visual customization, badges, sounds, and profile decorations.
-- Eventually, separate accounts and secure synchronization between two Android devices.
-
-The current codebase is only the first local prototype. Do not describe it as a completed shared service.
+- An **organizer** who usually creates and schedules tasks, and a **participant** who completes them. Roles only change labels; both people can always add, edit, pause or remove tasks.
+- Due dates, reminders and repeating tasks.
+- Points, a user-editable reward catalog and a redemption history.
+- Puppy avatar, collar colour, themes, sound packs and badges.
+- Optional pairing of two Android phones.
 
 ### Product safety and consent requirements
 
-Keep the application focused on voluntary, mutually agreed routines, positive reinforcement, and ordinary accountability. Both participants should be able to pause participation and renegotiate or remove tasks. Avoid features that expose private task or relationship information to third parties.
+The app focuses on voluntary, mutually agreed routines, positive reinforcement and ordinary accountability. The product enforces this, not just the documentation:
 
-If a future shared version is built, include clear consent and privacy controls in the product design, not merely in documentation.
+- Each person can **pause their own participation**. This stops their reminders and shows the partner a gentle "taking a break" note. Only that person can resume.
+- Each person can **unlink** at any time without the other's permission. Each phone keeps its own copy of the data.
+- Copy avoids shaming. Missed tasks are labelled "Earlier", and the footer reminds users that tasks are agreements, not punishments.
+- Notification text is **generic by default**, so task titles don't appear on the lock screen unless the user opts in.
+- No analytics, no third-party SDKs and no cloud backup. Nothing leaves the phone except the encrypted sync traffic, which goes directly to the paired phone on the local network.
 
 ---
 
 ## 2. Repository structure
 
-Current project layout:
+The project sits in the `PupTracker/` folder of the `SynthNest/PupTracker` repository.
 
 ```text
-PupTrackerAndroid/
+PupTracker/
+├── build.gradle                  # AGP 8.7.3
 ├── settings.gradle
-├── build.gradle
 ├── gradle.properties
+├── gradlew, gradlew.bat, gradle/wrapper/   # Gradle 8.9 wrapper
+├── package.json                  # `npm test` → node --test (no dependencies)
+├── tests/core.test.js            # 35 Node tests for js/core.js
 ├── README.md
+├── CLAUDE_HANDOFF_AND_TEST_PLAN.md
 └── app/
-    ├── build.gradle
+    ├── build.gradle              # SDK 23–35, R8 for release, optional signing, lint config
+    ├── proguard-rules.pro        # keeps @JavascriptInterface bridge methods
     └── src/
-        └── main/
-            ├── AndroidManifest.xml
-            ├── assets/
-            │   ├── index.html
-            │   ├── styles.css
-            │   └── app.js
-            ├── java/
-            │   └── com/puptracker/app/
-            │       ├── MainActivity.java
-            │       ├── ReminderReceiver.java
-            │       └── BootReceiver.java
-            └── res/
-                └── values/
-                    └── styles.xml
+        ├── main/
+        │   ├── AndroidManifest.xml
+        │   ├── assets/
+        │   │   ├── index.html    # UI markup, CSP, dialogs
+        │   │   ├── styles.css
+        │   │   └── js/
+        │   │       ├── boot-check.js  # ES5: shows "update WebView" if the app can't start
+        │   │       ├── core.js        # pure logic (no DOM): state, ledger, recurrence, reminders, validation, backup, sync merge
+        │   │       └── app.js         # UI controller + native bridge glue
+        │   ├── java/com/puptracker/app/
+        │   │   ├── MainActivity.java          # WebView setup, bridge, file picker, insets, back handling
+        │   │   ├── ReminderScheduler.java     # alarm set/replace/cancel, snooze, persisted reminder set
+        │   │   ├── ReminderReceiver.java      # builds the notification (channel, privacy, actions)
+        │   │   ├── ReminderActionReceiver.java# Done / Snooze notification actions
+        │   │   ├── BootReceiver.java          # restores alarms after reboot / app update
+        │   │   └── sync/
+        │   │       ├── SyncCrypto.java        # pairing codes, PBKDF2-HMAC-SHA256, AES-256-GCM
+        │   │       ├── SyncProtocol.java      # framed pairing + sync protocol (pure Java, unit-tested)
+        │   │       └── LanSync.java           # sockets, mDNS discovery, Android Keystore key wrapping
+        │   └── res/  (values, values-v31 splash, drawable + mipmap vector/adaptive icons, xml/data_extraction_rules.xml)
+        ├── test/java/com/puptracker/app/sync/SyncProtocolTest.java   # 12 JVM tests
+        └── androidTest/java/com/puptracker/app/
+            ├── WebUiTest.java       # 12 instrumentation tests (UI via evaluateJavascript)
+            └── ReminderTest.java    # 6 instrumentation tests (alarms, boot restore, actions)
 ```
 
-There are no automated tests, backend files, database migrations, image assets, or Gradle wrapper scripts in the current project.
+Git ignores the following, which must never be committed: `build/`, `.gradle/`, `local.properties`, `keystore.properties`, `*.jks`/`*.keystore`, `*.apk`/`*.aab` and `node_modules/`.
 
 ### File responsibilities
 
 | File | Responsibility |
 |---|---|
-| `settings.gradle` | Configures plugin and dependency repositories; includes `:app`. |
-| Root `build.gradle` | Declares Android Gradle Plugin version `8.7.3`. |
-| `gradle.properties` | AndroidX and Gradle JVM settings. |
-| `app/build.gradle` | Android application configuration, SDK levels, app ID and version. |
-| `AndroidManifest.xml` | App declaration, activity, notification permission, and broadcast receivers. |
-| `MainActivity.java` | Creates the WebView, enables JavaScript/local storage, loads bundled HTML, and exposes the JavaScript bridge. |
-| `ReminderReceiver.java` | Builds and displays a local Android notification when an alarm fires. |
-| `BootReceiver.java` | Declared for device boot, but currently empty; it does not restore alarms. |
-| `assets/index.html` | App structure, tabs, task form, reward shelf, progress and settings views. |
-| `assets/styles.css` | Responsive dark purple/pink UI styling. |
-| `assets/app.js` | Task state, local persistence, rendering, recurring task creation, clicker, backup import/export, and bridge calls. |
-| `res/values/styles.xml` | Native Android theme and system bar colors. |
+| `js/core.js` | Single source of truth for business rules. Loaded as `window.PupCore` in the app and through `require` in Node tests. No DOM, no bridge calls. |
+| `js/app.js` | Rendering, dialogs, event handling, sounds, persistence calls and the native bridge. Exposes `window.PupApp` (`onNative`, `handleBack`, `handleSyncRequest`) for Java. |
+| `MainActivity.java` | Creates a hardened WebView, injects the bridge, handles the file picker, edge-to-edge insets, the back button and lifecycle. Forwards native events to JS. |
+| `ReminderScheduler.java` | Receives the **full** reminder set from JS and replaces all alarms. Validates every entry. Persists the set for boot restore. |
+| `LanSync.java` | Local TCP server/client, NSD (mDNS) discovery, pairing state, and the Keystore-wrapped shared key. |
 
 ---
 
-## 3. Current build configuration
+## 3. Build configuration
 
-`app/build.gradle` currently uses:
-
-- Android Gradle Plugin: `8.7.3`
-- `compileSdk`: `35`
-- `targetSdk`: `35`
-- `minSdk`: `23`
-- `applicationId`: `com.puptracker.app`
-- `versionCode`: `1`
-- `versionName`: `1.0.0`
-
-There are no third-party Android dependencies.
-
-### Build environment requirements
-
-Use a current Android Studio installation compatible with Android Gradle Plugin 8.7.3, a compatible JDK (normally JDK 17 for this AGP generation), and Android SDK Platform 35.
-
-The original development environment used to create the project did not have Android SDK, Gradle, `adb`, or `sdkmanager` installed. Therefore, APK compilation and device execution have not been verified.
+- Android Gradle Plugin `8.7.3` and Gradle `8.9` (wrapper), with JDK 17.
+- `compileSdk 35`, `targetSdk 35`, `minSdk 23`.
+- `versionCode 2`, `versionName 1.1.0`.
+- The release build uses `minifyEnabled true` and `shrinkResources true` (R8). Signing is optional, read from an untracked `keystore.properties`.
+- Lint uses `abortOnError true` and `checkReleaseBuilds true`. `GradleDependency` is disabled because test-library versions are pinned on purpose.
+- **The shipped app has no third-party dependencies.** Only test code uses JUnit 4.13.2 and AndroidX Test (runner 1.6.2, rules 1.6.1, core 1.6.1, ext-junit 1.2.1).
 
 ### Build steps
 
-1. Open the `PupTrackerAndroid` directory in Android Studio.
-2. Allow Gradle sync to complete.
-3. Install Android SDK Platform 35 if prompted.
-4. Resolve any Gradle/JDK compatibility prompt using Android Studio's supported JDK.
-5. Run **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-6. Confirm the debug APK appears at:
+```bash
+npm test                                   # Node ≥18
+./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease
+./gradlew connectedDebugAndroidTest        # with an emulator/device attached
+```
 
-   `app/build/outputs/apk/debug/app-debug.apk`
+Build outputs:
+- Debug APK: `app/build/outputs/apk/debug/app-debug.apk` (about 114 KB)
+- Release APK: `app/build/outputs/apk/release/app-release-unsigned.apk` (about 66 KB). It is `app-release.apk` when `keystore.properties` exists.
 
-7. Install on a physical Android device or emulator and perform the test plan below.
-
-There is currently no Gradle wrapper (`gradlew`). Add one through Android Studio or a compatible Gradle installation if reproducible command-line builds are needed. Do not invent a wrapper distribution version without checking AGP compatibility.
+To build in Android Studio, open the `PupTracker` folder and run **Build → Build APK(s)**.
 
 ---
 
-## 4. Current functionality — what actually exists
+## 4. Functionality — what actually exists
 
-### 4.1 Main dashboard
+### 4.1 Navigation
+- Five tabs: **Tasks, Rewards, Progress, Together, Settings**. They use the ARIA tablist pattern with arrow-key support.
+- The system back button closes an open dialog first, then returns to the Tasks tab, then leaves the app.
+- Rotation doesn't recreate the activity because `configChanges` is set.
+- Edge-to-edge insets are handled. This is required on Android 15, and the v1 header drew under the status bar there.
 
-The UI includes four tabs:
+### 4.2 Tasks
+- Add, edit and delete tasks through a modal dialog with focus management.
+- Fields: title (required, up to 80 characters), due date and time (required, validated), points (0–1000 integer), note (up to 300 characters) and repeat.
+- Everything is rendered with `textContent` or escaped templates. An HTML-like title shows as text.
+- Open tasks are sorted by due time. Overdue tasks are labelled "Earlier".
+- Completed items are in a collapsible "Completed (n)" section.
+- Deleting is a soft delete (a tombstone). Points already earned stay in the ledger.
 
-- Tasks
-- Rewards
-- Progress
-- Settings
+### 4.3 Completion and points (ledger)
+- `ledger[]` is append-only, with entries of type `complete`, `reopen`, `redeem` or `adjust`.
+- Balance, total earned and history come from `foldLedger`.
+- A duplicate completion of the same task occurrence is ignored, whether from a double tap, a notification action plus a tap, or both partners completing it offline.
+- Reopening a task reverses exactly the points that were awarded.
+- Editing the points of a completed task does not change history.
 
-The top dashboard displays a greeting, completed task count, total task count, and a progress bar.
+### 4.4 Repeats
+- Types:
+  - `daily` (every N days)
+  - `weekdays` (Monday to Friday)
+  - `weekly` (chosen weekdays, every N weeks)
+  - `monthly` (every N months, with the day clamped to the month's length, e.g. Jan 31 → Feb 28/29)
+- Any repeat can have an end date.
+- Due times are *floating local wall-clock times*, and date arithmetic uses civil dates. An 08:00 task stays at 08:00 across DST changes.
+- Completing a task creates exactly one next occurrence with the same `seriesId`. Occurrences are de-duplicated by `seriesId + due`.
+- Completing late jumps to the next slot after now rather than creating a backlog.
 
-### 4.2 Task creation
+### 4.5 Rewards
+- A user-editable catalog (title, emoji, cost) where rewards can be added, edited and deleted.
+- Redeeming requires enough balance and asks for confirmation. Redemptions appear in the Progress history.
 
-The task dialog currently supports:
+### 4.6 Progress
+- Current and best streak, a "This week" chart, totals and badges (first task, streaks, point milestones, first reward and others).
+- A recent activity history.
 
-- Task title (required, maximum 70 characters).
-- Due date and time (`datetime-local`).
-- Points (clamped in JavaScript to 0–100).
-- Recurrence: none, daily, weekly.
-- Optional note (maximum 180 characters).
+### 4.7 Personalization and sound
+- Name, avatar, collar colour, four themes (berry, lilac, mint, honey) and completion sounds (off, soft clicker, chime, pop) with a volume setting.
+- All sounds share a single `AudioContext`.
 
-New tasks are stored locally and rendered in due-date order.
+### 4.8 Reminders and notifications
+- `computeReminders(state, now)` in core.js decides what to schedule:
+  - It covers open, non-deleted tasks due within 400 days, up to 200 entries.
+  - It applies the lead time (0, 5, 10, 15, 30, 60 or 120 minutes, or 1 day).
+  - Quiet hours move a reminder to the end of the quiet window.
+  - Privacy: generic text (the default) or the task title.
+  - Pausing yields no reminders.
+- After every change, JS sends the whole set to `setReminders`. `ReminderScheduler` then cancels every alarm that is no longer in the set and sets the rest. Editing, completing, deleting, importing and pausing are therefore all handled by one code path.
+- The alarm's identity is the intent data URI `puptracker://reminder/<id>`.
+- Alarms use `setAndAllowWhileIdle`, which is inexact. Because of that, no `SCHEDULE_EXACT_ALARM` permission is needed.
+- `BootReceiver` restores alarms on `BOOT_COMPLETED` and `MY_PACKAGE_REPLACED`.
+- The notification channel is `pup_task_reminders` (default importance, lock-screen visibility private). A generic public version is used for the lock screen.
+- Actions:
+  - **Done** queues a completion that JS applies once on the next resume.
+  - **Snooze 15 min** reschedules natively.
+- Permission:
+  - On Android 13+ the app asks once on first run.
+  - If the user denies, the app keeps working and Settings shows the state with a button to the system notification settings.
+  - If notifications are blocked, `ReminderReceiver` checks this and skips posting.
 
-### 4.3 Task editing and deletion
+### 4.9 Persistence and migration
+- State is stored under `localStorage["pup_state_v2"]` with `schemaVersion 2`.
+- On first run, the v1 keys (`pup_tasks`, `pup_settings`, `pup_points`) are migrated to v2. The aggregate v1 points become one `adjust` ledger entry. The v1 keys are left in place.
+- A corrupt saved state is kept under a `pup_state_corrupt_*` key and the app starts fresh instead of crashing.
 
-Tasks can be edited or deleted from the task list.
+### 4.10 Backup and restore
+- Export uses the Android `ACTION_CREATE_DOCUMENT` file picker (the browser preview downloads instead). The format is `pup-tracker-backup-v2`.
+- Import uses `ACTION_OPEN_DOCUMENT`, with a 10 MB limit.
+- `parseBackup` validates every field (types, ranges, ids, dates and ledger references). It is all-or-nothing: an invalid file changes nothing and lists the first problems.
+- A confirmation dialog shows what will be replaced. v1 backups are accepted and migrated.
 
-Deletion uses a browser confirmation dialog. Editing updates the task object and attempts to reschedule its reminder.
+### 4.11 Together (optional pairing; Phase 2)
+See §6 for the design decision and §7 for the security model.
+- **Pairing:**
+  1. Phone A shows a code and its Wi-Fi address.
+  2. Phone B enters both.
+  3. The phones derive a pairing key and exchange a random 256-bit shared key, encrypted.
+  4. Each phone wraps the shared key with a non-exportable Android Keystore AES key.
+- **Sync:**
+  - Runs automatically about 4 s after any change while paired, or when the user taps **Sync now**.
+  - The phones exchange encrypted payloads and both merge with the same deterministic rules, so they converge.
+- **Discovery:** NSD/mDNS (`_puptracker._tcp`) finds the partner's current address. The address can also be typed by hand as `ip[:port]`.
+- **Pause:** shared through member records. The partner sees "<name> is taking a break".
+- **Unlink:** either side can unlink. This deletes the key and stops the server immediately.
 
-Potential issue to inspect: when an edited task's due time changes, the old Android alarm is not explicitly cancelled before a new alarm is scheduled. The same `PendingIntent` identity should normally update the existing alarm because the task ID is unchanged, but verify this on-device.
+---
 
-### 4.4 Completion and points
+## 5. Data model (v2)
 
-Checking a task as complete:
-
-1. Sets `done = true`.
-2. Adds its point value to the local earned-points total.
-3. Plays a short synthesized clicker tone if enabled.
-4. Cancels its pending reminder through the Android bridge.
-5. Creates the next occurrence if the task is daily or weekly.
-6. Saves local state and rerenders the UI.
-
-Unchecking a completed task:
-
-1. Sets `done = false`.
-2. Subtracts its points, with a floor of zero.
-3. Attempts to schedule its reminder again.
-4. Saves and rerenders.
-
-Important behavior to review: points are a single aggregate value, not a transaction ledger. If a user edits a completed task's point value, deletes a completed task, or imports unusual data, historical totals can become inconsistent. A robust future version should calculate points from immutable completion records rather than mutating one aggregate counter.
-
-### 4.5 Recurrence
-
-A completed daily task creates a new task one calendar day after the previous due date. A completed weekly task creates a new task seven calendar days after the previous due date.
-
-The completed occurrence remains in the task list and the new occurrence is appended.
-
-Recurrence is completion-driven. It does **not** automatically create a new task when a deadline passes. It also does not support monthly schedules, weekdays, custom intervals, end dates, or time-zone-aware recurrence rules.
-
-Review daylight-saving transitions and local date handling. The current implementation uses JavaScript `Date` parsing and local date formatting, which needs explicit tests around DST boundaries.
-
-### 4.6 Clicker
-
-The clicker is generated using the Web Audio API. It is a short oscillator tone, not a packaged audio asset. It is optional in settings.
-
-Test browser/WebView audio support and verify the tone is not excessively loud or startling. Consider adding volume and sound selection controls, with sound off by default if users prefer.
-
-### 4.7 Android notifications
-
-The JavaScript app calls the `AndroidBridge` interface:
-
-- `requestNotifications()`
-- `scheduleReminder(id, title, timeMillis)`
-- `cancelReminder(id)`
-
-`MainActivity` implements the bridge and schedules an `AlarmManager` alarm using `setAndAllowWhileIdle`. `ReminderReceiver` displays a notification in channel `pup_task_reminders`.
-
-The app requests `POST_NOTIFICATIONS` permission on Android 13+.
-
-Limitations and issues:
-
-- Exact alarm delivery is not guaranteed; `setAndAllowWhileIdle` is inexact and subject to Android battery/background policies.
-- The code does not check whether notifications are enabled before scheduling.
-- Permission request and alarm scheduling can happen close together; test denial and later grant.
-- The receiver's notification content uses the task title.
-- `BootReceiver` is empty, so alarms are not restored after reboot.
-- There is no notification action to complete or snooze a task.
-- There is no dedicated reminder lead-time setting. The current alarm is scheduled for the due timestamp itself, not before the deadline, despite the UI label saying reminders are before deadlines. Fix the wording or implement configurable lead time.
-- The manifest currently declares `RECEIVE_BOOT_COMPLETED`, but no restoration logic exists.
-- Android 12+ exact alarm permission is not requested. Do not add exact-alarm access without evaluating whether exact timing is truly required and reviewing current Play policy requirements.
-
-### 4.8 Local persistence
-
-The app stores data using WebView `localStorage`:
-
-- `pup_tasks`
-- `pup_settings`
-- `pup_points`
-
-This means data belongs to the app's local WebView storage on one device. It is not shared, encrypted application-level storage, or a server backup.
-
-### 4.9 Backup and restore
-
-Settings supports:
-
-- Exporting a JSON backup.
-- Importing a JSON backup after confirmation.
-- Resetting demo data.
-
-Backup format identifier:
-
-`pup-tracker-backup-v1`
-
-Shape:
-
-```json
+```js
 {
-  "format": "pup-tracker-backup-v1",
-  "exportedAt": "ISO-8601 timestamp",
-  "tasks": [],
-  "settings": {},
-  "earned": 0
+  schemaVersion: 2,
+  deviceId: "d-…",                        // random per install
+  profile:  { name, role: "solo"|"organizer"|"participant", avatar, collar, theme },
+  settings: { sound, volume, notifications, leadMinutes, quietEnabled, quietStart, quietEnd,
+              notificationPrivacy: "generic"|"detailed", paused, pausedAt },
+  tasks: [{ id, seriesId, title, due: "YYYY-MM-DDTHH:MM", points, note,
+            repeat: { freq: "none"|"daily"|"weekdays"|"weekly"|"monthly", interval, days: [0-6], until },
+            createdAt, updatedAt, updatedBy, deleted }],
+  ledger:  [{ id, at, by, type: "complete"|"reopen"|"redeem"|"adjust", taskId?, due?, points, rewardId?, note? }],
+  rewards: [{ id, title, emoji, cost, description, updatedAt, updatedBy, deleted }],
+  activity:[{ id, at, by, type, ref, text }],
+  members: { [deviceId]: { name, role, avatar, paused, updatedAt } },
+  partner: null | { deviceId, name, role, pairedAt }
 }
 ```
 
-The import code currently checks only the format string and that `tasks` is an array. It does not validate individual task objects, task ID uniqueness, due-date validity, point ranges, string lengths, settings types, or imported content. Add strict schema validation before treating backup import as robust.
+A task is complete when the ledger folds to "completed" for that task and occurrence. Completion is never only a mutable boolean.
+
+The starter tasks and rewards use fixed ids (`t-starter-*` and `r-starter-*`), so two freshly installed phones don't duplicate them when paired.
 
 ---
 
-## 5. Data model
+## 6. Phase 2 backend decision: Supabase vs Firebase vs direct LAN sync
 
-Current task objects are approximately:
+The original plan asked for an evaluation of Supabase and Firebase. Both were evaluated:
 
-```json
-{
-  "id": 1733333333333,
-  "title": "Morning routine",
-  "due": "2026-12-04T08:00",
-  "points": 10,
-  "note": "Start the day gently.",
-  "repeat": "daily",
-  "done": false
-}
-```
+| | Supabase | Firebase | Direct LAN sync (chosen) |
+|---|---|---|---|
+| Accounts and recovery | Built-in auth (email, OAuth) | Built-in auth | Not needed. The pairing code is the trust ceremony. |
+| Realtime sync | Postgres changes / Realtime | Firestore listeners | When both apps are open on the same Wi-Fi |
+| Authorization | Row-level security policies | Security rules | Only the two phones holding the key |
+| Export and deletion | SQL / API | Console / API | Already local: backup export and Unlink |
+| Cost and operations | Free tier, then paid; a project to run | Free tier, then paid; Google project | Free, nothing to operate |
+| Third parties | Supabase (data held off-device) | Google (data held off-device) | None |
+| Works away from home | Yes | Yes | No. Same network only. |
 
-Expected values:
+**Decision:** the project owner explicitly asked for no third-party services ("free to use and local"). Supabase and Firebase were therefore **rejected**, and Phase 2 is a direct, end-to-end encrypted phone-to-phone sync on the local network.
 
-- `id`: currently numeric timestamp-based ID.
-- `title`: string.
-- `due`: local datetime string in `YYYY-MM-DDTHH:mm` format.
-- `points`: integer from 0 to 100 under normal UI creation.
-- `note`: string.
-- `repeat`: `none`, `daily`, or `weekly`.
-- `done`: boolean.
+The trade-off is that partners only sync when both apps are open on the same Wi-Fi. Internet-wide sync would require a server, either self-hosted or third-party, and that decision belongs to the owner.
 
-Settings currently resemble:
+The proposed logical entities map onto the local model:
+- `tasks` and `task_occurrences` become `tasks`, linked by `seriesId`.
+- `task_completions` and `reward_redemptions` become `ledger`.
+- `reward_catalog` becomes `rewards`.
+- `activity_events` becomes `activity`.
+- `group_members` becomes `members` and `partner`.
+- `invitations` become single-use pairing codes.
+- `consent_preferences` become `settings.paused` and `notificationPrivacy`.
 
-```json
-{
-  "name": "Pup",
-  "clicker": true,
-  "notifications": true
-}
-```
-
-Current state is intentionally small and should be migrated to a more formal schema before a backend is introduced.
+### Merge rules (`mergeShared` in core.js)
+- **tasks** and **rewards:** last writer wins per `id`, using `(updatedAt, updatedBy)`. Deletions are tombstones, so they propagate. Duplicate routine occurrences (same `seriesId + due`, different id) are collapsed deterministically.
+- **ledger** and **activity:** union by `id`, sorted deterministically. Duplicate completions of one occurrence are ignored when folding.
+- **members:** last writer wins per device. Each phone only writes its own member record, so nobody can un-pause the other person.
+- Both phones run the same pure function on the union, so they converge. Unit tests cover this, and §13 records it on two emulators.
 
 ---
 
-## 6. Known defects, risks, and engineering tasks
+## 7. Security and privacy (status of each requirement)
 
-Claude should verify and address these rather than assuming they are already fixed.
+| # | Requirement | Status |
+|---|---|---|
+| 1 | No privileged secrets in the APK or JS | ✅ There are none. The pairing key is derived per pairing, and the shared key lives only in Keystore-wrapped preferences. |
+| 2 | Trusted authentication and authorization | ✅ for the LAN design. Only a phone that holds the 256-bit shared key can sync. Pairing requires the single-use code. |
+| 3 | A participant only accesses groups they joined | ✅ A phone has at most one partner. Payloads from any other device id are rejected (`unknown-device`). |
+| 4 | Organizer can't reach unrelated accounts | ✅ There are no accounts. Roles are labels only. |
+| 5 | Invitation tokens random, single-use and expiring | ✅ 12 characters from a 32-symbol alphabet (60 bits) via `SecureRandom`. Valid for 10 minutes, single use, invalidated after 5 wrong attempts. Stretched with PBKDF2-HMAC-SHA256 (120k iterations) and the host's random nonce. |
+| 6 | No task data to analytics | ✅ No analytics or third-party SDKs. The WebView has `setBlockNetworkLoads(true)`, and CSP `connect-src 'none'`. |
+| 7 | Generic or configurable lock-screen notifications | ✅ Generic by default, channel visibility private, and a generic public version. |
+| 8 | Export and deletion | ✅ Backup export, Unlink, and Settings → Reset. Android cloud and device-transfer backup are disabled (`allowBackup=false` plus `dataExtractionRules`). |
+| 9 | Validate all data where it is trusted | ✅ Backups and sync payloads are fully validated (`validateData` / `validateSyncPayload`) before merging. Native code validates every bridge argument (id regex, time window, counts, sizes, file names). |
+| 10 | Audit trail in shared mode | ✅ The `activity` log (created, edited, completed, deleted, redeemed, paused, paired, unlinked, with device id) syncs between partners. |
+| 11 | Pause, leave and revoke understandable | ✅ "Take a break" card, the Unlink button, and Cancel on a pairing code. Plain-language copy. |
+| 12 | No arbitrary remote content in the bridged WebView | ✅ Assets only. Non-asset requests get a 403 from `shouldInterceptRequest`. Navigation outside the asset root is blocked. File and content access is off. The bridge checks the `pageTrusted` flag on every call. |
 
-### Priority 0 — build and launch
-
-- [ ] Run Gradle sync in Android Studio.
-- [ ] Build a debug APK.
-- [ ] Install and launch on an emulator.
-- [ ] Install and launch on at least one physical Android device.
-- [ ] Verify WebView loads `file:///android_asset/index.html`.
-- [ ] Verify localStorage persists after force-stop and relaunch.
-- [ ] Verify system back button behavior.
-- [ ] Verify no runtime crashes or JavaScript console errors.
-
-### Priority 1 — functional correctness
-
-- [ ] Fix reminder label or implement a configurable reminder lead time.
-- [ ] Ensure edited deadlines replace existing alarms correctly.
-- [ ] Cancel alarms when tasks are deleted.
-- [ ] Cancel/reschedule reminders correctly on import and reset.
-- [ ] Decide how reminders behave when notification permission is denied.
-- [ ] Handle task IDs robustly; avoid random timestamp collisions.
-- [ ] Validate imported backup data.
-- [ ] Ensure duplicate task completion events cannot award points twice.
-- [ ] Decide how editing/deleting completed tasks affects points.
-- [ ] Fix recurrence edge cases, especially completion after the due date.
-- [ ] Verify recurring task generation cannot create duplicate next occurrences.
-- [ ] Handle invalid or missing dates safely.
-- [ ] Consider a proper completion history/ledger instead of aggregate points.
-- [ ] Add accessible labels and keyboard/focus behavior to dialogs and controls.
-
-### Priority 2 — Android reliability
-
-- [ ] Implement boot restoration if alarms are expected to survive reboot.
-- [ ] Test notification permission denial and re-enabling in Android settings.
-- [ ] Test Android 12, 13, 14, and 15+ behavior where possible.
-- [ ] Verify notification channel settings.
-- [ ] Test Doze/battery optimization behavior.
-- [ ] Verify alarm replacement semantics with `PendingIntent`.
-- [ ] Ensure native bridge methods validate arguments and do not accept unsafe values.
-- [ ] Review WebView settings and disable unnecessary capabilities.
-- [ ] Add app icon, adaptive icon, splash screen, and proper release metadata.
-- [ ] Add a Gradle wrapper for reproducible builds.
-
-### Priority 3 — product and backend
-
-- [ ] Design organizer and participant roles.
-- [ ] Design secure invitation/pairing flow.
-- [ ] Select a backend (evaluate Supabase and Firebase rather than committing blindly).
-- [ ] Add authentication and account recovery.
-- [ ] Define database schema and authorization policies.
-- [ ] Add real-time task synchronization.
-- [ ] Add shared completion history.
-- [ ] Add conflict resolution for simultaneous edits.
-- [ ] Add data export and account deletion.
-- [ ] Add explicit pause/leave controls.
-- [ ] Add user-configurable reward catalog and point costs.
-- [ ] Add achievement badges and optional profile customization.
-- [ ] Add recurring schedule options with timezone-aware rules.
+### Sync transport details
+- TCP on port 47391. If that port is busy, the OS picks a free one.
+- Only private, link-local or loopback IPv4 peers are accepted (loopback only in debug builds). Both the client target and the server's remote address are checked.
+- Frames are length-prefixed with a 16 MB maximum.
+- Every frame after the hello is AES-256-GCM with a random 96-bit IV. The associated data binds the message type and the server's nonce, which stops replay across sessions.
+- `PBKDF2` is implemented by hand because API 23–25 don't provide `PBKDF2WithHmacSHA256`. It is verified against the RFC 7914 test vector and the JDK implementation.
+- **Not protected against:** someone who learns the 12-character code while it is on screen and races the real partner on the same network. Mitigations: the code is single use, valid for 10 minutes, limited to 5 attempts, and the screen asks the user to keep it private. An attacker on the network can also see that two phones are talking and the traffic sizes, but not the content.
 
 ---
 
-## 7. Security and privacy requirements
+## 8. Testing strategy (as implemented)
 
-These are required design constraints for any shared or production version:
+**A. JavaScript unit tests.** `tests/core.test.js` uses Node's built-in runner with no dependencies. It pins `TZ=America/New_York` so DST cases are deterministic. It covers:
+- dates and validation
+- CRUD
+- the ledger and double completion
+- rewards
+- every repeat type, month and year ends, and the DST spring-forward and fall-back days
+- reminders, lead time, quiet hours, privacy and pause
+- backup round trip and rejection cases
+- v1 migration and `loadState` corruption handling
+- summary, streaks and badges
+- sync merge convergence, last-writer-wins, tombstones and shared pause
+- no duplication of starter tasks
+- native Done actions
 
-1. Never put backend service-role keys, admin secrets, or privileged credentials in Android assets or JavaScript.
-2. Use a trusted authentication provider and enforce authorization server-side.
-3. Ensure a participant can only access groups they have explicitly joined.
-4. Ensure organizer permissions do not allow access to unrelated user accounts.
-5. Use invitation tokens that are random, single-use or expiring, and stored securely.
-6. Do not expose task titles or notification content to third-party analytics.
-7. Make notifications generic or configurable for lock-screen privacy.
-8. Provide export and account deletion workflows.
-9. Validate all data on the server; client-side checks are not security boundaries.
-10. Keep a clear audit trail for task creation, edits, completion, and deletion in shared mode.
-11. Make pause, leave-group, and revoke-invitation operations available and understandable.
-12. Do not load arbitrary remote content inside the privileged WebView bridge. The current bridge should remain available only to bundled trusted app code.
+**B. JVM unit tests.** `SyncProtocolTest` covers:
+- code generation and normalization
+- PBKDF2 against the RFC 7914 vector and the JDK
+- GCM tamper and associated-data checks
+- the full pairing and sync over piped streams
+- wrong code, wrong key, oversized frames and replay
 
----
+**C. Instrumentation tests**, which run on a device or emulator:
+- `WebUiTest` drives the real WebView through `evaluateJavascript`. Espresso-Web needs `unsafe-eval`, which the CSP deliberately forbids. It covers:
+  - launch and tabs
+  - add, edit, complete and delete through the UI
+  - validation errors and HTML escaping
+  - persistence across activity recreation
+  - backup import with confirmation, and rejection of an invalid backup
+  - the back button closing dialogs
+  - the sync bridge status
+- `ReminderTest` covers:
+  - alarms set, replaced and cancelled through the bridge
+  - boot restore
+  - invalid entries ignored
+  - the Done action queued and applied once
+  - Snooze rescheduling
 
-## 8. Recommended testing strategy
+**D. Manual matrix** (results in §13):
 
-Use three levels of testing.
-
-### A. JavaScript unit tests
-
-Refactor `app.js` so core logic can be tested independently of the DOM and Android bridge. Extract functions for:
-
-- Task validation.
-- Creating/updating/deleting tasks.
-- Completing/reopening tasks.
-- Point calculations.
-- Recurrence calculations.
-- Backup serialization and validation.
-- Reminder scheduling decisions.
-
-Suggested tools: Vitest or Jest. Do not add a framework until the project has a package manifest and a deliberate test setup.
-
-### B. Android instrumentation/UI tests
-
-Use AndroidX test and Espresso (or UI Automator) after setting up dependencies. Cover:
-
-- App launches.
-- Main tabs switch.
-- Add task form opens and validates.
-- Task can be added, edited, completed and deleted.
-- Notification permission prompt appears on Android 13+.
-- Local notification is delivered.
-- State persists across app restart.
-- Backup export/import works using Android's file picker once a native document flow is implemented.
-
-### C. Manual device matrix
-
-At minimum:
-
-| Device/API | Test focus |
+| Device/API | Focus |
 |---|---|
-| Android 8 / API 26 | Notification channel and minimum supported runtime |
-| Android 11 / API 30 | WebView, storage, notifications |
-| Android 12 / API 31 | PendingIntent mutability and alarm behavior |
-| Android 13 / API 33 | Runtime notification permission |
-| Android 14 / API 34 | Background alarm and notification behavior |
-| Android 15 / API 35 | Target SDK 35 behavior and edge-to-edge compatibility |
-
-The declared minimum SDK is 23, so ideally include one API 23/24 test if those versions remain supported. The table above is a practical modern test matrix, not proof that all those versions have been tested.
+| Emulator, Android 15 / API 35 (WebView 124) | Primary: edge-to-edge, permission flow, v1→v2 upgrade, pairing host |
+| Emulator, Android 13 / API 33 (WebView 109) | Runtime notification permission, pairing joiner |
+| API 23–31, physical devices | **Not tested in this pass.** |
 
 ---
 
-## 9. Concrete acceptance test cases
+## 9. Acceptance test cases
 
-Run these and record actual results, Android version, device/emulator, and build hash.
+These are the original cases. Results for this pass are in §13.3.
 
-### UI and navigation
+**UI and navigation:** launch without a blank WebView, switch tabs, rotate, small screen and large font, TalkBack and keyboard.
+**Task CRUD:** add with all fields, ordering, edit persists, delete, blank title rejected, points range, HTML in the title shows as text, persists after relaunch.
+**Completion and points:** +10 once, reopen −10 once, rapid toggling, edit points on a completed task, delete a completed task, reset.
+**Recurrence:** daily +1 day, weekly +7 days, history kept, new occurrence open, month/year end and DST, exactly one next occurrence.
+**Notifications:**
+- grant permission and receive a notification
+- deny and keep working
+- grant later
+- editing the due time replaces the reminder
+- completing or deleting cancels it
+- data survives a force-stop
+- reminders survive a reboot
+- Doze accuracy
 
-1. Launch app; verify dashboard appears without blank WebView.
-2. Switch to Rewards, Progress, Settings, and back to Tasks.
-3. Rotate device if orientation is supported; verify no content is lost.
-4. Test small-screen layout and large font/display scaling.
-5. Verify buttons and fields are reachable with TalkBack or keyboard navigation where applicable.
-
-### Task CRUD
-
-1. Add a task with title, due time, points, recurrence, and note.
-2. Confirm it appears in chronological order.
-3. Edit title and due time; confirm changes persist.
-4. Delete task; confirm it disappears.
-5. Try blank title; confirm it is rejected.
-6. Try negative and excessive points; confirm they are clamped or rejected.
-7. Try special characters and HTML-like strings in title/note; verify they render as text, not executable markup.
-8. Relaunch app; verify task remains.
-
-### Completion and points
-
-1. Complete a 10-point task; confirm points increase by 10 once.
-2. Toggle it back to incomplete; confirm points decrease once.
-3. Rapidly toggle checkbox; verify no double award or inconsistent state.
-4. Edit points on a completed task; inspect and document current behavior.
-5. Delete a completed task; inspect and document current behavior.
-6. Reset demo data; confirm tasks and points return to defaults.
-
-### Recurrence
-
-1. Complete a daily task; verify next occurrence is one day later.
-2. Complete a weekly task; verify next occurrence is seven days later.
-3. Verify the completed occurrence remains in history/list.
-4. Verify new occurrence is incomplete.
-5. Test due dates around month end, year end, and daylight-saving transitions.
-6. Verify repeated completion creates exactly one next occurrence.
-
-### Notifications
-
-1. Grant notification permission; create a task due soon; verify notification.
-2. Deny permission; create a task; verify app remains usable and does not crash.
-3. Grant permission later; verify new reminders can be scheduled.
-4. Edit due time; verify only the intended reminder fires.
-5. Complete task; verify reminder is cancelled.
-6. Delete task; verify reminder is cancelled.
-7. Force-stop and relaunch; verify app data persists.
-8. Reboot device; record whether reminder survives (current code is not expected to restore alarms).
-9. Test Doze/battery saver and note timing accuracy.
-
-### Backup/restore
-
-1. Export a backup with several tasks and non-default settings.
-2. Clear app data or use a second install.
-3. Import backup; verify tasks, points, and settings.
-4. Import malformed JSON; verify safe error handling and no partial corruption.
-5. Import a structurally valid but invalid task list; current code may accept it, so use this to verify the new validator after implementing it.
-6. Export again and compare semantic data.
-
-### Privacy and consent UX
-
-1. Verify pause/renegotiation messaging is visible and clear.
-2. Verify the UI does not shame users for missed tasks.
-3. Verify no task data is transmitted over the network in local-only mode.
-4. Verify lock-screen notification privacy settings once added.
-5. Verify participant can exit or unlink from a future shared group without needing organizer permission.
+**Backup/restore:** export, clear, import, malformed JSON, structurally invalid data, re-export compare.
+**Privacy and consent:** pause messaging, no shaming, no network in local mode, lock-screen privacy, unlink without the organizer.
 
 ---
 
-## 10. Suggested architecture for the next version
+## 10. Architecture roadmap
 
-Do not rush into backend integration before stabilizing the local model and tests.
-
-### Phase 1 — Stabilize local app
-
-- Refactor JavaScript into modules or clearly separated services.
-- Add schema validation and migrations for local data.
-- Add a completion ledger.
-- Fix notification scheduling, cancellation, and reboot restoration.
-- Add automated tests.
-- Build and test APK.
-
-### Phase 2 — Shared accounts
-
-Evaluate Supabase and Firebase against:
-
-- Android SDK support.
-- Authentication and recovery.
-- Realtime synchronization.
-- Row-level authorization / security rules.
-- Data export and deletion.
-- Operational cost and ease of maintenance.
-
-Proposed logical entities:
-
-- `users`
-- `groups` or `partnerships`
-- `group_members`
-- `invitations`
-- `tasks`
-- `task_occurrences`
-- `task_completions`
-- `reward_catalog`
-- `reward_redemptions`
-- `activity_events`
-- `consent_preferences`
-
-A task should belong to a group and have an explicit creator/owner. Completion should be represented as an event/record, not only a mutable boolean, so shared history is reliable.
-
-### Phase 3 — Product polish
-
-- Custom reward creator and redemption flow.
-- Puppy profile, collars, badges, color themes, and sound packs.
-- Configurable reminder lead times.
-- Quiet hours and notification privacy.
-- Weekly/monthly progress summaries.
-- Accessibility and localization.
-- Signed release build and Play distribution readiness.
+- **Phase 1 — stabilize the local app:** ✅ done. Logic is separated into `core.js`, with schema validation and v1 migration, a completion ledger, a single replace-all reminder path with boot restore, three automated test layers, and APKs built and run.
+- **Phase 2 — shared accounts:** ✅ done as **local pairing** (see §6). The Supabase/Firebase comparison was made, and both were rejected at the owner's request. Optional future work: internet sync through a self-hosted relay that only ever sees ciphertext (the existing encrypted payloads could be reused).
+- **Phase 3 — product polish:** ✅ mostly done. Reward creator and redemption, profile, collars, themes, sound packs, badges, lead times, quiet hours, notification privacy, weekly summary, accessibility pass, app icon and splash, R8 release and signing setup. **Not done:** localization (strings are not yet externalized), Play Store listing assets and policy forms.
 
 ---
 
 ## 11. Instructions to Claude: how to continue
 
-Please follow this order:
-
-1. Read this handoff and inspect every file in the repository before editing.
-2. Confirm the actual project tree and compare it to this document; update this document if anything differs.
-3. Run a build first and report concrete build errors rather than guessing.
-4. Fix the highest-priority correctness issues, especially notification timing/permissions, recurrence behavior, import validation, and point accounting.
-5. Add automated tests for extracted business logic.
-6. Build a debug APK and run it on an emulator or connected device if available.
-7. Record which tests passed, failed, or could not be run. Never claim a test passed unless it was actually executed.
-8. Do not implement cloud sync until the local data model, security model, and test coverage are ready.
-9. If backend work begins, present a short comparison of Supabase and Firebase, select one with rationale, and keep all secrets out of the client.
-10. Keep the visual design consistent with the existing dark purple/pink puppy aesthetic.
+1. Read this handoff and inspect the files before editing. Business rules belong in `js/core.js`, with a Node test alongside.
+2. Run `npm test` and `./gradlew lintDebug testDebugUnitTest assembleDebug` before and after changes. Run `connectedDebugAndroidTest` on an emulator for UI and native changes.
+3. Never claim a test passed unless it was run. Record the API level and device for manual tests.
+4. Keep the shipped APK free of third-party libraries and network access, except LAN sync, unless the owner decides otherwise.
+5. If the sync payload or the stored schema changes, bump `SCHEMA_VERSION` / the protocol version, add a migration and test both directions.
+6. Keep the dark purple/pink puppy aesthetic and the consent and pause principles in §1.
 
 ### Required completion report
-
-At the end of a development pass, report:
-
-- Files changed.
-- Features added or fixed.
-- Exact build command and result.
-- APK path if generated.
-- Devices/API levels tested.
-- Automated tests run and their results.
-- Manual test cases passed/failed/not run.
-- Known remaining defects.
-- Any setup or secrets required from the project owner.
-
-Do not claim that a production-ready APK, cloud backend, multi-user accounts, or synchronization exists unless those features are implemented and verified.
+At the end of each development pass, report:
+- files changed
+- features added or fixed
+- the exact build command and its result
+- the APK path
+- devices and API levels tested
+- automated test results
+- manual test cases passed, failed or not run
+- known remaining defects
+- any setup or secrets the owner must provide
 
 ---
 
-## 12. Current known status summary
+## 12. Status summary
 
 | Capability | Status |
 |---|---|
-| Puppy-themed mobile UI | Implemented in local web assets |
-| Native Android WebView wrapper | Implemented in Java |
-| Add/edit/delete tasks | Implemented in JavaScript |
-| Due date/time | Implemented |
-| Points | Implemented, aggregate accounting needs improvement |
-| Completion clicker | Implemented with Web Audio |
-| Daily/weekly recurrence | Basic completion-driven recurrence implemented |
-| Local notification bridge | Implemented, requires device testing and reliability fixes |
-| Notification lead-time setting | Not implemented; current alarm is at due time |
-| Reboot reminder restoration | Not implemented |
-| Reward shelf | Static sample cards only |
-| Progress dashboard | Basic counts and aggregate points |
-| JSON backup export/import | Implemented; import validation needs improvement |
-| Local persistence | Implemented with WebView localStorage |
-| Account registration | Not implemented |
-| Organizer/participant roles | Not implemented |
-| Invitation/pairing | Not implemented |
-| Cloud backend | Not implemented |
-| Live synchronization | Not implemented |
-| APK build | Not yet verified |
-| Automated tests | Not yet implemented |
+| Puppy-themed UI, themes, avatar, collars, sounds | ✅ Implemented, tested on emulators |
+| Native WebView wrapper (hardened) | ✅ |
+| Add, edit and delete tasks with validation | ✅ Unit and instrumentation tests |
+| Points ledger (no double award) | ✅ |
+| Repeats: daily, weekdays, weekly (days and interval), monthly, end date | ✅ Includes DST and month/year-end tests |
+| Reminder lead time, quiet hours, privacy | ✅ |
+| Notification Done and Snooze actions | ✅ Instrumentation test |
+| Reboot and app-update reminder restore | ✅ Instrumentation test (simulated boot broadcast). A real `adb reboot` was not run. |
+| Reward catalog editor and redemption | ✅ |
+| Progress: streaks, weekly chart, badges, history | ✅ |
+| Backup export/import (validated, all-or-nothing, v1 compatible) | ✅ |
+| v1 → v2 data migration | ✅ Unit test plus a manual upgrade from the real v1 APK |
+| Organizer/participant roles | ✅ Labels; equal rights |
+| Pairing and invitations | ✅ LAN pairing code |
+| Sync between two phones | ✅ Same Wi-Fi, end-to-end encrypted, tested on two emulators |
+| Pause and unlink controls | ✅ |
+| Cloud backend, internet sync, accounts | ❌ Not implemented, by decision (§6) |
+| Localization | ❌ English only; strings are not externalized |
+| Signed release APK | ⚙️ Configured. The owner must create a keystore (see README). |
+
+---
+
+## 13. Development pass report — 2026-12-04
+
+### 13.1 Build
+- Tooling: JDK 17.0.21 (Temurin), Android SDK (platform 35, build-tools 35), Gradle 8.9 wrapper, Node 22.12.
+- Command:
+
+  ```bash
+  npm test
+  ./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease connectedDebugAndroidTest
+  ```
+
+- Result: **BUILD SUCCESSFUL**. Lint reports **no issues found**. All tests pass (counts in 13.4).
+- APKs:
+  - `app/build/outputs/apk/debug/app-debug.apk`
+  - `app/build/outputs/apk/release/app-release-unsigned.apk`
+
+### 13.2 Devices
+- Android 15 / API 35 emulator (`PupTest35`, x86_64, Google APIs, WebView 124)
+- Android 13 / API 33 emulator (`PupTest33`, x86_64, Google APIs, WebView 109)
+- No physical devices were tested.
+
+### 13.3 Manual test results
+
+| Case | Result |
+|---|---|
+| Baseline: built the original v1 APK unchanged | ✅ Built. Found a defect: on Android 15 the header drew under the status bar (fixed in v1.1). |
+| v1 → v2 upgrade (install v1, add data, install v1.1 over it) | ✅ API 35. 25 points kept, completed tasks kept, "upgraded" toast shown, data kept after force-stop. |
+| Launch, all tabs, no blank WebView | ✅ API 35 and API 33 |
+| Notification permission prompt; **Don't allow** | ✅ API 35. The app stays usable and Settings shows that notifications are off. |
+| Pairing: A (API 35) shows a code; B (API 33) enters the address and code | ✅ Both show "Paired with Pup". The first sync merged both sides (A 25 + B 15 = 40 points and the same task list on both). |
+| Sync B → A after pairing | ✅ "Synced just now". B's pause appeared on A ("Pup is taking a break"). |
+| Sync A → B after pairing | ✅ A's resume cleared the break note on B. |
+| Wrong address or unreachable partner | ✅ Clear error ("Couldn't reach that phone…"). The UI recovers. |
+| Rotation, export through DocumentsUI, real reboot, real delivered notification, TalkBack, large font | ⏸ Not run manually. Rotation is handled through `configChanges`. Import, boot restore and the notification actions are covered by instrumentation tests. |
+| Doze/battery-saver timing | ⏸ Not run. Alarms are inexact by design. |
+
+**Emulator networking note:** two emulators can't reach each other's guest IPs, so the pairing test used `adb forward` (host 47391 → A, host 47392 → B), with each phone pointed at `10.0.2.2:<port>`. Debug builds accept loopback and the emulator gateway. On real Wi-Fi, the address shown on the partner's screen is used directly, and mDNS fills it in automatically.
+
+### 13.4 Automated test results
+- `npm test`: **35/35 passed**
+- `testDebugUnitTest` (`SyncProtocolTest`): **12/12 passed**
+- `connectedDebugAndroidTest`: **18/18 passed on API 35** and **18/18 passed on API 33** (WebUiTest 12, ReminderTest 6).
+- The first run in this pass had 1 failure on each emulator: `syncStatusIsAvailableAndUnpaired` assumed the device was unpaired, but a pairing was left over from the manual test. The test setup now unpairs first (`AndroidBridge.unpair()`), and the rerun passed.
+
+### 13.5 Defects found and fixed during testing
+- Android 15 edge-to-edge overlap in v1 → fixed with insets.
+- Sync merge could order tasks differently on the two phones → fixed with a deterministic sort and copy-on-tombstone.
+- Lint `NewApi`: `areNotificationsEnabled` on API 23 → guarded.
+- Pairing two fresh installs duplicated the three starter tasks and rewards → fixed with fixed starter ids, plus a regression test.
+- A partner address typed into the field was lost if the screen re-rendered before **Sync now** → it is now saved when the field changes.
+- A non-default partner port was dropped from the field, so **Sync now** reset it to 47391 → the port is now shown and kept.
+- LAN sync failures were silent in logcat → they now log the exception class only (`PupSync` tag; no data or keys).
+
+### 13.6 Known remaining defects and limitations
+1. Sync only works while both apps are open on the same network. There is no background or internet sync.
+2. Reminders are inexact (`setAndAllowWhileIdle`). Expect delays of a few minutes under Doze.
+3. After a time-zone change, reminders are recalculated only the next time the app is opened. Due times are floating local times.
+4. Strings are hard-coded in English. Localization is not started.
+5. Phones that were already paired on the earlier build may still show duplicated starter tasks. Delete the extras by hand; the deletions sync.
+6. Some routers block discovery (mDNS) or peer-to-peer traffic (client isolation). If discovery is blocked, type the address by hand. If peer-to-peer traffic is blocked, sync isn't possible on that network.
+7. Not verified on API 23–31 or on physical hardware.
+8. Requires a reasonably current Android System WebView (Chrome 80+ recommended). Older WebViews show the update message from `boot-check.js`.
+
+### 13.7 Setup needed from the owner
+- **Release signing:** create a keystore and `keystore.properties` (README → "Release signing"). Never commit either file.
+- No other secrets or accounts are needed.
 
 **End of handoff.**

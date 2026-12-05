@@ -1,0 +1,130 @@
+package com.puptracker.app;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+import android.service.notification.StatusBarNotification;
+
+import androidx.test.core.app.ApplicationProvider;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+
+import java.util.Collections;
+import java.util.HashSet;
+
+/** Alarm replacement, notification content and reboot restoration. */
+@RunWith(AndroidJUnit4.class)
+public class ReminderTest {
+    private final Context c = ApplicationProvider.getApplicationContext();
+
+    @Before public void setUp() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            InstrumentationRegistry.getInstrumentation().getUiAutomation()
+                    .grantRuntimePermission(c.getPackageName(), Manifest.permission.POST_NOTIFICATIONS);
+        }
+        clear();
+    }
+
+    @After public void clear() {
+        ReminderScheduler.replaceAll(c, new JSONArray(), new HashSet<>());
+        ReminderScheduler.prefs(c).edit().clear().commit();
+        ((NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE)).cancelAll();
+    }
+
+    private static JSONObject reminder(String id, long at) throws Exception {
+        return new JSONObject().put("id", id).put("at", at).put("title", "Pup Tracker").put("text", "You have a task due");
+    }
+
+    private PendingIntent existing(String kind, String id) {
+        Intent i = new Intent(c, ReminderReceiver.class).setData(ReminderScheduler.uri(kind, id));
+        return PendingIntent.getBroadcast(c, 0, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_NO_CREATE);
+    }
+
+    @Test public void replacingTheSetCancelsRemovedAlarmsOnly() throws Exception {
+        long t = System.currentTimeMillis() + 3_600_000;
+        ReminderScheduler.replaceAll(c, new JSONArray().put(reminder("t-a", t)).put(reminder("t-b", t + 1000)), null);
+        assertNotNull(existing("reminder", "t-a"));
+        assertNotNull(existing("reminder", "t-b"));
+        ReminderScheduler.replaceAll(c, new JSONArray().put(reminder("t-b", t + 5000)), null);
+        assertNull("removed task's alarm cancelled", existing("reminder", "t-a"));
+        assertNotNull(existing("reminder", "t-b"));
+        String stored = ReminderScheduler.prefs(c).getString("set", "");
+        assertTrue(stored.contains(String.valueOf(t + 5000)));
+        assertFalse(stored.contains("t-a"));
+    }
+
+    @Test public void invalidRemindersAreIgnored() throws Exception {
+        long now = System.currentTimeMillis();
+        JSONArray in = new JSONArray()
+                .put(reminder("../evil", now + 60_000))
+                .put(reminder("t-past", now - 60_000))
+                .put(reminder("t-far", now + 500L * 24 * 3600 * 1000))
+                .put(reminder("t-ok", now + 60_000))
+                .put(reminder("t-ok", now + 90_000));
+        ReminderScheduler.replaceAll(c, in, null);
+        JSONArray stored = new JSONArray(ReminderScheduler.prefs(c).getString("set", "[]"));
+        assertEquals(1, stored.length());
+        assertEquals("t-ok", stored.getJSONObject(0).getString("id"));
+    }
+
+    @Test public void bootRestoresFutureRemindersAndDropsPastOnes() throws Exception {
+        long now = System.currentTimeMillis();
+        JSONArray set = new JSONArray().put(reminder("t-future", now + 3_600_000)).put(reminder("t-gone", now - 1000));
+        ReminderScheduler.prefs(c).edit().putString("set", set.toString()).commit();
+        assertNull(existing("reminder", "t-future"));
+        new BootReceiver().onReceive(c, new Intent(Intent.ACTION_BOOT_COMPLETED));
+        assertNotNull(existing("reminder", "t-future"));
+        assertNull(existing("reminder", "t-gone"));
+        assertFalse(ReminderScheduler.prefs(c).getString("set", "").contains("t-gone"));
+    }
+
+    @Test public void firedReminderShowsAPrivateNotificationWithActions() throws Exception {
+        Intent fire = new Intent(c, ReminderReceiver.class).setData(ReminderScheduler.uri("reminder", "t-n"))
+                .putExtra("kind", "reminder").putExtra("taskId", "t-n").putExtra("title", "Pup Tracker").putExtra("text", "You have a task due");
+        new ReminderReceiver().onReceive(c, fire);
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        StatusBarNotification found = null;
+        for (StatusBarNotification s : nm.getActiveNotifications()) if (s.getId() == ReminderScheduler.notificationId("t-n")) found = s;
+        assertNotNull("notification shown", found);
+        Notification n = found.getNotification();
+        assertEquals(Notification.VISIBILITY_PRIVATE, n.visibility);
+        assertNotNull(n.publicVersion);
+        assertEquals(2, n.actions.length);
+        if (Build.VERSION.SDK_INT >= 26) assertEquals(ReminderReceiver.CHANNEL_ID, n.getChannelId());
+    }
+
+    @Test public void doneActionQueuesCompletionAndCompletedTaskLosesNotification() throws Exception {
+        new ReminderReceiver().onReceive(c, new Intent(c, ReminderReceiver.class)
+                .putExtra("kind", "reminder").putExtra("taskId", "t-d").putExtra("title", "x").putExtra("text", "y"));
+        Intent done = new Intent(c, ReminderActionReceiver.class).setAction(ReminderActionReceiver.ACTION_DONE).putExtra("taskId", "t-d");
+        new ReminderActionReceiver().onReceive(c, done);
+        JSONArray actions = new JSONArray(ReminderScheduler.takeActions(c));
+        assertEquals(1, actions.length());
+        assertEquals("t-d", actions.getJSONObject(0).getString("taskId"));
+        assertEquals("[]", ReminderScheduler.takeActions(c));
+    }
+
+    @Test public void snoozeSchedulesAndIsCancelledWhenTaskCompletes() throws Exception {
+        ReminderScheduler.snooze(c, "t-s", "Pup Tracker", "later");
+        assertNotNull(existing("snooze", "t-s"));
+        ReminderScheduler.replaceAll(c, new JSONArray(), new HashSet<>(Collections.singleton("t-other")));
+        assertNull(existing("snooze", "t-s"));
+    }
+}

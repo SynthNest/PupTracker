@@ -1,0 +1,16 @@
+<resources>
+    <!-- Android 12+ system splash screen: dark background with the adaptive paw icon. -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">@color/pup_accent</item>
+        <item name="android:colorPrimary">@color/pup_bg</item>
+        <item name="android:colorPrimaryDark">@color/pup_bg</item>
+        <item name="android:windowBackground">@color/pup_bg</item>
+        <item name="android:statusBarColor">@color/pup_bg</item>
+        <item name="android:navigationBarColor">@color/pup_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowSplashScreenBackground">@color/pup_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/pup_icon_bg</item>
+    </style>
+</resources>
