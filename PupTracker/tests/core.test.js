@@ -824,3 +824,175 @@ test("consequences survive backup and are validated", () => {
   bad2.data.consequences[0].points = 500;
   assert.equal(C.parseBackup(JSON.stringify(bad2), as("d-x", 1)).ok, false);
 });
+
+// ------------------------------------------------------------ owner / pup roles, separate points, requests, deductions
+
+function ownerPup() {
+  const { a, b } = linked();
+  a.profile.role = "organizer"; C.touchMember(a, at("2026-03-01T09:01"));
+  b.profile.role = "participant"; C.touchMember(b, at("2026-03-01T09:01"));
+  syncBoth(a, b, at("2026-03-01T09:02"));
+  return { owner: a, pup: b };
+}
+const O = (when) => as("d-a", when), P = (when) => as("d-b", when);
+const task = (title) => ({ title, due: "2026-03-01T20:00", points: 10, repeat: { freq: "none" } });
+
+test("roles: owner/pup mode needs one organizer and one participant; alone or equal otherwise", () => {
+  const solo = C.createState({ now: 1, deviceId: "d-s", empty: true });
+  assert.deepEqual(C.roles(solo), { mode: "solo", owner: null, pup: "d-s" });
+  const { a, b } = linked();
+  assert.equal(C.roles(a).mode, "equal");
+  const { owner, pup } = ownerPup();
+  assert.deepEqual(C.roles(owner), { mode: "owner-pup", owner: "d-a", pup: "d-b" });
+  assert.deepEqual(C.roles(pup), { mode: "owner-pup", owner: "d-a", pup: "d-b" });
+  assert.equal(C.pointsPerson(owner), "d-b", "the owner's phone shows the pup's points");
+  assert.equal(C.pointsPerson(pup), "d-b");
+  // A solo pup (participant role, not paired) still does everything.
+  solo.profile.role = "participant";
+  assert.ok(C.addTask(solo, task("Walk"), as("d-s", "2026-03-01T10:00")).ok);
+});
+
+test("only the owner manages tasks and rewards; the pup earns the points, even when the owner ticks", () => {
+  const { owner, pup } = ownerPup();
+  assert.equal(C.addTask(pup, task("Nap"), P("2026-03-01T10:00")).ok, false);
+  const t = C.addTask(owner, task("Fetch"), O("2026-03-01T10:00")).task;
+  assert.equal(t.assignee, "d-b");
+  const t2 = C.addTask(owner, task("Sit"), O("2026-03-01T10:01")).task;
+  assert.equal(C.saveReward(pup, null, { title: "Treat", cost: 5 }, P("2026-03-01T10:02")).ok, false);
+  syncBoth(owner, pup, at("2026-03-01T10:03"));
+  assert.equal(C.updateTask(pup, t.id, task("Fetch later"), P("2026-03-01T10:04")).ok, false);
+  assert.equal(C.deleteTask(pup, t.id, P("2026-03-01T10:04")).ok, false);
+  assert.ok(C.completeTask(pup, t.id, P("2026-03-01T10:05")).ok);
+  assert.ok(C.completeTask(owner, t2.id, O("2026-03-01T10:05")).ok, "the owner can tick a task on the pup's behalf");
+  syncBoth(owner, pup, at("2026-03-01T10:06"));
+  for (const s of [owner, pup]) {
+    assert.equal(C.foldLedger(s.ledger, "d-b").balance, 20);
+    assert.equal(C.foldLedger(s.ledger, "d-a").balance, 0, "the owner earns nothing");
+    assert.equal(C.summary(s, at("2026-03-01T10:06")).balance, 20);
+  }
+  assert.equal(C.redeemReward(pup, "r-starter-playlist", P("2026-03-01T10:07")).reason, "request", "the pup asks instead of redeeming");
+});
+
+test("points are separate per person when paired as equals", () => {
+  const { a, b } = linked();
+  const t = C.addTask(a, task("A's task"), as("d-a", "2026-03-01T10:00")).task;
+  C.completeTask(a, t.id, as("d-a", "2026-03-01T10:01"));
+  C.sendNote(a, { text: "Nice", points: 5 }, as("d-a", "2026-03-01T10:02"));
+  syncBoth(a, b, at("2026-03-01T10:03"));
+  assert.equal(C.summary(a, at("2026-03-01T10:03")).balance, 10, "A sees A's points");
+  assert.equal(C.summary(b, at("2026-03-01T10:03")).balance, 5, "B sees only the bonus B was given");
+});
+
+test("bonus points and consequences flow from owner to pup only", () => {
+  const { owner, pup } = ownerPup();
+  assert.equal(C.sendNote(pup, { text: "Thank you", points: 5 }, P("2026-03-01T10:00")).ok, false);
+  assert.ok(C.sendNote(pup, { text: "Thank you" }, P("2026-03-01T10:00")).ok, "a note without points is fine");
+  assert.ok(C.sendNote(owner, { text: "Good pup", points: 30 }, O("2026-03-01T10:01")).ok);
+  const g = agreedConsequence(owner, pup, 5, "2026-03-01T11:00");
+  assert.equal(C.canGiveConsequence(pup, at("2026-03-01T12:00")).ok, false);
+  assert.equal(C.giveConsequence(pup, g.id, {}, P("2026-03-01T12:00")).ok, false);
+  const q = C.giveConsequence(owner, g.id, {}, O("2026-03-01T12:00")).consequence;
+  syncBoth(owner, pup, at("2026-03-01T12:01"));
+  C.respondConsequence(pup, q.id, "accept", P("2026-03-01T12:02"));
+  assert.equal(C.foldLedger(pup.ledger, "d-b").balance, 25);
+});
+
+test("requests: the pup asks, the owner approves or declines; rewards spend the pup's points", () => {
+  const { owner, pup } = ownerPup();
+  assert.equal(C.sendRequest(owner, { kind: "permission", text: "x" }, O("2026-03-01T10:00")).ok, false, "owners don't send requests");
+  assert.equal(C.sendRequest(pup, { kind: "permission", text: "  " }, P("2026-03-01T10:00")).ok, false);
+  assert.equal(C.sendRequest(pup, { kind: "reward", rewardId: "r-starter-playlist" }, P("2026-03-01T10:00")).ok, false, "not enough points");
+  C.sendNote(owner, { text: "Good pup", points: 20 }, O("2026-03-01T10:01"));
+  syncBoth(owner, pup, at("2026-03-01T10:02"));
+  const rq = C.sendRequest(pup, { kind: "reward", rewardId: "r-starter-playlist" }, P("2026-03-01T10:03")).request;
+  assert.equal(rq.title, "Pick the playlist"); assert.equal(rq.cost, 15); assert.equal(rq.to, "d-a");
+  const perm = C.sendRequest(pup, { kind: "permission", text: "May I stay up late?" }, P("2026-03-01T10:04")).request;
+  const att = C.sendRequest(pup, { kind: "attention" }, P("2026-03-01T10:05")).request;
+  assert.equal(C.requestLabel(att), "Some attention");
+  const sug = C.sendRequest(pup, { kind: "task", text: "Morning stretch" }, P("2026-03-01T10:06")).request;
+  syncBoth(owner, pup, at("2026-03-01T10:07"));
+  assert.equal(C.answerRequest(pup, rq.id, true, {}, P("2026-03-01T10:08")).ok, false, "the pup can't approve their own request");
+  assert.ok(C.answerRequest(owner, rq.id, true, { reply: "Enjoy" }, O("2026-03-01T10:08")).ok);
+  assert.equal(C.answerRequest(owner, rq.id, true, {}, O("2026-03-01T10:09")).ok, false, "answered once");
+  assert.ok(C.answerRequest(owner, perm.id, false, { reply: "Not tonight" }, O("2026-03-01T10:09")).ok);
+  assert.ok(C.withdrawRequest(pup, sug.id, P("2026-03-01T10:09")).ok);
+  syncBoth(owner, pup, at("2026-03-01T10:10"));
+  for (const s of [owner, pup]) assert.equal(C.foldLedger(s.ledger, "d-b").balance, 5);
+  const byId = new Map(pup.requests.map((q) => [q.id, q]));
+  assert.equal(byId.get(rq.id).status, "approved"); assert.equal(byId.get(rq.id).reply, "Enjoy");
+  assert.equal(byId.get(perm.id).status, "declined");
+  assert.equal(byId.get(att.id).status, "pending");
+  assert.equal(byId.get(sug.id).status, "withdrawn");
+  assert.equal(pup.ledger.find((e) => e.type === "redeem").for, "d-b");
+});
+
+test("a reward approved on one phone but withdrawn on the other gives the points back", () => {
+  const { owner, pup } = ownerPup();
+  C.sendNote(owner, { text: "Good pup", points: 20 }, O("2026-03-01T10:01"));
+  syncBoth(owner, pup, at("2026-03-01T10:02"));
+  const rq = C.sendRequest(pup, { kind: "reward", rewardId: "r-starter-playlist" }, P("2026-03-01T10:03")).request;
+  syncBoth(owner, pup, at("2026-03-01T10:04"));
+  C.answerRequest(owner, rq.id, true, {}, O("2026-03-01T10:05"));
+  C.withdrawRequest(pup, rq.id, P("2026-03-01T10:06"));
+  syncBoth(owner, pup, at("2026-03-01T10:07"));
+  syncBoth(owner, pup, at("2026-03-01T10:08"));
+  for (const s of [owner, pup]) {
+    assert.equal(s.requests[0].status, "withdrawn");
+    assert.equal(C.foldLedger(s.ledger, "d-b").balance, 20);
+  }
+  assert.deepEqual(owner.ledger, pup.ledger);
+});
+
+test("direct deductions only within an allowance the pup agreed to, never while paused or yellow/red", () => {
+  const { owner, pup } = ownerPup();
+  C.sendNote(owner, { text: "Good pup", points: 30 }, O("2026-03-01T10:00"));
+  assert.equal(C.saveAgreement(owner, null, { kind: "deduction", title: "Deductions", points: 0 }, O("2026-03-01T10:01")).ok, false, "needs a maximum");
+  const g = C.saveAgreement(owner, null, { kind: "deduction", title: "Up to 5 per slip", points: 5 }, O("2026-03-01T10:01")).agreement;
+  assert.equal(C.deductPoints(owner, g.id, { points: 2, reason: "late" }, O("2026-03-01T10:02")).ok, false, "pup hasn't agreed");
+  syncBoth(owner, pup, at("2026-03-01T10:03"));
+  C.respondAgreement(pup, g.id, true, P("2026-03-01T10:04"));
+  syncBoth(owner, pup, at("2026-03-01T10:05"));
+  assert.equal(C.canDeduct(pup, at("2026-03-01T10:06")).ok, false, "the pup can't deduct");
+  assert.equal(C.deductPoints(owner, g.id, { points: 6, reason: "late" }, O("2026-03-01T10:06")).ok, false, "over the allowance");
+  assert.equal(C.deductPoints(owner, g.id, { points: 2, reason: "  " }, O("2026-03-01T10:06")).ok, false, "reason needed");
+  const d = C.deductPoints(owner, g.id, { points: 4, reason: "Late to bed" }, O("2026-03-01T10:06"));
+  assert.ok(d.ok); assert.equal(d.cost, 4);
+  assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 26);
+  C.deductPoints(owner, g.id, { points: 1, reason: "b" }, O("2026-03-01T10:07"));
+  C.deductPoints(owner, g.id, { points: 1, reason: "c" }, O("2026-03-01T10:08"));
+  assert.equal(C.deductPoints(owner, g.id, { points: 1, reason: "d" }, O("2026-03-01T10:09")).ok, false, "at most three a day");
+  assert.ok(C.canDeduct(owner, at("2026-03-02T10:07")).ok, "a day later it's allowed again");
+  syncBoth(owner, pup, at("2026-03-01T10:10"));
+  assert.equal(C.foldLedger(pup.ledger, "d-b").balance, 24);
+  // Yellow blocks it; withdrawing the allowance stops it.
+  C.addCheckin(pup, { color: "yellow" }, P("2026-03-02T11:00"));
+  syncBoth(owner, pup, at("2026-03-02T11:01"));
+  assert.equal(C.deductPoints(owner, g.id, { points: 1, reason: "x" }, O("2026-03-02T11:02")).ok, false);
+  C.addCheckin(pup, { color: "green" }, P("2026-03-02T12:00"));
+  C.respondAgreement(pup, g.id, false, P("2026-03-02T12:01"));
+  syncBoth(owner, pup, at("2026-03-02T12:02"));
+  assert.equal(C.deductPoints(owner, g.id, { points: 1, reason: "x" }, O("2026-03-02T12:03")).ok, false, "withdrawn");
+  // Never below zero.
+  C.respondAgreement(pup, g.id, true, P("2026-03-02T12:04"));
+  syncBoth(owner, pup, at("2026-03-02T12:05"));
+  pup.ledger.push({ id: "l-spend", type: "adjust", points: -23, at: at("2026-03-02T12:06"), by: "d-b", for: "d-b", title: "x" });
+  syncBoth(owner, pup, at("2026-03-02T12:07"));
+  assert.equal(C.deductPoints(owner, g.id, { points: 5, reason: "x" }, O("2026-03-02T12:08")).cost, 1);
+  assert.equal(C.deductPoints(owner, g.id, { points: 5, reason: "y" }, O("2026-03-02T12:09")).ok, false, "nothing left to take");
+});
+
+test("older partners are refused clearly, and older ledgers keep bonus points with the recipient", () => {
+  const { a } = linked();
+  const old = JSON.parse(JSON.stringify(C.syncPayload(a, 1)));
+  old.format = "pup-tracker-sync-v1"; old.from = "d-b";
+  assert.match(C.validateSyncPayload(old).errors[0], /older version/);
+  const st = C.createState({ now: 1, deviceId: "d-a", empty: true });
+  const backup = C.serializeBackup(st, 1);
+  backup.data.notes = [{ id: "n-1", at: 5, by: "d-a", to: "d-b", text: "hi", emoji: "💖", points: 7, updatedAt: 5, updatedBy: "d-a", deleted: false }];
+  backup.data.ledger = [{ id: "l-n-1", type: "adjust", points: 7, at: 5, by: "d-a", title: "💖 hi" }];
+  const p = C.parseBackup(JSON.stringify(backup), as("d-a", 10));
+  assert.ok(p.ok, p.errors.join());
+  C.applyData(st, p.data, 10);
+  assert.equal(st.ledger[0].for, "d-b");
+  assert.equal(C.foldLedger(st.ledger, "d-a").balance, 0);
+});

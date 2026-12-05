@@ -235,7 +235,7 @@ public class WebUiTest {
         // really paired, so the app drops the partner on load; answering still works, giving does not.
         eval("(function(){ const s = JSON.parse(localStorage.getItem('pup_state_v2')); const me = s.deviceId, p = 'd-partner', now = Date.now();" +
              "s.partner = {deviceId: p, name: 'Sam', role: 'organizer', pairedAt: 1};" +
-             "s.ledger.push({id: 'l-seed', type: 'adjust', points: 20, at: now - 5000, by: p, title: 'seed'});" +
+             "s.ledger.push({id: 'l-seed', type: 'adjust', points: 20, at: now - 5000, by: p, for: me, title: 'seed'});" +
              "s.agreements.push({id: 'g-c', kind: 'consequence', title: 'Early night', details: '', reviewOn: '', points: 5, createdAt: now - 4000, createdBy: p, updatedAt: now - 4000, updatedBy: p, deleted: false," +
              "  consents: {[p]: {v: now - 4000, yes: true, at: now - 4000}, [me]: {v: now - 4000, yes: true, at: now - 3000}}});" +
              "s.consequences = [{id: 'q-1', at: now - 2000, by: p, to: me, agreementId: 'g-c', title: 'Early night', details: '', points: 5, reason: '<i>late</i>', status: 'pending', updatedAt: now - 2000, updatedBy: p, deleted: false}," +

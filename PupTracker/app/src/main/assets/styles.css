@@ -205,3 +205,12 @@ textarea{min-height:75px;resize:vertical}
 .agreement.consequence.declined,.agreement.consequence.cancelled,.agreement.consequence.done{opacity:.8}
 #consequence-panel{margin-top:0}
 .agreement .task-actions:empty{display:none}
+/* Owner overview, requests */
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.card-head h3{margin:0}
+.pup-overview{grid-column:1/-1;border-top:1px solid var(--line);padding-top:12px;display:grid;gap:8px}
+.overview-row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;font-size:15px}
+.overview-who{display:inline-flex;align-items:center;gap:6px}
+.agreement.request.pending{border-color:#8a6fc0}
+.agreement.request.declined,.agreement.request.withdrawn{opacity:.8}
+#request-panel{margin-top:0}
