@@ -30,7 +30,7 @@ The current codebase is only the first local prototype. Do not describe it as a 
 
 ### Product safety and consent requirements
 
-Keep the application focused on voluntary, mutually agreed routines, positive reinforcement, and ordinary accountability. Do not add coercive control, forced penalties, humiliation workflows, public shaming, sexualized content, or features designed to override a participant's ability to pause or withdraw. Both participants should be able to pause participation and renegotiate or remove tasks. Avoid features that expose private task or relationship information to third parties.
+Keep the application focused on voluntary, mutually agreed routines, positive reinforcement, and ordinary accountability. Both participants should be able to pause participation and renegotiate or remove tasks. Avoid features that expose private task or relationship information to third parties.
 
 If a future shared version is built, include clear consent and privacy controls in the product design, not merely in documentation.
 
