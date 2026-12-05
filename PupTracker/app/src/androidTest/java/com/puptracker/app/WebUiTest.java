@@ -222,6 +222,44 @@ public class WebUiTest {
         expectText("#agreement-groups", "In effect");
     }
 
+    @Test public void receivedConsequenceCanBeAcceptedAndDeclinedAndRedSetsItAside() {
+        // Seed a consequence both agreed to and two waiting for this phone's answer. The test phone isn't
+        // really paired, so the app drops the partner on load; answering still works, giving does not.
+        eval("(function(){ const s = JSON.parse(localStorage.getItem('pup_state_v2')); const me = s.deviceId, p = 'd-partner', now = Date.now();" +
+             "s.partner = {deviceId: p, name: 'Sam', role: 'organizer', pairedAt: 1};" +
+             "s.ledger.push({id: 'l-seed', type: 'adjust', points: 20, at: now - 5000, by: p, title: 'seed'});" +
+             "s.agreements.push({id: 'g-c', kind: 'consequence', title: 'Early night', details: '', reviewOn: '', points: 5, createdAt: now - 4000, createdBy: p, updatedAt: now - 4000, updatedBy: p, deleted: false," +
+             "  consents: {[p]: {v: now - 4000, yes: true, at: now - 4000}, [me]: {v: now - 4000, yes: true, at: now - 3000}}});" +
+             "s.consequences = [{id: 'q-1', at: now - 2000, by: p, to: me, agreementId: 'g-c', title: 'Early night', details: '', points: 5, reason: '<i>late</i>', status: 'pending', updatedAt: now - 2000, updatedBy: p, deleted: false}," +
+             "  {id: 'q-2', at: now - 1000, by: p, to: me, agreementId: 'g-c', title: 'Early night', details: '', points: 5, reason: '', status: 'pending', updatedAt: now - 1000, updatedBy: p, deleted: false}];" +
+             "localStorage.setItem('pup_state_v2', JSON.stringify(s)); location.reload(); return true; })()");
+        SystemClock.sleep(800);
+        waitForApp();
+        expectText("#balance-chip", "20 pts");
+        click("#tab-agreements");
+        js("return !document.getElementById('consequence-panel').hidden && !document.querySelector('#consequence-list i');");
+        expectText("#consequence-list", "<i>late</i>");
+        click("[data-consequence='q-1'][data-act=accept]");
+        SystemClock.sleep(200);
+        js("return document.getElementById('confirm-dialog').open;");
+        click("#confirm-ok");
+        SystemClock.sleep(200);
+        expectText("#balance-chip", "15 pts");
+        click("[data-consequence='q-1'][data-act=decline]");
+        expectText("#balance-chip", "20 pts");
+        expectText("#consequence-list", "Declined");
+        js("return !document.querySelector('[data-give-consequence]');"); // not paired: nothing can be given
+        click("[data-consequence='q-2'][data-act=accept]");
+        SystemClock.sleep(200);
+        click("#confirm-ok");
+        SystemClock.sleep(200);
+        expectText("#balance-chip", "15 pts");
+        // Red sets aside everything open for this person, with no dialog, and gives the points back.
+        click("[data-quick=red]");
+        js("const s = JSON.parse(localStorage.getItem('pup_state_v2')); return s.settings.paused === true && s.consequences.every((x) => x.status === 'declined');");
+        expectText("#balance-chip", "20 pts");
+    }
+
     @Test public void invalidBackupIsRejectedWithoutChanges() {
         js("window.__before = localStorage.getItem('pup_state_v2'); return true;");
         js("PupApp.onNative('fileOpened', {ok: true, content: 'not json'}); return true;");

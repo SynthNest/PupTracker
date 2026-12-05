@@ -30,7 +30,8 @@
     tasks: 5000, ledger: 50000, rewards: 200, activity: 500, reminders: 200,
     interval: 99, idLength: 64,
     checkinNote: 200, checkins: 1000, noteText: 200, notes: 500, praiseMax: 50,
-    agreementTitle: 70, agreementDetails: 400, agreements: 200
+    agreementTitle: 70, agreementDetails: 400, agreements: 200,
+    penaltyMax: 50, consequenceReason: 200, consequences: 500, openConsequences: 3
   });
 
   const REPEAT_FREQS = ["none", "daily", "weekdays", "weekly", "monthly"];
@@ -46,8 +47,11 @@
   const CHECKIN_COLORS = ["green", "yellow", "red"];
   const NEEDS = ["attention", "reassurance", "space", "rest", "structure", "play", "aftercare", "talk"];
   const NOTE_EMOJI = ["💖", "🐾", "🦴", "⭐", "🌟", "🎀", "🏅", "🤗", "😊", "🌈"];
-  // rule = needs both people's agreement; the others belong to the person who sets them.
-  const AGREEMENT_KINDS = ["rule", "limit", "soft-limit", "aftercare"];
+  // rule and consequence need both people's agreement; the others belong to the person who sets them.
+  const AGREEMENT_KINDS = ["rule", "consequence", "limit", "soft-limit", "aftercare"];
+  const SHARED_KINDS = ["rule", "consequence"];
+  // pending -> accepted -> done; the receiver may decline at any point; the giver may let it go.
+  const CONSEQUENCE_STATUS = ["pending", "accepted", "declined", "done", "cancelled"];
   // Display names for the two roles. Only labels: both people keep equal rights in the app.
   const ROLE_NAMES = Object.freeze({
     organizer: ["Organizer", "Participant"], handler: ["Handler", "Pup"], dom: ["Dom", "sub"],
@@ -290,6 +294,7 @@
       checkins: [],
       notes: [],
       agreements: [],
+      consequences: [],
       members: { [deviceId]: memberFromProfile(profile, defaultSettings(), now) },
       partner: null
     };
@@ -697,7 +702,14 @@
       touchMember(state, ctx.now);
       addActivity(state, { at: ctx.now, by: ctx.by, type: "paused", ref: c.id, text: "" });
     }
-    return { ok: true, checkin: c, paused };
+    // Red also sets aside every open consequence for this person, and returns any points.
+    let setAside = 0;
+    if (c.color === "red") {
+      for (const q of state.consequences || []) {
+        if (!q.deleted && q.to === ctx.by && (q.status === "pending" || q.status === "accepted")) { closeConsequence(state, q, "declined", ctx); setAside++; }
+      }
+    }
+    return { ok: true, checkin: c, paused, setAside };
   }
 
   /** Only the author can remove a check-in. The tombstone keeps no note or needs. */
@@ -790,11 +802,15 @@
     const details = cleanText(i.details, LIMITS.agreementDetails);
     const reviewOn = i.reviewOn ? String(i.reviewOn) : "";
     if (reviewOn && !parseDateKey(reviewOn)) errors.push({ field: "reviewOn", message: "Choose a valid date." });
-    return { ok: errors.length === 0, errors, value: { kind: i.kind, title, details, reviewOn } };
+    // Points only apply to consequences: how many points accepting it costs (agreed in advance).
+    const rawPoints = i.points === undefined || i.points === null || i.points === "" ? 0 : Number(i.points);
+    if (!Number.isInteger(rawPoints) || rawPoints < 0 || rawPoints > LIMITS.penaltyMax) errors.push({ field: "points", message: `Points must be 0–${LIMITS.penaltyMax}.` });
+    const points = i.kind === "consequence" && Number.isInteger(rawPoints) ? Math.min(LIMITS.penaltyMax, Math.max(0, rawPoints)) : 0;
+    return { ok: errors.length === 0, errors, value: { kind: i.kind, title, details, reviewOn, points } };
   }
 
   /** Limits and aftercare needs belong to the person who set them; rules are shared. */
-  function canEditAgreement(a, by) { return a.kind === "rule" || a.createdBy === by; }
+  function canEditAgreement(a, by) { return SHARED_KINDS.includes(a.kind) || a.createdBy === by; }
 
   function setConsent(a, by, yes, now) {
     const prev = a.consents && a.consents[by];
@@ -812,7 +828,7 @@
     if (id && !a) return { ok: false, errors: [{ field: "title", message: "Agreement not found." }] };
     if (a && !canEditAgreement(a, ctx.by)) return { ok: false, errors: [{ field: "title", message: "Only the person who set this can change it." }] };
     if (a && a.kind !== v.value.kind && a.createdBy !== ctx.by) return { ok: false, errors: [{ field: "kind", message: "Only the person who added this can change its kind." }] };
-    if (a && ["kind", "title", "details", "reviewOn"].every((k) => a[k] === v.value[k])) return { ok: true, agreement: a, unchanged: true };
+    if (a && ["kind", "title", "details", "reviewOn", "points"].every((k) => (a[k] || 0) === (v.value[k] || 0))) return { ok: true, agreement: a, unchanged: true };
     if (!a) {
       if (state.agreements.filter((x) => !x.deleted).length >= LIMITS.agreements) return { ok: false, errors: [{ field: "title", message: "Too many agreements." }] };
       a = { id: newId("g"), createdAt: ctx.now, createdBy: ctx.by, deleted: false, consents: {} };
@@ -829,7 +845,7 @@
     const a = state.agreements.find((x) => x.id === id && !x.deleted);
     if (!a) return { ok: false };
     setConsent(a, ctx.by, !!yes, ctx.now);
-    const type = !yes ? "agreement-withdrawn" : a.kind === "rule" ? "agreement-agreed" : "agreement-acknowledged";
+    const type = !yes ? "agreement-withdrawn" : SHARED_KINDS.includes(a.kind) ? "agreement-agreed" : "agreement-acknowledged";
     addActivity(state, { at: ctx.now, by: ctx.by, type, ref: a.id, text: a.title });
     return { ok: true };
   }
@@ -855,7 +871,7 @@
     const withdrawn = ids.filter((id) => current(id) && !c[id].yes);
     const waiting = ids.filter((id) => !current(id));
     return {
-      active: a.kind === "rule" ? agreed.length === ids.length : true,
+      active: SHARED_KINDS.includes(a.kind) ? agreed.length === ids.length : true,
       agreed, withdrawn, waiting,
       needsReview: !!a.reviewOn && a.reviewOn <= dateKey(new Date(now))
     };
@@ -874,6 +890,101 @@
   function mergeAgreement(a, b) {
     const w = newer(a, b);
     return { ...w, consents: mergeConsents(a.consents, b.consents) };
+  }
+
+  // ------------------------------------------------------------ consequences (agreed in advance)
+
+  /**
+   * Whether a consequence may be given right now. Only pre-agreed consequences can be given, never
+   * while either person is paused, and never right after the receiver checked in yellow or red.
+   */
+  function canGiveConsequence(state, now) {
+    if (!state.partner) return { ok: false, reason: "Pair with your partner first." };
+    const to = state.partner.deviceId;
+    if (state.settings.paused) return { ok: false, reason: "You're paused right now." };
+    const pm = state.members && state.members[to];
+    if (pm && pm.paused) return { ok: false, reason: "Your partner is paused. Check in with them instead." };
+    if (partnerAlert(state, now)) return { ok: false, reason: "Your partner checked in yellow or red recently. Check in with them instead." };
+    const open = (state.consequences || []).filter((q) => !q.deleted && q.to === to && (q.status === "pending" || q.status === "accepted")).length;
+    if (open >= LIMITS.openConsequences) return { ok: false, reason: `There are already ${open} open consequences. Let one finish first.` };
+    return { ok: true };
+  }
+
+  function giveConsequence(state, agreementId, input, ctx) {
+    const a = state.agreements.find((x) => x.id === agreementId && !x.deleted);
+    if (!a || a.kind !== "consequence") return { ok: false, errors: [{ field: "_", message: "Choose a consequence you both agreed to." }] };
+    if (!agreementStatus(state, a, ctx.now).active) return { ok: false, errors: [{ field: "_", message: "You both need to agree to this consequence first." }] };
+    const can = canGiveConsequence(state, ctx.now);
+    if (!can.ok) return { ok: false, errors: [{ field: "_", message: can.reason }] };
+    const reason = cleanText((input || {}).reason, LIMITS.consequenceReason);
+    const q = {
+      id: newId("q"), at: ctx.now, by: ctx.by, to: state.partner.deviceId, agreementId: a.id,
+      title: a.title, details: a.details, points: a.points || 0, reason, status: "pending",
+      updatedAt: ctx.now, updatedBy: ctx.by, deleted: false
+    };
+    state.consequences.push(q);
+    state.consequences = trimNewest(state.consequences, LIMITS.consequences);
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "consequence-given", ref: q.id, text: q.title });
+    return { ok: true, consequence: q };
+  }
+
+  /** Close a consequence; if it had cost points, give them back. */
+  function closeConsequence(state, q, status, ctx) {
+    q.status = status; q.updatedAt = Math.max(ctx.now, q.updatedAt + 1); q.updatedBy = ctx.by;
+    reconcileConsequencePoints(state);
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "consequence-" + status, ref: q.id, text: q.title });
+  }
+
+  /**
+   * Accepting costs the agreed points (never more than the current balance). Points are returned
+   * if the consequence is later declined or let go. Ledger ids are derived from the consequence
+   * id, so both phones always end up with the same entries even after conflicting edits.
+   */
+  function reconcileConsequencePoints(state) {
+    const ids = new Set(state.ledger.map((e) => e.id));
+    for (const q of state.consequences || []) {
+      const charge = state.ledger.find((e) => e.id === "l-q-" + q.id);
+      if (charge && (q.status === "declined" || q.status === "cancelled") && !ids.has("l-qr-" + q.id) && charge.points < 0) {
+        state.ledger.push({ id: "l-qr-" + q.id, type: "adjust", points: -charge.points, at: Math.max(q.updatedAt, charge.at), by: q.updatedBy, title: cleanText(`↩️ ${q.title}`, 140) });
+        ids.add("l-qr-" + q.id);
+      }
+    }
+  }
+
+  /**
+   * accept / decline / done are for the receiver; cancel ("let it go") is for the giver.
+   * The receiver can decline at any time, even after accepting, and never needs a reason.
+   */
+  function respondConsequence(state, id, action, ctx) {
+    const q = (state.consequences || []).find((x) => x.id === id && !x.deleted);
+    if (!q) return { ok: false };
+    const open = q.status === "pending" || q.status === "accepted";
+    if (action === "cancel") {
+      if (q.by !== ctx.by || !open) return { ok: false };
+      closeConsequence(state, q, "cancelled", ctx);
+      return { ok: true };
+    }
+    if (q.to !== ctx.by) return { ok: false };
+    if (action === "decline" && open) { closeConsequence(state, q, "declined", ctx); return { ok: true }; }
+    if (action === "done" && q.status === "accepted") { closeConsequence(state, q, "done", ctx); return { ok: true }; }
+    if (action === "accept" && q.status === "pending") {
+      q.status = "accepted"; q.updatedAt = Math.max(ctx.now, q.updatedAt + 1); q.updatedBy = ctx.by;
+      const cost = Math.min(q.points, Math.max(0, foldLedger(state.ledger).balance));
+      if (cost > 0 && !state.ledger.some((e) => e.id === "l-q-" + q.id)) {
+        state.ledger.push({ id: "l-q-" + q.id, type: "adjust", points: -cost, at: ctx.now, by: ctx.by, title: cleanText(`⚖️ ${q.title}`, 140) });
+      }
+      addActivity(state, { at: ctx.now, by: ctx.by, type: "consequence-accepted", ref: q.id, text: q.title });
+      return { ok: true, cost };
+    }
+    return { ok: false };
+  }
+
+  /** Only the giver can remove a closed consequence from the list. */
+  function deleteConsequence(state, id, ctx) {
+    const q = (state.consequences || []).find((x) => x.id === id && !x.deleted);
+    if (!q || q.by !== ctx.by || q.status === "pending" || q.status === "accepted") return { ok: false };
+    Object.assign(q, { deleted: true, reason: "", details: "", updatedAt: Math.max(ctx.now, q.updatedAt + 1), updatedBy: ctx.by });
+    return { ok: true };
   }
 
   // ------------------------------------------------------------ validation & migration
@@ -985,6 +1096,26 @@
     return { id: a.id, ...validateAgreementInput(a, { strict: true }).value, createdAt: a.createdAt, createdBy: a.createdBy, updatedAt: a.updatedAt, updatedBy: String(a.updatedBy || a.createdBy), deleted: a.deleted, consents };
   }
 
+  function validateConsequenceRecord(q, path, errors) {
+    if (!isObj(q)) return fail(errors, path, "must be an object");
+    validateMeta(q, path, errors, ["at", "updatedAt"]);
+    for (const k of ["by", "to", "agreementId"]) if (typeof q[k] !== "string" || !ID_RE.test(q[k])) fail(errors, `${path}.${k}`, "invalid");
+    if (typeof q.title !== "string" || q.title.length > LIMITS.agreementTitle) fail(errors, `${path}.title`, "invalid");
+    if (typeof q.details !== "string" || q.details.length > LIMITS.agreementDetails) fail(errors, `${path}.details`, "invalid");
+    if (typeof q.reason !== "string" || q.reason.length > LIMITS.consequenceReason) fail(errors, `${path}.reason`, "invalid");
+    if (!Number.isInteger(q.points) || q.points < 0 || q.points > LIMITS.penaltyMax) fail(errors, `${path}.points`, "invalid");
+    if (!CONSEQUENCE_STATUS.includes(q.status)) fail(errors, `${path}.status`, "unsupported value");
+  }
+
+  function cleanConsequence(q) {
+    return {
+      id: q.id, at: q.at, by: q.by, to: q.to, agreementId: q.agreementId,
+      title: cleanText(q.title, LIMITS.agreementTitle), details: cleanText(q.details, LIMITS.agreementDetails),
+      points: q.points, reason: cleanText(q.reason, LIMITS.consequenceReason), status: q.status,
+      updatedAt: q.updatedAt, updatedBy: String(q.updatedBy || q.by), deleted: q.deleted
+    };
+  }
+
   function cleanActivity(a) {
     if (!isObj(a) || typeof a.id !== "string" || !ID_RE.test(a.id) || !Number.isFinite(a.at)) return null;
     return { id: a.id, at: a.at, by: String(a.by || "").slice(0, LIMITS.idLength), type: cleanText(a.type, 32), ref: cleanText(a.ref, LIMITS.idLength), text: cleanText(a.text, 140) };
@@ -1032,16 +1163,19 @@
     if (!isObj(d)) return { ok: false, errors: ["data: must be an object"] };
     for (const k of ["tasks", "ledger", "rewards"]) if (!Array.isArray(d[k])) fail(errors, k, "must be a list");
     // activity, checkins, notes and agreements are optional so older backups and partners still work.
-    for (const k of ["activity", "checkins", "notes", "agreements"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
+    for (const k of ["activity", "checkins", "notes", "agreements", "consequences"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
     if (errors.length) return { ok: false, errors };
-    const checkins = d.checkins || [], notes = d.notes || [], agreements = d.agreements || [];
+    const checkins = d.checkins || [], notes = d.notes || [], agreements = d.agreements || [], consequences = d.consequences || [];
     if (checkins.length > LIMITS.checkins * 2) fail(errors, "checkins", "too many entries");
     if (notes.length > LIMITS.notes * 2) fail(errors, "notes", "too many entries");
     if (agreements.length > LIMITS.agreements * 5) fail(errors, "agreements", "too many entries");
+    if (consequences.length > LIMITS.consequences * 2) fail(errors, "consequences", "too many entries");
     if (errors.length) return { ok: false, errors };
     checkins.forEach((c, i) => validateCheckinRecord(c, `checkins[${i}]`, errors));
     notes.forEach((n, i) => validateNoteRecord(n, `notes[${i}]`, errors));
     agreements.forEach((a, i) => validateAgreementRecord(a, `agreements[${i}]`, errors));
+    consequences.forEach((q, i) => validateConsequenceRecord(q, `consequences[${i}]`, errors));
+    checkUnique(consequences, "consequences", errors);
     checkUnique(checkins, "checkins", errors); checkUnique(notes, "notes", errors); checkUnique(agreements, "agreements", errors);
     if (d.tasks.length > LIMITS.tasks) fail(errors, "tasks", "too many tasks");
     if (d.ledger.length > LIMITS.ledger) fail(errors, "ledger", "too many entries");
@@ -1063,7 +1197,8 @@
         activity: (d.activity || []).map(cleanActivity).filter(Boolean).slice(-LIMITS.activity),
         checkins: trimNewest(checkins.map(cleanCheckin), LIMITS.checkins),
         notes: trimNewest(notes.map(cleanNote), LIMITS.notes),
-        agreements: agreements.map(cleanAgreement)
+        agreements: agreements.map(cleanAgreement),
+        consequences: trimNewest(consequences.map(cleanConsequence), LIMITS.consequences)
       }
     };
   }
@@ -1125,7 +1260,7 @@
       data: {
         profile: state.profile, settings: state.settings,
         tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity,
-        checkins: state.checkins, notes: state.notes, agreements: state.agreements
+        checkins: state.checkins, notes: state.notes, agreements: state.agreements, consequences: state.consequences
       }
     };
   }
@@ -1135,6 +1270,7 @@
     state.profile = data.profile; state.settings = data.settings;
     state.tasks = data.tasks; state.ledger = data.ledger; state.rewards = data.rewards; state.activity = data.activity;
     state.checkins = data.checkins || []; state.notes = data.notes || []; state.agreements = data.agreements || [];
+    state.consequences = data.consequences || [];
     touchMember(state, now);
     return state;
   }
@@ -1203,7 +1339,8 @@
       data: {
         tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity, members: state.members,
         // Private check-ins never leave this phone.
-        checkins: (state.checkins || []).filter((c) => !c.private), notes: state.notes || [], agreements: state.agreements || []
+        checkins: (state.checkins || []).filter((c) => !c.private), notes: state.notes || [], agreements: state.agreements || [],
+        consequences: state.consequences || []
       }
     };
   }
@@ -1248,7 +1385,8 @@
     const checkins = trimNewest(mergeById(local.checkins || [], remote.checkins || [], newer), LIMITS.checkins);
     const notes = trimNewest(mergeById(local.notes || [], remote.notes || [], newer), LIMITS.notes);
     const agreements = mergeById(local.agreements || [], remote.agreements || [], mergeAgreement).sort(byCreation);
-    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements };
+    const consequences = trimNewest(mergeById(local.consequences || [], remote.consequences || [], newer), LIMITS.consequences);
+    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences };
   }
 
   /** Validate a partner's sync payload before merging. */
@@ -1274,10 +1412,13 @@
     state.agreements = (merged.agreements || []).map((a) => {
       const local = mine.get(a.id);
       let out = { ...a, consents: { ...a.consents } };
-      if (local && local.kind !== "rule" && local.createdBy === state.deviceId) out = { ...local, consents: { ...a.consents } };
+      if (local && !SHARED_KINDS.includes(local.kind) && local.createdBy === state.deviceId) out = { ...local, consents: { ...a.consents } };
       if (local && local.consents && local.consents[state.deviceId]) out.consents[state.deviceId] = { ...local.consents[state.deviceId] };
       return out;
     });
+    state.consequences = (merged.consequences || []).map((q) => ({ ...q }));
+    // If one phone accepted while the other let it go, make sure the points come back.
+    reconcileConsequencePoints(state);
     state.members = { ...merged.members };
     // Our own profile is authoritative for our own member record.
     touchMember(state, Math.max(now, (state.members[state.deviceId] && state.members[state.deviceId].updatedAt) || 0));
@@ -1300,7 +1441,7 @@
   return {
     SCHEMA_VERSION, BACKUP_FORMAT, LEGACY_BACKUP_FORMAT, SYNC_FORMAT, LIMITS,
     REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, LEAD_TIMES,
-    CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, ROLE_NAMES,
+    CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, SHARED_KINDS, CONSEQUENCE_STATUS, ROLE_NAMES,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
     defaultRepeat, normalizeRepeat, nextDue, repeatLabel,
     createState, defaultSettings, defaultProfile, touchMember,
@@ -1310,6 +1451,7 @@
     computeReminders, applyQuietHours, describeLead, checkinReminderId,
     validateCheckinInput, addCheckin, deleteCheckin, hasCheckinOn, latestCheckin, checkinHistory, partnerAlert,
     sendNote, deleteNote,
+    canGiveConsequence, giveConsequence, respondConsequence, deleteConsequence,
     validateAgreementInput, saveAgreement, respondAgreement, deleteAgreement, agreementStatus, canEditAgreement, consentMembers,
     dailyCounts, streaks, summary, badges,
     validateData, migrateV1, parseBackup, serializeBackup, applyData, loadState, serializeState,

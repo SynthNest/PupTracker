@@ -275,7 +275,10 @@
     "resumed": "resumed participation", "paired": "paired with", "unpaired": "unlinked from",
     "checkin": "checked in", "praise": "sent a kind note", "agreement-added": "added the agreement",
     "agreement-edited": "changed the agreement", "agreement-agreed": "agreed to", "agreement-withdrawn": "withdrew from",
-    "agreement-acknowledged": "acknowledged", "agreement-deleted": "removed the agreement"
+    "agreement-acknowledged": "acknowledged", "agreement-deleted": "removed the agreement",
+    "consequence-given": "gave the consequence", "consequence-accepted": "accepted the consequence",
+    "consequence-declined": "declined the consequence", "consequence-done": "finished the consequence",
+    "consequence-cancelled": "let go of the consequence"
   };
 
   function renderProgress(sum) {
@@ -524,7 +527,7 @@
   function afterCheckin(res) {
     save(); renderAll(); fillSettingsForm();
     if (state.partner && syncStatus.paired) startSync(true);
-    if (res.checkin.color === "red") toast(res.paused ? "Red: everything is paused for you. Take the time you need 🌙" : "Red noted. You're already paused 🌙");
+    if (res.checkin.color === "red") toast((res.paused ? "Red: everything is paused for you." : "Red noted. You're already paused.") + (res.setAside ? " Open consequences are set aside." : "") + " Take the time you need 🌙");
     else toast(res.checkin.private ? "Check-in saved privately" : "Thanks for checking in 🐾");
   }
 
@@ -588,6 +591,7 @@
 
   const KIND_INFO = {
     rule: { title: "Rules and protocols", hint: "Counts only when both of you agree. Either of you can withdraw at any time." },
+    consequence: { title: "Agreed consequences", hint: "Something you both agree, in advance, can follow a broken rule. Only usable when both of you agree to it. The person receiving it can always decline." },
     limit: { title: "Hard limits", hint: "A firm no. It applies straight away, and only you can change or remove it." },
     "soft-limit": { title: "Soft limits", hint: "Only after talking it through first. Only you can change or remove it." },
     aftercare: { title: "Aftercare and care needs", hint: "What helps you feel safe and cared for. Only you can change or remove it." }
@@ -600,7 +604,8 @@
     const mine = a.createdBy === me;
     const who = (id) => (id === me ? "you" : memberName(id));
     let status;
-    if (a.kind === "rule") {
+    const shared = C.SHARED_KINDS.includes(a.kind);
+    if (shared) {
       status = st.active ? (partnerId ? "✅ Agreed by both of you" : "✅ In effect")
         : st.withdrawn.length ? `⏸ On hold: ${st.withdrawn.map(who).join(" and ")} withdrew`
         : `⏳ Waiting for ${st.waiting.map(who).join(" and ")}`;
@@ -613,7 +618,8 @@
     }
     const buttons = [];
     const myCurrent = st.agreed.includes(me);
-    if (a.kind === "rule") {
+    if (a.kind === "consequence" && st.active && partnerId) buttons.push(`<button class="secondary small" data-give-consequence="${esc(a.id)}">Give</button>`);
+    if (shared) {
       buttons.push(myCurrent ? `<button class="task-action" data-agree="${esc(a.id)}" data-yes="0">Withdraw</button>` : `<button class="primary small" data-agree="${esc(a.id)}" data-yes="1">Agree</button>`);
     } else if (!mine && !myCurrent) {
       buttons.push(`<button class="primary small" data-agree="${esc(a.id)}" data-yes="1">Acknowledge</button>`);
@@ -622,13 +628,46 @@
     return `<article class="agreement ${st.active ? "" : "inactive"}">
       <h4>${esc(a.title)}</h4>
       ${a.details ? `<p class="agreement-details">${esc(a.details)}</p>` : ""}
+      ${a.kind === "consequence" && a.points ? `<p class="task-meta">Costs ${a.points} pts when accepted</p>` : ""}
       <p class="task-meta">${esc(status)}${st.needsReview ? ` <span class="chip-soft">Time to review</span>` : a.reviewOn ? ` · review ${esc(C.parseDateKey(a.reviewOn) ? new Date(a.reviewOn + "T00:00").toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }) : a.reviewOn)}` : ""}</p>
       <div class="task-actions">${buttons.join("")}</div>
     </article>`;
   }
 
+  const Q_STATUS = { pending: "⏳ Waiting for an answer", accepted: "Accepted", declined: "Declined, no problem", done: "✅ Done", cancelled: "Let go" };
+  function consequenceCard(q) {
+    const me = state.deviceId;
+    const toMe = q.to === me;
+    const head = toMe ? `From ${esc(personName(q.by))}` : `For ${esc(personName(q.to))}`;
+    const buttons = [];
+    if (toMe && q.status === "pending") buttons.push(`<button class="primary small" data-consequence="${esc(q.id)}" data-act="accept">Accept</button>`);
+    if (toMe && q.status === "accepted") buttons.push(`<button class="primary small" data-consequence="${esc(q.id)}" data-act="done">Mark done</button>`);
+    if (toMe && (q.status === "pending" || q.status === "accepted")) buttons.push(`<button class="task-action" data-consequence="${esc(q.id)}" data-act="decline">Decline</button>`);
+    if (!toMe && (q.status === "pending" || q.status === "accepted")) buttons.push(`<button class="task-action" data-consequence="${esc(q.id)}" data-act="cancel">Let it go</button>`);
+    if (!toMe && q.status !== "pending" && q.status !== "accepted") buttons.push(`<button class="task-action delete" data-consequence="${esc(q.id)}" data-act="remove" aria-label="Remove ${esc(q.title)} from the list">×</button>`);
+    const talk = q.status === "declined" ? `<p class="muted tiny">A good moment to talk it over together, gently.</p>` : "";
+    return `<article class="agreement consequence ${q.status}">
+      <h4>⚖️ ${esc(q.title)}</h4>
+      ${q.details ? `<p class="agreement-details">${esc(q.details)}</p>` : ""}
+      ${q.reason ? `<p class="agreement-details">Why: “${esc(q.reason)}”</p>` : ""}
+      <p class="task-meta">${head} · ${esc(fmtWhen(q.at))}${q.points ? ` · ${q.points} pts` : ""} · ${esc(Q_STATUS[q.status])}</p>
+      ${talk}
+      <div class="task-actions">${buttons.join("")}</div>
+    </article>`;
+  }
+
+  function renderConsequences(now) {
+    const list = (state.consequences || []).filter((q) => !q.deleted);
+    const open = list.filter((q) => q.status === "pending" || q.status === "accepted");
+    const recent = list.filter((q) => !open.includes(q) && now - q.updatedAt < 14 * 86400000);
+    const shown = open.sort((a, b) => b.at - a.at).concat(recent.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 10));
+    $("#consequence-panel").hidden = !shown.length;
+    $("#consequence-list").innerHTML = shown.map(consequenceCard).join("");
+  }
+
   function renderAgreements() {
     const now = Date.now();
+    renderConsequences(now);
     const live = state.agreements.filter((a) => !a.deleted);
     $("#agreement-groups").innerHTML = live.length ? C.AGREEMENT_KINDS.map((k) => {
       const items = live.filter((a) => a.kind === k);
@@ -646,6 +685,7 @@
     $("#agreement-title").value = a ? a.title : "";
     $("#agreement-details").value = a ? a.details : "";
     $("#agreement-review").value = a ? a.reviewOn : "";
+    $("#agreement-points").value = a && a.points ? String(a.points) : "0";
     $("#agreement-delete").hidden = !a;
     syncKindHint();
     openDialog($("#agreement-dialog"));
@@ -654,17 +694,18 @@
   function syncKindHint() {
     const k = $("#agreement-kind").value;
     let hint = KIND_INFO[k].hint;
-    if (k === "rule" && editingAgreementId) hint += " Saving a change asks your partner to agree again.";
+    if (C.SHARED_KINDS.includes(k) && editingAgreementId) hint += " Saving a change asks your partner to agree again.";
     $("#agreement-kind-hint").textContent = hint;
+    $("#agreement-points-row").hidden = k !== "consequence";
   }
   $("#agreement-kind").addEventListener("change", syncKindHint);
   $("#add-agreement-open").addEventListener("click", () => openAgreementDialog(null));
 
   $("#agreement-form").addEventListener("submit", (e) => {
     e.preventDefault(); clearErrors(e.currentTarget);
-    const res = C.saveAgreement(state, editingAgreementId, { kind: $("#agreement-kind").value, title: $("#agreement-title").value, details: $("#agreement-details").value, reviewOn: $("#agreement-review").value }, ctx());
-    if (!res.ok) return showErrors(res.errors, { title: ["#agreement-title", "#err-agreement-title"], reviewOn: ["#agreement-review", "#err-agreement-review"], kind: ["#agreement-kind", "#err-agreement-title"], _: ["#agreement-title", "#err-agreement-title"] });
-    const isRule = res.agreement.kind === "rule";
+    const res = C.saveAgreement(state, editingAgreementId, { kind: $("#agreement-kind").value, title: $("#agreement-title").value, details: $("#agreement-details").value, reviewOn: $("#agreement-review").value, points: $("#agreement-points").value }, ctx());
+    if (!res.ok) return showErrors(res.errors, { title: ["#agreement-title", "#err-agreement-title"], reviewOn: ["#agreement-review", "#err-agreement-review"], points: ["#agreement-points", "#err-agreement-points"], kind: ["#agreement-kind", "#err-agreement-title"], _: ["#agreement-title", "#err-agreement-title"] });
+    const isRule = C.SHARED_KINDS.includes(res.agreement.kind);
     toast(res.unchanged ? "No changes" : isRule && state.partner ? "Saved. Waiting for your partner to agree 📜" : "Saved 📜");
     $("#agreement-dialog").close(); editingAgreementId = null;
     if (!res.unchanged) { save(); renderAll(); }
@@ -687,8 +728,48 @@
     if (!yes && !await ask("Withdraw your agreement?", `"${a.title}" goes on hold until you agree again. You never need a reason.`, "Withdraw")) return;
     if (C.respondAgreement(state, a.id, yes, ctx()).ok) {
       save(); renderAll();
-      toast(!yes ? "Withdrawn. It's on hold now." : a.kind === "rule" ? "Agreed 📜" : "Acknowledged 💞");
+      toast(!yes ? "Withdrawn. It's on hold now." : C.SHARED_KINDS.includes(a.kind) ? "Agreed 📜" : "Acknowledged 💞");
     }
+  });
+
+  // ------------------------------------------------------------ consequences
+
+  let givingAgreementId = null;
+  document.addEventListener("click", async (e) => {
+    const g = e.target.closest("[data-give-consequence]");
+    if (g) {
+      const a = state.agreements.find((x) => x.id === g.dataset.giveConsequence && !x.deleted);
+      if (!a) return;
+      const can = C.canGiveConsequence(state, Date.now());
+      if (!can.ok) { await ask("Not right now", can.reason, "OK", { alertOnly: true }); return; }
+      givingAgreementId = a.id;
+      $("#consequence-summary").textContent = `${a.title}${a.points ? ` (${a.points} pts)` : ""} for ${memberName(state.partner.deviceId)}`;
+      $("#consequence-reason").value = ""; $("#err-consequence").textContent = "";
+      openDialog($("#consequence-dialog"));
+      $("#consequence-reason").focus();
+      return;
+    }
+    const b = e.target.closest("[data-consequence]");
+    if (!b) return;
+    const q = state.consequences.find((x) => x.id === b.dataset.consequence && !x.deleted);
+    if (!q) return;
+    const act = b.dataset.act;
+    if (act === "remove") {
+      if (await ask("Remove from the list?", `"${q.title}" is removed from both phones at the next sync.`, "Remove", { danger: true }) && C.deleteConsequence(state, q.id, ctx()).ok) { save(); renderAll(); }
+      return;
+    }
+    if (act === "accept" && q.points && !await ask("Accept this consequence?", `Accepting costs up to ${q.points} points. You can still decline later and get them back.`, "Accept")) return;
+    const res = C.respondConsequence(state, q.id, act, ctx());
+    if (!res.ok) return;
+    save(); renderAll();
+    toast({ accept: res.cost ? `Accepted (−${res.cost} pts)` : "Accepted", decline: "Declined. That's always okay 💞", done: "Done. Well done 🐾", cancel: "Let go 💞" }[act]);
+  });
+  $("#consequence-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const res = C.giveConsequence(state, givingAgreementId, { reason: $("#consequence-reason").value }, ctx());
+    if (!res.ok) { $("#err-consequence").textContent = res.errors[0].message; return; }
+    $("#consequence-dialog").close(); givingAgreementId = null;
+    save(); renderAll(); toast("Given. Your partner can accept or decline ⚖️");
   });
 
   // ------------------------------------------------------------ settings
@@ -957,7 +1038,7 @@
     const v = C.validateSyncPayload(obj);
     if (!v.ok) return { ok: false, error: v.errors[0] };
     if (state.partner && v.from !== state.partner.deviceId) return { ok: false, error: "unknown-device" };
-    const before = { alert: (C.partnerAlert(state, Date.now()) || {}).id, notes: new Set(state.notes.map((n) => n.id)) };
+    const before = { alert: (C.partnerAlert(state, Date.now()) || {}).id, notes: new Set(state.notes.map((n) => n.id)), consequences: new Set(state.consequences.map((q) => q.id)) };
     C.applyMerge(state, C.mergeShared(state, v.data), Date.now());
     announceIncoming(before);
     const pm = state.members[v.from];
@@ -969,6 +1050,8 @@
   function announceIncoming(before) {
     const alert = C.partnerAlert(state, Date.now());
     if (alert && alert.id !== before.alert) { playSound("chime"); toast(alert.color === "red" ? `${memberName(alert.by)} called red. Please check in gently.` : `${memberName(alert.by)} checked in yellow.`); return; }
+    const given = state.consequences.filter((q) => !q.deleted && q.to === state.deviceId && q.status === "pending" && !before.consequences.has(q.id));
+    if (given.length) { playSound("chime"); toast(`⚖️ ${memberName(given[given.length - 1].by)} gave you a consequence. See Agreements.`); return; }
     const fresh = state.notes.filter((n) => !n.deleted && n.by !== state.deviceId && !before.notes.has(n.id));
     if (fresh.length) { playSound("chime"); toast(`${fresh[fresh.length - 1].emoji} New note from ${memberName(fresh[fresh.length - 1].by)}`); }
   }

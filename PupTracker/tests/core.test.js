@@ -693,3 +693,134 @@ test("new collections survive backup round trip and are optional for older data"
   bad3.data.settings.roleNames = "boss";
   assert.equal(C.parseBackup(JSON.stringify(bad3), as("d-x", 1)).ok, false);
 });
+
+// ------------------------------------------------------------ consequences
+
+function agreedConsequence(a, b, points, when) {
+  const g = C.saveAgreement(a, null, { kind: "consequence", title: "Early night", details: "Phone off at 21:30", points }, as("d-a", when)).agreement;
+  syncBoth(a, b, at(when) + 60000);
+  C.respondAgreement(b, g.id, true, { now: at(when) + 120000, by: "d-b" });
+  syncBoth(a, b, at(when) + 180000);
+  return g;
+}
+
+test("consequences: only pre-agreed ones, never solo, points validated", () => {
+  const solo = C.createState({ now: at("2026-03-01T09:00"), deviceId: "d-s", empty: true });
+  const sg = C.saveAgreement(solo, null, { kind: "consequence", title: "Lines" }, as("d-s", "2026-03-01T10:00")).agreement;
+  assert.equal(C.giveConsequence(solo, sg.id, {}, as("d-s", "2026-03-01T10:01")).ok, false, "needs a partner");
+  const { a, b } = linked();
+  assert.equal(C.saveAgreement(a, null, { kind: "consequence", title: "x", points: 51 }, as("d-a", "2026-03-01T10:00")).ok, false);
+  assert.equal(C.saveAgreement(a, null, { kind: "rule", title: "r", points: 10 }, as("d-a", "2026-03-01T10:00")).agreement.points, 0, "points only on consequences");
+  const g = C.saveAgreement(a, null, { kind: "consequence", title: "Early night", points: 10 }, as("d-a", "2026-03-01T10:00")).agreement;
+  assert.equal(C.giveConsequence(a, g.id, {}, as("d-a", "2026-03-01T10:01")).ok, false, "B has not agreed yet");
+  const rule = a.agreements.find((x) => x.kind === "rule");
+  assert.equal(C.giveConsequence(a, rule.id, {}, as("d-a", "2026-03-01T10:01")).ok, false, "a rule is not a consequence");
+  syncBoth(a, b, at("2026-03-01T10:02"));
+  assert.ok(C.canEditAgreement(b.agreements.find((x) => x.id === g.id), "d-b"), "consequences are shared like rules");
+  C.respondAgreement(b, g.id, true, as("d-b", "2026-03-01T10:03"));
+  syncBoth(a, b, at("2026-03-01T10:04"));
+  assert.ok(C.giveConsequence(a, g.id, { reason: "  stayed up late  " }, as("d-a", "2026-03-01T10:05")).ok);
+  // Changing the points is a new version that needs fresh agreement.
+  C.saveAgreement(a, g.id, { kind: "consequence", title: "Early night", points: 20 }, as("d-a", "2026-03-01T11:00"));
+  assert.equal(C.giveConsequence(a, g.id, {}, as("d-a", "2026-03-01T11:01")).ok, false);
+});
+
+test("consequences: receiver accepts, declines or finishes; giver can let it go; points come back", () => {
+  const { a, b } = linked();
+  C.sendNote(a, { text: "Good pup", points: 6 }, as("d-a", "2026-03-01T09:30"));
+  const g = agreedConsequence(a, b, 10, "2026-03-01T10:00");
+  const q = C.giveConsequence(a, g.id, { reason: "  stayed up late  " }, as("d-a", "2026-03-01T11:00")).consequence;
+  assert.equal(q.status, "pending"); assert.equal(q.reason, "stayed up late"); assert.equal(q.to, "d-b"); assert.equal(q.points, 10);
+  syncBoth(a, b, at("2026-03-01T11:01"));
+  assert.equal(C.respondConsequence(b, q.id, "cancel", as("d-b", "2026-03-01T11:02")).ok, false, "only the giver can let it go");
+  assert.equal(C.respondConsequence(a, q.id, "accept", as("d-a", "2026-03-01T11:02")).ok, false, "only the receiver can accept");
+  assert.equal(C.respondConsequence(b, q.id, "done", as("d-b", "2026-03-01T11:02")).ok, false, "must accept first");
+  const acc = C.respondConsequence(b, q.id, "accept", as("d-b", "2026-03-01T11:03"));
+  assert.ok(acc.ok); assert.equal(acc.cost, 6, "never costs more than the balance");
+  assert.equal(C.foldLedger(b.ledger).balance, 0);
+  // Declining after accepting is always allowed and returns the points.
+  assert.ok(C.respondConsequence(b, q.id, "decline", as("d-b", "2026-03-01T12:00")).ok);
+  assert.equal(C.foldLedger(b.ledger).balance, 6);
+  syncBoth(a, b, at("2026-03-01T12:01"));
+  assert.equal(C.foldLedger(a.ledger).balance, 6);
+  assert.equal(C.respondConsequence(b, q.id, "accept", as("d-b", "2026-03-01T12:02")).ok, false, "closed");
+  // A second one is accepted and done: the points stay spent.
+  const q2 = C.giveConsequence(a, g.id, {}, as("d-a", "2026-03-01T13:00")).consequence;
+  syncBoth(a, b, at("2026-03-01T13:01"));
+  C.respondConsequence(b, q2.id, "accept", as("d-b", "2026-03-01T13:02"));
+  assert.ok(C.respondConsequence(b, q2.id, "done", as("d-b", "2026-03-01T14:00")).ok);
+  syncBoth(a, b, at("2026-03-01T14:01"));
+  assert.equal(C.foldLedger(a.ledger).balance, 0);
+  assert.equal(C.respondConsequence(a, q2.id, "cancel", as("d-a", "2026-03-01T14:02")).ok, false, "done is final");
+  // Only the giver can remove a closed one from the list.
+  assert.equal(C.deleteConsequence(b, q2.id, as("d-b", "2026-03-01T14:03")).ok, false);
+  assert.ok(C.deleteConsequence(a, q2.id, as("d-a", "2026-03-01T14:03")).ok);
+  const q3 = C.giveConsequence(a, g.id, {}, as("d-a", "2026-03-01T15:00")).consequence;
+  assert.equal(C.deleteConsequence(a, q3.id, as("d-a", "2026-03-01T15:01")).ok, false, "open ones can't be removed, only let go");
+  assert.ok(C.respondConsequence(a, q3.id, "cancel", as("d-a", "2026-03-01T15:02")).ok);
+  syncBoth(a, b, at("2026-03-01T15:03"));
+  assert.deepEqual(a.consequences, b.consequences);
+});
+
+test("consequences can't be given while the receiver is paused, yellow or red, or already has three open", () => {
+  const { a, b } = linked();
+  C.sendNote(a, { text: "Good pup", points: 50 }, as("d-a", "2026-03-01T09:30"));
+  const g = agreedConsequence(a, b, 5, "2026-03-01T10:00");
+  C.addCheckin(b, { color: "yellow" }, as("d-b", "2026-03-01T11:00"));
+  syncBoth(a, b, at("2026-03-01T11:01"));
+  assert.equal(C.canGiveConsequence(a, at("2026-03-01T11:02")).ok, false);
+  assert.equal(C.giveConsequence(a, g.id, {}, as("d-a", "2026-03-01T11:02")).ok, false);
+  C.addCheckin(b, { color: "green" }, as("d-b", "2026-03-01T12:00"));
+  syncBoth(a, b, at("2026-03-01T12:01"));
+  const ids = [1, 2, 3].map((i) => C.giveConsequence(a, g.id, {}, as("d-a", `2026-03-01T12:0${i + 1}`)).consequence.id);
+  assert.equal(C.giveConsequence(a, g.id, {}, as("d-a", "2026-03-01T12:05")).ok, false, "at most three open");
+  syncBoth(a, b, at("2026-03-01T12:06"));
+  C.respondConsequence(b, ids[0], "accept", as("d-b", "2026-03-01T12:07"));
+  assert.equal(C.foldLedger(b.ledger).balance, 45);
+  // Red sets aside everything open for that person and gives the points back.
+  const r = C.addCheckin(b, { color: "red" }, as("d-b", "2026-03-01T12:08"));
+  assert.equal(r.setAside, 3);
+  assert.ok(b.consequences.every((q) => q.status === "declined"));
+  assert.equal(C.foldLedger(b.ledger).balance, 50);
+  syncBoth(a, b, at("2026-03-01T12:09"));
+  assert.equal(C.canGiveConsequence(a, at("2026-03-02T13:00")).ok, false, "still paused after red");
+  b.settings.paused = false; C.touchMember(b, at("2026-03-02T13:00"));
+  C.addCheckin(b, { color: "green" }, as("d-b", "2026-03-02T13:00"));
+  syncBoth(a, b, at("2026-03-02T13:01"));
+  assert.ok(C.canGiveConsequence(a, at("2026-03-02T13:02")).ok);
+  a.settings.paused = true;
+  assert.equal(C.canGiveConsequence(a, at("2026-03-02T13:02")).ok, false, "not while the giver is paused either");
+});
+
+test("conflicting offline answers converge and never lose points", () => {
+  const { a, b } = linked();
+  C.sendNote(a, { text: "Good pup", points: 20 }, as("d-a", "2026-03-01T09:30"));
+  const g = agreedConsequence(a, b, 10, "2026-03-01T10:00");
+  const q = C.giveConsequence(a, g.id, {}, as("d-a", "2026-03-01T11:00")).consequence;
+  syncBoth(a, b, at("2026-03-01T11:01"));
+  // Offline: B accepts, then A lets it go a minute later.
+  C.respondConsequence(b, q.id, "accept", as("d-b", "2026-03-01T11:02"));
+  C.respondConsequence(a, q.id, "cancel", as("d-a", "2026-03-01T11:03"));
+  syncBoth(a, b, at("2026-03-01T11:04"));
+  syncBoth(a, b, at("2026-03-01T11:05"));
+  for (const s of [a, b]) {
+    assert.equal(s.consequences[0].status, "cancelled");
+    assert.equal(C.foldLedger(s.ledger).balance, 20);
+  }
+  assert.deepEqual(a.ledger, b.ledger);
+});
+
+test("consequences survive backup and are validated", () => {
+  const { a, b } = linked();
+  const g = agreedConsequence(a, b, 0, "2026-03-01T10:00");
+  C.giveConsequence(a, g.id, { reason: "kindly" }, as("d-a", "2026-03-01T11:00"));
+  const back = C.parseBackup(JSON.stringify(C.serializeBackup(a, 1)), as("d-x", 1));
+  assert.ok(back.ok, back.errors.join());
+  assert.equal(back.data.consequences[0].reason, "kindly");
+  const bad = JSON.parse(JSON.stringify(C.serializeBackup(a, 1)));
+  bad.data.consequences[0].status = "forever";
+  assert.equal(C.parseBackup(JSON.stringify(bad), as("d-x", 1)).ok, false);
+  const bad2 = JSON.parse(JSON.stringify(C.serializeBackup(a, 1)));
+  bad2.data.consequences[0].points = 500;
+  assert.equal(C.parseBackup(JSON.stringify(bad2), as("d-x", 1)).ok, false);
+});

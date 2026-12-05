@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.2.0 (`versionCode 3`)
+**Project snapshot:** v1.3.0 (`versionCode 4`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -26,8 +26,9 @@ Pup Tracker is a mobile-first routine and task tracker with a puppy-themed visua
   - kind notes (praise) with optional bonus points
   - written agreements (rules, hard and soft limits, aftercare) with explicit, withdrawable consent
   - role names such as Dom/sub or Handler/Pup (labels only)
+  - consequences (punishments) agreed in advance, which the receiver can accept or decline (v1.3, added at the owner's request)
 
-  There are deliberately **no punishment, penalty or point-deduction features**, and nothing in the app lets one person override the other's stop, pause, limits or consent.
+  Consequences exist only as a consent-first feature (§4.8b): both people must agree to each one beforehand, the receiver can always decline, and red or a pause stops them. Nothing in the app lets one person override the other's stop, pause, limits or consent.
 
 ### Product safety and consent requirements
 
@@ -36,6 +37,7 @@ The app focuses on voluntary, mutually agreed routines, positive reinforcement a
 - Each person can **pause their own participation**. This stops their reminders and shows the partner a gentle "taking a break" note. Only that person can resume.
 - **Red always means stop.** One tap from the home screen pauses that person immediately, with no confirmation and no reason needed, and the partner sees an alert after the next sync. Only that person can resume.
 - **Consent is explicit and withdrawable.** A rule counts only when both people agree to its current wording, a changed rule needs fresh agreement, and either person can withdraw at any time without giving a reason. Limits and aftercare needs belong to the person who set them, and the partner's phone can't change them (enforced again in `applyMerge`).
+- **Consequences are opt-in on both sides.** One can only be given if both people agreed to that exact consequence (and its point cost) in advance. The receiver can accept or decline, even after accepting, with no reason needed, and declining returns any points. Nothing can be given while either person is paused or right after the receiver checked in yellow or red, and at most three can be open at once. Calling red sets aside every open consequence for that person.
 - Each person can **unlink** at any time without the other's permission. Each phone keeps its own copy of the data.
 - Copy avoids shaming. Missed tasks are labelled "Earlier", and the footer reminds users that tasks are agreements, not punishments.
 - Notification text is **generic by default**, so task titles don't appear on the lock screen unless the user opts in.
@@ -221,6 +223,20 @@ To build in Android Studio, open the `PupTracker` folder and run **Build → Bui
   - Saving unchanged wording keeps existing consent. Only the creator may edit or delete a non-rule item or change its kind.
 - **Role names** (`settings.roleNames`, per phone): `ROLE_NAMES` maps the two roles to display labels. Role values (`organizer`/`participant`) and rights are unchanged.
 
+### 4.8b Consequences (v1.3)
+- A **consequence agreement** is an agreement with `kind: "consequence"` and `points` (0–50). Like a rule it is shared (`SHARED_KINDS`): either person can edit it, and it is active only when both agree to the current version. Changing the wording or the points needs fresh agreement.
+- `giveConsequence(state, agreementId, { reason }, ctx)` creates a record in `state.consequences` with `status: "pending"`. It copies the title, details and points from the agreement at that moment. It is refused when:
+  - the agreement is not an active consequence;
+  - there is no partner, either person is paused, or `partnerAlert` shows a yellow or red check-in from the last 24 h (`canGiveConsequence` gives the reason for the UI);
+  - the receiver already has 3 open (pending or accepted) consequences.
+- `respondConsequence(state, id, action, ctx)`:
+  - the receiver can `accept` (pending → accepted), `done` (accepted → done) or `decline` (pending or accepted → declined);
+  - the giver can `cancel` ("Let it go": pending or accepted → cancelled).
+- **Points:** accepting adds an `adjust` ledger entry `l-q-<id>` for minus the points, capped at the current balance so it never goes below zero. If the consequence then ends declined or cancelled, `reconcileConsequencePoints` adds a refund `l-qr-<id>`. The ids are derived from the consequence id, and `applyMerge` runs the reconcile too, so if one phone accepts while the other lets it go, both phones converge and no points are lost.
+- **Red check-in:** `addCheckin` with red declines every open consequence for that person and returns the points (`setAside` in the result).
+- Only the giver can remove a closed one from the list (`deleteConsequence`; the tombstone drops the reason and details).
+- The UI is in the Agreements tab: a "Consequences" panel shows open ones and those closed in the last 14 days, and consequence agreements have a **Give** button when paired. An incoming one plays a chime and shows a toast. Both people have the same buttons whatever their role names.
+
 ### 4.9 Persistence and migration
 - State is stored under `localStorage["pup_state_v2"]` with `schemaVersion 2`.
 - On first run, the v1 keys (`pup_tasks`, `pup_settings`, `pup_points`) are migrated to v2. The aggregate v1 points become one `adjust` ledger entry. The v1 keys are left in place.
@@ -270,7 +286,10 @@ See §6 for the design decision and §7 for the security model.
                  updatedAt, updatedBy, deleted }],
   notes:      [{ id, at, by, to, text, emoji, points: 0-50, updatedAt, updatedBy, deleted }],
   agreements: [{ id, kind: "rule"|"limit"|"soft-limit"|"aftercare", title, details, reviewOn: ""|"YYYY-MM-DD",
-                 createdAt, createdBy, updatedAt, updatedBy, deleted, consents: { [deviceId]: { v, yes, at } } }]
+                 createdAt, createdBy, updatedAt, updatedBy, deleted, consents: { [deviceId]: { v, yes, at } } }],
+  // v1.3: agreements may also have kind "consequence" and every agreement carries points (0-50, non-zero only for consequences).
+  consequences: [{ id, at, by, to, agreementId, title, details, points: 0-50, reason,
+                   status: "pending"|"accepted"|"declined"|"done"|"cancelled", updatedAt, updatedBy, deleted }]
 }
 ```
 
@@ -282,6 +301,8 @@ See §6 for the design decision and §7 for the security model.
 - Bonus points use the existing `adjust` ledger type.
 
 Two phones on different versions therefore keep syncing; the v1.1 phone just doesn't see the new features. This is covered by the test "new collections survive backup round trip and are optional for older data".
+
+**v1.3 compatibility:** the `consequences` list is optional in the same way. A v1.2 phone, however, rejects an agreement whose kind is `consequence`, so once a consequence agreement exists **both phones must run v1.3** for sync to work. No v1.2 build was ever installed on a real phone, so this was accepted.
 
 A task is complete when the ledger folds to "completed" for that task and occurrence. Completion is never only a mutable boolean.
 
@@ -322,6 +343,7 @@ The proposed logical entities map onto the local model:
 - **members:** last writer wins per device. Each phone only writes its own member record, so nobody can un-pause the other person.
 - **checkins** and **notes:** last writer wins per id, with tombstones; the newest 1000 and 500 are kept.
 - **agreements:** wording is last writer wins (`newer`), and `consents` are merged per person (the latest `at` wins), so agreeing and editing at the same time can't lose either decision. `applyMerge` then restores this phone's own consent entries, and its own limits and aftercare items, from local state. Partner data can't change them.
+- **consequences:** last writer wins per id, with tombstones; the newest 500 are kept. After merging, `reconcileConsequencePoints` adds any missing refund, so conflicting answers from the two phones never lose points.
 - Both phones run the same pure function on the union, so they converge. Unit tests cover this, and §13 records it on two emulators.
 
 ---
@@ -639,3 +661,28 @@ Everything below was verified without a physical phone.
 - A red check-in reaches the partner only when both apps are open on the same Wi-Fi (no background or internet sync). It always takes effect immediately on the phone where it was called.
 - Check-ins, notes and agreements are not localized (English only).
 - TalkBack was not run end to end on the new screens. They use labelled fieldsets, real buttons and live regions.
+
+---
+
+## 15. Feature pass report: v1.3.0 consequences (2026-12-05)
+
+**Added at the owner's request:** consent-first consequences (punishments), described in §4.8b. Both people agree to a consequence in advance, the receiver can accept or decline, and red or a pause stops them. There are no native changes and no new permissions. The real-phone checklist for the owner is in `PHONE_TESTING.md`.
+
+**Automated results**
+- `npm test`: **51/51**. The 5 new tests cover: pre-agreement and re-agreement, roles, points capped at the balance, refunds, the yellow/red/pause blocks, the limit of three open, red setting consequences aside, conflicting answers converging, and backup validation.
+- `testDebugUnitTest`: 12/12.
+- `connectedDebugAndroidTest`: **25/25 on API 35** and **25/25 on API 33**. The new WebUiTest covers accept with confirmation, decline with refund, no **Give** without a real pairing, and red setting consequences aside.
+- Lint: no issues. Debug and release builds succeed.
+
+**Two-emulator manual test** (API 35 "Alex", role names Dom/sub; API 33 "Sam"; paired over `adb forward`)
+
+| Case | Result |
+|---|---|
+| Alex adds the consequence agreement "Early night" (10 pts) | ✅ The points field appears only for this kind. Alex sees "⏳ Waiting for Sam". |
+| Sam agrees | ✅ Both see "✅ Agreed by both of you" and a **Give** button. |
+| Alex gives it with a reason | ✅ Sam gets "⚖️ Alex gave you a consequence" with a chime. |
+| Sam calls red with one open consequence | ✅ It changes to "Declined, no problem" and the balance is unchanged. Alex's **Give** says "Your partner is paused. Check in with them instead." |
+| Sam resumes and checks in green; Alex gives again; Sam accepts | ✅ The confirmation says the cost. The balance goes 30 → 20 on both phones, and Alex sees "Accepted" with **Let it go**. |
+| Sam taps **Mark done** | ✅ Alex sees ✅ Done. The activity history lists given, agreed and added. |
+
+The emulator-only sync address issue from §14 happened again on Alex's side, and syncing from Sam's side worked around it. Emulators and adb were stopped afterwards, and `C:\Users\xtsum\.android` was removed.
