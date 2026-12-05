@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.1.0 (`versionCode 2`)
+**Project snapshot:** v1.2.0 (`versionCode 3`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -21,12 +21,21 @@ Pup Tracker is a mobile-first routine and task tracker with a puppy-themed visua
 - Points, a user-editable reward catalog and a redemption history.
 - Puppy avatar, collar colour, themes, sound packs and badges.
 - Optional pairing of two Android phones.
+- Tools for a consensual power-exchange (D/s) relationship, all built on consent and positive reinforcement:
+  - traffic-light check-ins with a one-tap red stop
+  - kind notes (praise) with optional bonus points
+  - written agreements (rules, hard and soft limits, aftercare) with explicit, withdrawable consent
+  - role names such as Dom/sub or Handler/Pup (labels only)
+
+  There are deliberately **no punishment, penalty or point-deduction features**, and nothing in the app lets one person override the other's stop, pause, limits or consent.
 
 ### Product safety and consent requirements
 
 The app focuses on voluntary, mutually agreed routines, positive reinforcement and ordinary accountability. The product enforces this, not just the documentation:
 
 - Each person can **pause their own participation**. This stops their reminders and shows the partner a gentle "taking a break" note. Only that person can resume.
+- **Red always means stop.** One tap from the home screen pauses that person immediately, with no confirmation and no reason needed, and the partner sees an alert after the next sync. Only that person can resume.
+- **Consent is explicit and withdrawable.** A rule counts only when both people agree to its current wording, a changed rule needs fresh agreement, and either person can withdraw at any time without giving a reason. Limits and aftercare needs belong to the person who set them, and the partner's phone can't change them (enforced again in `applyMerge`).
 - Each person can **unlink** at any time without the other's permission. Each phone keeps its own copy of the data.
 - Copy avoids shaming. Missed tasks are labelled "Earlier", and the footer reminds users that tasks are agreements, not punishments.
 - Notification text is **generic by default**, so task titles don't appear on the lock screen unless the user opts in.
@@ -192,6 +201,26 @@ To build in Android Studio, open the `PupTracker` folder and run **Build → Bui
   - If the user denies, the app keeps working and Settings shows the state with a button to the system notification settings.
   - If notifications are blocked, `ReminderReceiver` checks this and skips posting.
 
+### 4.8a Check-ins, kind notes and agreements (v1.2)
+- **Check-ins** (`addCheckin`) record a colour (green, yellow or red), an optional mood (1–5), optional needs, a note of up to 200 characters, and a `private` flag.
+  - Red sets `settings.paused` and logs a `paused` activity. The UI's red button skips any dialog and syncs immediately when paired.
+  - Private check-ins are filtered out of `syncPayload` and are not written to the shared activity log.
+  - `partnerAlert` returns the partner's latest yellow or red check-in from the last 24 h. The UI shows it as a banner until **Seen** is tapped (stored locally in `pup_alert_seen`), and announces it with a chime and a toast when a sync brings it in.
+  - `checkinHistory` gives a 14-day strip showing the most serious colour each day. Only the author can delete a check-in; the tombstone drops the note, needs and mood.
+- **Daily check-in reminder** (`settings.checkinReminder` and `checkinTime`):
+  - `computeReminders` adds `checkin-YYYYMMDD` for today, or for tomorrow once today's check-in is done or the time has passed. Paused or notifications-off means no reminder.
+  - `ReminderReceiver.isCheckin` leaves out the **Done** action, so only "Snooze" appears.
+  - The JS adds the pending check-in id to `activeTaskIds`, so a shown or snoozed check-in notification clears once you check in.
+- **Kind notes** (`sendNote`) carry text of up to 200 characters, a sticker and 0–50 bonus points.
+  - Bonus points are an ordinary `adjust` ledger entry with id `l-<noteId>`, so older app versions can still read the ledger.
+  - Only the sender can delete a note, and points already given stay.
+- **Agreements** (`saveAgreement`, `respondAgreement`, `deleteAgreement`, `agreementStatus`):
+  - Kinds are `rule`, `limit`, `soft-limit` and `aftercare`.
+  - Consent is stored per person as `consents[deviceId] = { v, yes, at }`, where `v` is the content version (`updatedAt`) that was agreed to. A wording change bumps `updatedAt`, so older consents no longer count.
+  - A rule is active when every current member (you, plus your partner if paired) has `yes` for the current version. Limits and aftercare apply immediately; for them, consent means acknowledgement.
+  - Saving unchanged wording keeps existing consent. Only the creator may edit or delete a non-rule item or change its kind.
+- **Role names** (`settings.roleNames`, per phone): `ROLE_NAMES` maps the two roles to display labels. Role values (`organizer`/`participant`) and rights are unchanged.
+
 ### 4.9 Persistence and migration
 - State is stored under `localStorage["pup_state_v2"]` with `schemaVersion 2`.
 - On first run, the v1 keys (`pup_tasks`, `pup_settings`, `pup_points`) are migrated to v2. The aggregate v1 points become one `adjust` ledger entry. The v1 keys are left in place.
@@ -235,9 +264,24 @@ See §6 for the design decision and §7 for the security model.
   rewards: [{ id, title, emoji, cost, description, updatedAt, updatedBy, deleted }],
   activity:[{ id, at, by, type, ref, text }],
   members: { [deviceId]: { name, role, avatar, paused, updatedAt } },
-  partner: null | { deviceId, name, role, pairedAt }
+  partner: null | { deviceId, name, role, pairedAt },
+  // v1.2 additions (optional in backups and sync payloads, so v1.1 data and partners still work):
+  checkins:   [{ id, at, by, color: "green"|"yellow"|"red", mood: 0-5, needs: [..NEEDS], note, private,
+                 updatedAt, updatedBy, deleted }],
+  notes:      [{ id, at, by, to, text, emoji, points: 0-50, updatedAt, updatedBy, deleted }],
+  agreements: [{ id, kind: "rule"|"limit"|"soft-limit"|"aftercare", title, details, reviewOn: ""|"YYYY-MM-DD",
+                 createdAt, createdBy, updatedAt, updatedBy, deleted, consents: { [deviceId]: { v, yes, at } } }]
 }
 ```
+
+`settings` also gained `roleNames`, `checkinReminder` and `checkinTime`.
+
+**Why `schemaVersion` stays 2:** the v1.2 additions are purely additive and optional.
+- v1.1 ignores the unknown keys in backups and sync payloads.
+- v1.2 treats missing lists as empty, and merging with a v1.1 partner keeps local items (`mergeById` union).
+- Bonus points use the existing `adjust` ledger type.
+
+Two phones on different versions therefore keep syncing; the v1.1 phone just doesn't see the new features. This is covered by the test "new collections survive backup round trip and are optional for older data".
 
 A task is complete when the ledger folds to "completed" for that task and occurrence. Completion is never only a mutable boolean.
 
@@ -276,6 +320,8 @@ The proposed logical entities map onto the local model:
 - **tasks** and **rewards:** last writer wins per `id`, using `(updatedAt, updatedBy)`. Deletions are tombstones, so they propagate. Duplicate routine occurrences (same `seriesId + due`, different id) are collapsed deterministically.
 - **ledger** and **activity:** union by `id`, sorted deterministically. Duplicate completions of one occurrence are ignored when folding.
 - **members:** last writer wins per device. Each phone only writes its own member record, so nobody can un-pause the other person.
+- **checkins** and **notes:** last writer wins per id, with tombstones; the newest 1000 and 500 are kept.
+- **agreements:** wording is last writer wins (`newer`), and `consents` are merged per person (the latest `at` wins), so agreeing and editing at the same time can't lose either decision. `applyMerge` then restores this phone's own consent entries, and its own limits and aftercare items, from local state. Partner data can't change them.
 - Both phones run the same pure function on the union, so they converge. Unit tests cover this, and §13 records it on two emulators.
 
 ---
@@ -322,6 +368,10 @@ The proposed logical entities map onto the local model:
 - sync merge convergence, last-writer-wins, tombstones and shared pause
 - no duplication of starter tasks
 - native Done actions
+- check-ins: red pauses only the caller, private check-ins never sync, history, the daily reminder (including DST)
+- kind notes and bonus points through the `adjust` ledger
+- agreements: both-must-agree, a change needs re-agreement, withdrawal, review dates, creator-only limits, rejection of forged partner data, commutative merge
+- compatibility of the new lists with v1.1 backups and partners
 
 **B. JVM unit tests.** `SyncProtocolTest` covers:
 - code generation and normalization
@@ -347,6 +397,12 @@ The proposed logical entities map onto the local model:
   - invalid entries ignored
   - the Done action queued and applied once
   - Snooze rescheduling
+  - a check-in reminder shows only the "later" action
+- `WebUiTest` also covers:
+  - one-tap red, which pauses without a dialog
+  - a check-in with needs (HTML shown as text)
+  - a kind note adding points
+  - adding an agreement, including its validation
 
 **D. Manual matrix** (results in §13):
 
@@ -434,6 +490,10 @@ At the end of each development pass, report:
 | Pairing and invitations | ✅ LAN pairing code |
 | Sync between two phones | ✅ Same Wi-Fi, end-to-end encrypted, tested on two emulators |
 | Pause and unlink controls | ✅ |
+| Traffic-light check-ins with one-tap red stop, private check-ins, daily check-in reminder | ✅ Unit, instrumentation and two-emulator tests (§14) |
+| Kind notes with bonus points | ✅ |
+| Agreements (rules, hard and soft limits, aftercare) with withdrawable consent | ✅ |
+| Role names (Dom/sub, Handler/Pup, …) | ✅ Labels only |
 | Cloud backend, internet sync, accounts | ❌ Not implemented, by decision (§6) |
 | Localization | ❌ English only; strings are not externalized |
 | Signed release APK | ⚙️ Configured. The owner must create a keystore (see README). |
@@ -546,3 +606,36 @@ Everything below was verified without a physical phone.
 - No other secrets or accounts are needed.
 
 **End of handoff.**
+
+---
+
+## 14. Feature pass report: v1.2.0 relationship tools (2026-12-04)
+
+**Added:** traffic-light check-ins (one-tap red stop), kind notes with bonus points, agreements with explicit and withdrawable consent, role names, a daily check-in reminder, and a Connect tab and an Agreements tab (§4.8a). The app has 7 tabs now; the tab strip scrolls on narrow screens.
+
+**Native change:** `ReminderReceiver` leaves out **Done** for `checkin-*` ids. No new permissions.
+
+**Automated results**
+- `npm test`: **46/46**.
+- `testDebugUnitTest`: 12/12.
+- `connectedDebugAndroidTest`: **24/24 on API 35** and **24/24 on API 33**.
+- Lint: no issues. Debug and release builds succeed.
+
+**Two-emulator manual test** (API 35 "Alex" as host, API 33 "Sam" as joiner, paired over `adb forward`)
+
+| Case | Result |
+|---|---|
+| Role names "Dom and sub" on Alex's phone | ✅ Alex sees "Paired with Sam (sub)"; Sam's phone keeps its own labels. |
+| Alex adds a rule and syncs | ✅ Sam sees "⏳ Waiting for you" with an **Agree** button. |
+| Sam agrees and adds a hard limit, then syncs | ✅ Alex sees "✅ Agreed by both of you". For the limit, Alex sees "Set by Sam · not acknowledged by you yet", with **Acknowledge** and no Edit. |
+| Alex acknowledges and sends a note with +10 points | ✅ Sam gets "🌟 New note from Alex"; the balance is 10 points on both. |
+| Sam taps **Red · stop** | ✅ Sam is paused at once (no dialog) and the sync goes out right away. Alex sees the banner "Sam called red just now. Please stop and check in with them gently." and "Sam is taking a break". |
+| Sam resumes and saves a private yellow check-in, then syncs | ✅ Alex's data has only the red check-in. The private note text appears nowhere in Alex's storage, and the pause cleared. |
+| Daily check-in reminder at 22:15 | ✅ An alarm was set for 22:15 (`checkin-20261204`). |
+
+**Emulator note:** after an incoming sync, a phone remembers the address the partner connected from. Through `adb forward` that address is `127.0.0.1`, so the next sync from Alex's side failed until the address was set again. On real Wi-Fi it is the partner's actual address, so this doesn't happen.
+
+**Known limitations (in addition to §13.6)**
+- A red check-in reaches the partner only when both apps are open on the same Wi-Fi (no background or internet sync). It always takes effect immediately on the phone where it was called.
+- Check-ins, notes and agreements are not localized (English only).
+- TalkBack was not run end to end on the new screens. They use labelled fieldsets, real buttons and live regions.

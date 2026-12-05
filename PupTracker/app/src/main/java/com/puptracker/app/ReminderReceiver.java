@@ -60,7 +60,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                 .setContentText(context.getString(R.string.generic_reminder))
                 .build();
 
-        Notification n = builder(context)
+        Notification.Builder nb = builder(context)
                 .setSmallIcon(R.drawable.ic_stat_paw)
                 .setColor(0xFFE6A4EF)
                 .setContentTitle(title)
@@ -69,13 +69,17 @@ public class ReminderReceiver extends BroadcastReceiver {
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setPublicVersion(publicVersion)
                 .setAutoCancel(true)
-                .setContentIntent(content)
-                .addAction(action(context, ReminderActionReceiver.ACTION_DONE, taskId, title, text, R.string.action_done))
-                .addAction(action(context, ReminderActionReceiver.ACTION_SNOOZE, taskId, title, text, R.string.action_snooze))
-                .build();
+                .setContentIntent(content);
+        // A daily check-in can't be ticked off from the notification: it opens the app instead.
+        if (!isCheckin(taskId)) nb.addAction(action(context, ReminderActionReceiver.ACTION_DONE, taskId, title, text, R.string.action_done));
+        nb.addAction(action(context, ReminderActionReceiver.ACTION_SNOOZE, taskId, title, text, R.string.action_snooze));
+        Notification n = nb.build();
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         try { nm.notify(ReminderScheduler.notificationId(taskId), n); } catch (SecurityException ignored) { }
     }
+
+    /** Daily check-in reminders use ids like "checkin-20261204" (see core.js checkinReminderId). */
+    static boolean isCheckin(String id) { return id != null && id.startsWith("checkin-"); }
 
     private static Notification.Action action(Context c, String act, String taskId, String title, String text, int label) {
         Intent i = new Intent(c, ReminderActionReceiver.class).setAction(act)

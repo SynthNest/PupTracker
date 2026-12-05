@@ -114,6 +114,20 @@ public class ReminderTest {
         if (Build.VERSION.SDK_INT >= 26) assertEquals(ReminderReceiver.CHANNEL_ID, n.getChannelId());
     }
 
+    @Test public void checkinReminderHasOnlyTheLaterAction() throws Exception {
+        Intent fire = new Intent(c, ReminderReceiver.class).setData(ReminderScheduler.uri("reminder", "checkin-20261204"))
+                .putExtra("kind", "reminder").putExtra("taskId", "checkin-20261204").putExtra("title", "Pup Tracker").putExtra("text", "Time for a quick check-in");
+        new ReminderReceiver().onReceive(c, fire);
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        StatusBarNotification found = null;
+        for (int attempt = 0; attempt < 50 && found == null; attempt++) {
+            for (StatusBarNotification s : nm.getActiveNotifications()) if (s.getId() == ReminderScheduler.notificationId("checkin-20261204")) found = s;
+            if (found == null) android.os.SystemClock.sleep(100);
+        }
+        assertNotNull("notification shown", found);
+        assertEquals(1, found.getNotification().actions.length);
+    }
+
     @Test public void doneActionQueuesCompletionAndCompletedTaskLosesNotification() throws Exception {
         new ReminderReceiver().onReceive(c, new Intent(c, ReminderReceiver.class)
                 .putExtra("kind", "reminder").putExtra("taskId", "t-d").putExtra("title", "x").putExtra("text", "y"));

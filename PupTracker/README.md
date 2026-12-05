@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v1.1.0)
+# Pup Tracker — Android (v1.2.0)
 
 A puppy-themed routine tracker for one person or two partners. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Two phones can pair and sync directly
@@ -9,6 +9,16 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
 - **Repeats:** daily, weekdays, weekly on chosen days (every N weeks), or monthly. A repeat can have an end date. Completing a task late skips the missed slots, and completing the same occurrence twice never creates two next occurrences.
 - **Points ledger:** points come from an append-only ledger of completions, reopens, redemptions and adjustments. A double tap or two partners completing the same task can't award points twice.
 - **Rewards:** add, edit and delete your own rewards and redeem them with points. Redemption history appears under Progress.
+- **Check-ins (traffic light):**
+  - Green means all good, yellow means slow down, red means stop. Mood, needs (attention, reassurance, space, rest, structure, play, aftercare, to talk) and a short note are optional.
+  - **Red is one tap from the home screen.** It pauses that person's reminders at once, with no questions asked, and shows the partner a banner after the next sync. Only that person can resume.
+  - A check-in can be kept private, so it never leaves the phone. A 14-day colour strip shows how each of you has been, and an optional daily check-in reminder is available.
+- **Kind notes:** send praise or thanks, with an optional sticker and up to 50 bonus points.
+- **Agreements:**
+  - **Rules and protocols** count only when both partners agree to the current wording. Any change asks for fresh agreement, and either person can withdraw at any time.
+  - **Hard limits**, **soft limits** and **aftercare needs** belong to the person who sets them. They apply straight away, only that person can change or remove them, and the partner can acknowledge them.
+  - Each agreement can have a "review together" date.
+- **Role names:** choose what the two roles are called on your phone: Organizer/Participant, Handler/Pup, Dom/sub, Owner/Pet or Trainer/Pup. Both people keep equal controls whatever the labels.
 - **Progress:** streaks, a weekly summary, badges and an activity history.
 - **Personalization:** puppy avatar, collar colour, four colour themes and three completion sounds (soft clicker, chime, pop).
 - **Reminders:**
@@ -19,7 +29,7 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
   - Completing, editing or deleting a task cancels its old reminder.
 - **Together (optional):**
   - Pair two phones with a single-use 12-character code that expires after 10 minutes.
-  - Tasks, completions, rewards, history and the pause state sync between the phones, encrypted end to end.
+  - Tasks, completions, rewards, check-ins (except private ones), kind notes, agreements, history and the pause state sync between the phones, encrypted end to end.
   - Either person can pause their own participation or unlink at any time, without the other's permission.
 - **Backup:** export and import a JSON backup through the Android file picker. Imports are validated in full and either applied completely or not at all, and older v1 backups are still accepted.
 - **Privacy:** Android cloud backup is disabled, the WebView can't make network requests, and there is no analytics.
