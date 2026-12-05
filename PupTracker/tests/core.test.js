@@ -1,0 +1,483 @@
+// Unit tests for app/src/main/assets/js/core.js — run with `npm test` (Node 18+, no dependencies).
+// Time zone is pinned so DST cases are deterministic.
+process.env.TZ = "America/New_York";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const C = require("../app/src/main/assets/js/core.js");
+
+const DEV = "d-test";
+const at = (s) => C.toMillis(s);
+const ctx = (now) => ({ now: typeof now === "string" ? at(now) : now, by: DEV });
+
+function emptyState(now = at("2026-03-01T09:00")) {
+  return C.createState({ now, deviceId: DEV, empty: true });
+}
+function addT(state, fields, now = "2026-03-01T09:00") {
+  const r = C.addTask(state, { title: "Walk", due: "2026-03-02T08:00", points: 10, note: "", repeat: "none", ...fields }, ctx(now));
+  assert.ok(r.ok, JSON.stringify(r.errors));
+  return r.task;
+}
+
+test("time zone is pinned for DST tests", () => {
+  // 2026-03-08 is the US spring-forward date: offset changes from -300 to -240.
+  assert.equal(new Date(2026, 2, 7, 12).getTimezoneOffset(), 300);
+  assert.equal(new Date(2026, 2, 9, 12).getTimezoneOffset(), 240);
+});
+
+// ------------------------------------------------------------------ dates
+
+test("parseLocal rejects malformed and impossible dates", () => {
+  assert.deepEqual(C.parseLocal("2026-12-04T08:05"), { y: 2026, m: 12, d: 4, h: 8, mi: 5 });
+  for (const bad of ["", null, undefined, 5, "2026-02-30T08:00", "2026-13-01T08:00", "2026-1-01T08:00", "2026-01-01T24:00", "2026-01-01 08:00", "2026-01-01T08:00:00", "abc"]) {
+    assert.equal(C.parseLocal(bad), null, String(bad));
+  }
+  assert.ok(C.parseLocal("2028-02-29T00:00"), "leap day is valid");
+  assert.equal(C.parseLocal("2027-02-29T00:00"), null, "not a leap year");
+});
+
+// ------------------------------------------------------------------ task CRUD & validation
+
+test("validateTaskInput trims, clamps and rejects", () => {
+  const ok = C.validateTaskInput({ title: "  Laundry  ", due: "2026-03-02T08:00", points: 250, note: "x", repeat: "daily" });
+  assert.ok(ok.ok);
+  assert.equal(ok.value.title, "Laundry");
+  assert.equal(ok.value.points, 100, "points clamped to max");
+  assert.equal(C.validateTaskInput({ title: "a", due: "2026-03-02T08:00", points: -5 }).value.points, 0);
+  const blank = C.validateTaskInput({ title: "   ", due: "2026-03-02T08:00", points: 1 });
+  assert.equal(blank.ok, false);
+  assert.equal(blank.errors[0].field, "title");
+  assert.equal(C.validateTaskInput({ title: "x", due: "not a date", points: 1 }).ok, false);
+  assert.equal(C.validateTaskInput({ title: "x".repeat(200), due: "2026-03-02T08:00" }).value.title.length, 70);
+  assert.equal(C.validateTaskInput({ title: "a\u0000b", due: "2026-03-02T08:00" }).value.title, "ab", "control chars stripped");
+});
+
+test("HTML-like text is stored verbatim (escaping happens at render time)", () => {
+  const s = emptyState();
+  const t = addT(s, { title: "<img src=x onerror=alert(1)>", note: "<b>hi</b>" });
+  assert.equal(t.title, "<img src=x onerror=alert(1)>");
+});
+
+test("add, edit and delete tasks", () => {
+  const s = emptyState();
+  const t = addT(s, {});
+  assert.match(t.id, /^t-/);
+  const u = C.updateTask(s, t.id, { title: "Walk the dog", due: "2026-03-03T09:30", points: 5, repeat: "none" }, ctx("2026-03-01T10:00"));
+  assert.ok(u.ok);
+  assert.equal(s.tasks[0].title, "Walk the dog");
+  assert.equal(s.tasks[0].due, "2026-03-03T09:30");
+  assert.ok(C.deleteTask(s, t.id, ctx("2026-03-01T11:00")).ok);
+  assert.equal(s.tasks[0].deleted, true, "deletion is a tombstone");
+  assert.equal(C.visibleTasks(s).open.length, 0);
+  assert.equal(C.deleteTask(s, t.id, ctx("2026-03-01T11:00")).ok, false, "cannot delete twice");
+});
+
+test("ids do not collide even when created in the same millisecond", () => {
+  const ids = new Set();
+  for (let i = 0; i < 5000; i++) ids.add(C.newId("t"));
+  assert.equal(ids.size, 5000);
+});
+
+test("tasks sort chronologically; invalid dates sort last without crashing", () => {
+  const s = emptyState();
+  addT(s, { title: "B", due: "2026-03-05T08:00" });
+  addT(s, { title: "A", due: "2026-03-04T08:00" });
+  s.tasks.push({ ...s.tasks[0], id: "t-bad", title: "Broken", due: "garbage" });
+  assert.deepEqual(C.visibleTasks(s).open.map((t) => t.title), ["A", "B", "Broken"]);
+  assert.doesNotThrow(() => C.computeReminders(s, at("2026-03-01T09:00")));
+});
+
+// ------------------------------------------------------------------ points ledger
+
+test("completing awards points once; reopening removes them once", () => {
+  const s = emptyState();
+  const t = addT(s, { points: 10 });
+  assert.ok(C.completeTask(s, t.id, ctx("2026-03-01T10:00")).ok);
+  assert.equal(C.completeTask(s, t.id, ctx("2026-03-01T10:00")).reason, "already-done", "double completion is refused");
+  assert.equal(C.foldLedger(s.ledger).balance, 10);
+  assert.ok(C.reopenTask(s, t.id, ctx("2026-03-01T10:01")).ok);
+  assert.equal(C.reopenTask(s, t.id, ctx("2026-03-01T10:01")).ok, false, "double reopen is refused");
+  assert.equal(C.foldLedger(s.ledger).balance, 0);
+});
+
+test("rapid toggling keeps a consistent balance", () => {
+  const s = emptyState();
+  const t = addT(s, { points: 7 });
+  let now = at("2026-03-01T10:00");
+  for (let i = 0; i < 25; i++) {
+    C.completeTask(s, t.id, ctx(now)); C.completeTask(s, t.id, ctx(now));
+    C.reopenTask(s, t.id, ctx(now)); now += 1;
+  }
+  C.completeTask(s, t.id, ctx(now));
+  assert.equal(C.foldLedger(s.ledger).balance, 7);
+  assert.equal(C.isDone(s, t.id), true);
+});
+
+test("editing points after completion does not rewrite history", () => {
+  const s = emptyState();
+  const t = addT(s, { points: 10 });
+  C.completeTask(s, t.id, ctx("2026-03-01T10:00"));
+  C.updateTask(s, t.id, { title: "Walk", due: t.due, points: 50, repeat: "none" }, ctx("2026-03-01T10:05"));
+  assert.equal(C.foldLedger(s.ledger).balance, 10);
+  C.reopenTask(s, t.id, ctx("2026-03-01T10:06"));
+  assert.equal(C.foldLedger(s.ledger).balance, 0, "reopen removes what was actually awarded");
+});
+
+test("deleting a completed task keeps earned points", () => {
+  const s = emptyState();
+  const t = addT(s, { points: 15 });
+  C.completeTask(s, t.id, ctx("2026-03-01T10:00"));
+  C.deleteTask(s, t.id, ctx("2026-03-01T11:00"));
+  assert.equal(C.foldLedger(s.ledger).balance, 15);
+});
+
+test("rewards: create, redeem with enough points, refuse when short", () => {
+  const s = emptyState();
+  const r = C.saveReward(s, null, { title: "Movie night", emoji: "🎬", cost: 20, description: "" }, ctx("2026-03-01T09:00"));
+  assert.ok(r.ok);
+  const t = addT(s, { points: 15 });
+  C.completeTask(s, t.id, ctx("2026-03-01T10:00"));
+  const short = C.redeemReward(s, r.reward.id, ctx("2026-03-01T10:01"));
+  assert.equal(short.reason, "insufficient");
+  assert.equal(short.needed, 5);
+  const t2 = addT(s, { points: 10 });
+  C.completeTask(s, t2.id, ctx("2026-03-01T10:02"));
+  assert.ok(C.redeemReward(s, r.reward.id, ctx("2026-03-01T10:03")).ok);
+  const f = C.foldLedger(s.ledger);
+  assert.equal(f.balance, 5);
+  assert.equal(f.spent, 20);
+  assert.equal(f.earned, 25);
+  assert.equal(C.validateRewardInput({ title: "x", cost: 0 }, { strict: true }).ok, false);
+});
+
+// ------------------------------------------------------------------ recurrence
+
+test("daily task: next occurrence is one day later and incomplete", () => {
+  const s = emptyState();
+  const t = addT(s, { repeat: "daily", due: "2026-03-02T08:00" });
+  const r = C.completeTask(s, t.id, ctx("2026-03-02T07:30"));
+  assert.equal(r.next.due, "2026-03-03T08:00");
+  assert.equal(C.isDone(s, r.next.id), false);
+  assert.equal(C.isDone(s, t.id), true, "completed occurrence remains as history");
+  assert.equal(s.tasks.filter((x) => !x.deleted).length, 2);
+});
+
+test("weekly task: next occurrence is seven days later", () => {
+  const s = emptyState();
+  const t = addT(s, { repeat: "weekly", due: "2026-03-02T08:00" });
+  assert.equal(C.completeTask(s, t.id, ctx("2026-03-02T09:00")).next.due, "2026-03-09T08:00");
+});
+
+test("completing late skips missed slots instead of piling them up", () => {
+  const s = emptyState();
+  const t = addT(s, { repeat: "daily", due: "2026-03-02T08:00" });
+  const r = C.completeTask(s, t.id, ctx("2026-03-05T10:00"));
+  assert.equal(r.next.due, "2026-03-06T08:00");
+});
+
+test("reopen then complete again never creates a duplicate next occurrence", () => {
+  const s = emptyState();
+  const t = addT(s, { repeat: "daily", due: "2026-03-02T08:00" });
+  C.completeTask(s, t.id, ctx("2026-03-02T07:00"));
+  C.reopenTask(s, t.id, ctx("2026-03-02T07:01"));
+  const again = C.completeTask(s, t.id, ctx("2026-03-02T07:02"));
+  assert.equal(again.next, null);
+  assert.equal(s.tasks.filter((x) => x.due === "2026-03-03T08:00").length, 1);
+});
+
+test("month end, leap year and year end", () => {
+  const mk = (due, repeat) => ({ due, repeat: C.normalizeRepeat(repeat, due) });
+  assert.equal(C.nextDue(mk("2026-01-31T08:00", "daily"), 0), "2026-02-01T08:00");
+  assert.equal(C.nextDue(mk("2026-12-31T23:30", "daily"), 0), "2027-01-01T23:30");
+  assert.equal(C.nextDue(mk("2026-12-28T08:00", "weekly"), 0), "2027-01-04T08:00");
+  // Monthly on the 31st clamps to short months and returns to the 31st afterwards.
+  const m = mk("2028-01-31T08:00", "monthly");
+  const feb = C.nextDue(m, 0);
+  assert.equal(feb, "2028-02-29T08:00");
+  assert.equal(C.nextDue({ ...m, due: feb }, 0), "2028-03-31T08:00");
+});
+
+test("DST spring-forward and fall-back keep the wall-clock time", () => {
+  const spring = { due: "2026-03-07T08:00", repeat: C.normalizeRepeat("daily", "2026-03-07T08:00") };
+  const n1 = C.nextDue(spring, 0);
+  assert.equal(n1, "2026-03-08T08:00");
+  assert.equal(C.toDate(n1).getHours(), 8);
+  assert.equal(C.toMillis(n1) - C.toMillis(spring.due), 23 * 3600000, "23-hour day");
+  const fall = { due: "2026-10-31T21:00", repeat: C.normalizeRepeat("daily", "2026-10-31T21:00") };
+  assert.equal(C.nextDue(fall, 0), "2026-11-01T21:00");
+  // A routine set inside the DST gap keeps its original wall time on later days.
+  const gap = { due: "2026-03-08T02:30", repeat: C.normalizeRepeat("daily", "2026-03-08T02:30") };
+  assert.equal(C.nextDue(gap, 0), "2026-03-09T02:30");
+});
+
+test("weekdays, custom intervals, selected weekdays and end dates", () => {
+  const fri = "2026-03-06T08:00"; // Friday
+  assert.equal(C.nextDue({ due: fri, repeat: C.normalizeRepeat("weekdays", fri) }, 0), "2026-03-09T08:00");
+  const every3 = C.normalizeRepeat({ freq: "daily", interval: 3 }, fri);
+  assert.equal(C.nextDue({ due: fri, repeat: every3 }, 0), "2026-03-09T08:00");
+  const monWed = C.normalizeRepeat({ freq: "weekly", days: [1, 3] }, "2026-03-02T08:00"); // Monday
+  assert.equal(C.nextDue({ due: "2026-03-02T08:00", repeat: monWed }, 0), "2026-03-04T08:00");
+  assert.equal(C.nextDue({ due: "2026-03-04T08:00", repeat: monWed }, 0), "2026-03-09T08:00");
+  const biweekly = C.normalizeRepeat({ freq: "weekly", interval: 2 }, "2026-03-02T08:00");
+  assert.equal(C.nextDue({ due: "2026-03-02T08:00", repeat: biweekly }, 0), "2026-03-16T08:00");
+  const ending = C.normalizeRepeat({ freq: "daily", until: "2026-03-03" }, "2026-03-02T08:00");
+  assert.equal(C.nextDue({ due: "2026-03-02T08:00", repeat: ending }, 0), "2026-03-03T08:00");
+  assert.equal(C.nextDue({ due: "2026-03-03T08:00", repeat: ending }, 0), null, "series ends");
+  assert.equal(C.normalizeRepeat({ freq: "daily", interval: 0 }, fri), null);
+  assert.equal(C.normalizeRepeat({ freq: "hourly" }, fri), null);
+  assert.equal(C.repeatLabel(monWed), "Weekly · Mon, Wed");
+});
+
+// ------------------------------------------------------------------ reminders
+
+test("reminders honour lead time, completion, deletion and pause", () => {
+  const s = emptyState();
+  s.settings.leadMinutes = 30;
+  const a = addT(s, { title: "A", due: "2026-03-02T08:00" });
+  const b = addT(s, { title: "B", due: "2026-03-02T09:00" });
+  const now = at("2026-03-01T12:00");
+  let r = C.computeReminders(s, now);
+  assert.deepEqual(r.map((x) => x.id), [a.id, b.id]);
+  assert.equal(r[0].at, at("2026-03-02T07:30"));
+  C.completeTask(s, a.id, ctx(now));
+  C.deleteTask(s, b.id, ctx(now));
+  assert.equal(C.computeReminders(s, now).length, 0);
+  addT(s, { title: "C", due: "2026-03-02T10:00" });
+  s.settings.paused = true;
+  assert.equal(C.computeReminders(s, now).length, 0, "paused participants get no reminders");
+  s.settings.paused = false; s.settings.notifications = false;
+  assert.equal(C.computeReminders(s, now).length, 0);
+});
+
+test("edited due time produces exactly one reminder at the new time", () => {
+  const s = emptyState();
+  s.settings.leadMinutes = 0;
+  const t = addT(s, { due: "2026-03-02T08:00" });
+  C.updateTask(s, t.id, { title: "Walk", due: "2026-03-02T18:00", points: 10, repeat: "none" }, ctx("2026-03-01T10:00"));
+  const r = C.computeReminders(s, at("2026-03-01T10:00"));
+  assert.equal(r.length, 1);
+  assert.equal(r[0].at, at("2026-03-02T18:00"));
+});
+
+test("lead time already passed falls back to the deadline; past tasks get nothing", () => {
+  const s = emptyState();
+  s.settings.leadMinutes = 60;
+  addT(s, { due: "2026-03-01T09:30" });
+  addT(s, { due: "2026-03-01T08:00" });
+  const r = C.computeReminders(s, at("2026-03-01T09:00"));
+  assert.equal(r.length, 1);
+  assert.equal(r[0].at, at("2026-03-01T09:30"));
+});
+
+test("quiet hours delay or move reminders, never fire inside them", () => {
+  const quiet = { quietEnabled: true, quietStart: "22:00", quietEnd: "07:00" };
+  const now = at("2026-03-01T12:00");
+  // Due during quiet hours, before they end: remind just before quiet hours start.
+  const s = emptyState();
+  Object.assign(s.settings, quiet, { leadMinutes: 0 });
+  addT(s, { title: "Late", due: "2026-03-02T23:00" });
+  assert.equal(C.computeReminders(s, now)[0].at, at("2026-03-02T21:59"));
+  // 06:00 reminder for a 09:00 task falls in quiet hours: wait until they end.
+  const s2 = emptyState();
+  Object.assign(s2.settings, quiet, { leadMinutes: 180 });
+  addT(s2, { title: "Morning", due: "2026-03-03T09:00" });
+  assert.equal(C.computeReminders(s2, now)[0].at, at("2026-03-03T07:00"));
+  // Quiet hours that do not cross midnight.
+  const s3 = emptyState();
+  Object.assign(s3.settings, { quietEnabled: true, quietStart: "13:00", quietEnd: "15:00", leadMinutes: 0 });
+  addT(s3, { due: "2026-03-02T16:00" });
+  addT(s3, { due: "2026-03-02T14:00" });
+  const r3 = C.computeReminders(s3, now).map((x) => x.at);
+  assert.deepEqual(r3, [at("2026-03-02T12:59"), at("2026-03-02T16:00")]);
+});
+
+test("notification privacy: generic by default, detailed on request", () => {
+  const s = emptyState();
+  addT(s, { title: "Secret thing", due: "2026-03-02T08:00" });
+  const now = at("2026-03-01T12:00");
+  assert.ok(!JSON.stringify(C.computeReminders(s, now)).includes("Secret"));
+  s.settings.notificationPrivacy = "detailed";
+  assert.equal(C.computeReminders(s, now)[0].title, "Secret thing");
+});
+
+// ------------------------------------------------------------------ backup & migration
+
+test("backup round-trip preserves tasks, points and settings", () => {
+  const s = emptyState();
+  const t = addT(s, { points: 12, repeat: { freq: "weekly", days: [1, 4] } });
+  C.completeTask(s, t.id, ctx("2026-03-01T10:00"));
+  s.settings.sound = "chime"; s.profile.name = "Biscuit";
+  const text = JSON.stringify(C.serializeBackup(s, at("2026-03-01T11:00")));
+  const parsed = C.parseBackup(text, ctx("2026-03-02T00:00"));
+  assert.ok(parsed.ok, parsed.errors.join("; "));
+  const s2 = C.applyData(emptyState(), parsed.data, at("2026-03-02T00:00"));
+  assert.equal(C.foldLedger(s2.ledger).balance, 12);
+  assert.equal(s2.settings.sound, "chime");
+  assert.equal(s2.profile.name, "Biscuit");
+  assert.deepEqual(s2.tasks, s.tasks);
+  const again = C.serializeBackup(s2, at("2026-03-01T11:00"));
+  assert.deepEqual(again.data.tasks, JSON.parse(text).data.tasks, "re-export is semantically identical");
+});
+
+test("malformed or invalid backups are rejected without partial changes", () => {
+  const c = ctx("2026-03-01T09:00");
+  assert.equal(C.parseBackup("{not json", c).ok, false);
+  assert.equal(C.parseBackup(JSON.stringify({ format: "other" }), c).ok, false);
+  const s = emptyState();
+  const t = addT(s, {});
+  const good = C.serializeBackup(s, 0);
+  const mutate = (fn) => { const b = JSON.parse(JSON.stringify(good)); fn(b.data); return C.parseBackup(JSON.stringify(b), c); };
+  assert.equal(mutate((d) => { d.tasks[0].due = "2026-02-31T08:00"; }).ok, false, "impossible date");
+  assert.equal(mutate((d) => { d.tasks[0].points = 9999; }).ok, false, "points out of range");
+  assert.equal(mutate((d) => { d.tasks[0].title = "x".repeat(500); }).ok, false, "title too long");
+  assert.equal(mutate((d) => { d.tasks.push({ ...d.tasks[0] }); }).ok, false, "duplicate id");
+  assert.equal(mutate((d) => { d.tasks[0].id = "../../evil"; }).ok, false, "bad id");
+  assert.equal(mutate((d) => { d.settings.sound = "air-horn"; }).ok, false, "bad setting");
+  assert.equal(mutate((d) => { d.ledger.push({ id: "l-1", type: "complete", taskId: t.id, points: -50, at: 1, by: "x" }); }).ok, false, "negative completion");
+  assert.equal(mutate((d) => { d.tasks = "nope"; }).ok, false);
+  const bad = mutate((d) => { d.tasks[0].repeat = { freq: "daily", interval: 1000 }; });
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors[0].includes("tasks[0]"), "errors point at the offending record");
+});
+
+test("v1 backups migrate, keeping the old point total", () => {
+  const v1 = {
+    format: "pup-tracker-backup-v1",
+    tasks: [
+      { id: 1733333333333, title: "Morning routine", due: "2026-12-04T08:00", points: 10, note: "", repeat: "daily", done: true },
+      { id: 2, title: "Tidy", due: "2026-12-04T17:30", points: 15, note: "", repeat: "none", done: false }
+    ],
+    settings: { name: "Biscuit", clicker: false, notifications: true },
+    earned: 35
+  };
+  const r = C.parseBackup(JSON.stringify(v1), ctx("2026-12-04T09:00"));
+  assert.ok(r.ok, r.errors.join("; "));
+  assert.equal(r.data.tasks.length, 2);
+  assert.equal(r.data.tasks[0].repeat.freq, "daily");
+  assert.equal(r.data.settings.sound, "off");
+  assert.equal(r.data.profile.name, "Biscuit");
+  assert.equal(C.foldLedger(r.data.ledger).balance, 35);
+  assert.equal(C.parseBackup(JSON.stringify({ ...v1, tasks: [{ title: "", due: "x" }] }), ctx(0)).ok, false);
+});
+
+test("loadState: new install, v1 localStorage migration and corrupt data", () => {
+  const c = ctx("2026-12-04T09:00");
+  const fresh = C.loadState(null, null, c);
+  assert.equal(fresh.source, "new");
+  assert.equal(fresh.state.tasks.length, 3, "demo tasks");
+  const v1 = C.loadState(null, { tasks: [{ id: 1, title: "Old", due: "2026-12-04T08:00", points: 5, done: false, repeat: "none" }], settings: {}, earned: 0 }, c);
+  assert.equal(v1.source, "v1");
+  assert.equal(v1.state.tasks[0].title, "Old");
+  const saved = C.serializeState(v1.state);
+  const reloaded = C.loadState(saved, null, c);
+  assert.equal(reloaded.source, "v2");
+  assert.equal(reloaded.state.deviceId, v1.state.deviceId);
+  assert.equal(C.loadState("{broken", null, c).source, "corrupt");
+});
+
+// ------------------------------------------------------------------ progress & badges
+
+test("summary, streaks and badges are derived from the ledger", () => {
+  const s = emptyState();
+  for (let d = 1; d <= 3; d++) {
+    const t = addT(s, { due: `2026-03-0${d}T08:00`, points: 40 });
+    C.completeTask(s, t.id, ctx(`2026-03-0${d}T09:00`));
+  }
+  const now = at("2026-03-03T20:00");
+  const sum = C.summary(s, now);
+  assert.equal(sum.completedTotal, 3);
+  assert.equal(sum.streak.current, 3);
+  assert.equal(sum.week.count, 3);
+  assert.equal(sum.balance, 120);
+  const earned = C.badges(s, now).filter((b) => b.earned).map((b) => b.id);
+  assert.deepEqual(earned.sort(), ["first-paw", "three-day", "treat-jar"].sort());
+  // Missing a day does not reset today's streak until the day is over.
+  assert.equal(C.streaks(s, at("2026-03-04T10:00")).current, 3);
+  assert.equal(C.streaks(s, at("2026-03-05T10:00")).current, 0);
+  assert.equal(C.streaks(s, at("2026-03-05T10:00")).best, 3);
+});
+
+// ------------------------------------------------------------------ sync merge
+
+function pair() {
+  const a = C.createState({ now: at("2026-03-01T09:00"), deviceId: "d-a", empty: true });
+  const b = C.createState({ now: at("2026-03-01T09:00"), deviceId: "d-b", empty: true });
+  return { a, b };
+}
+function syncBoth(a, b, now) {
+  const pa = C.validateSyncPayload(JSON.parse(JSON.stringify(C.syncPayload(a, now))));
+  const pb = C.validateSyncPayload(JSON.parse(JSON.stringify(C.syncPayload(b, now))));
+  assert.ok(pa.ok && pb.ok);
+  C.applyMerge(a, C.mergeShared(a, pb.data), now);
+  C.applyMerge(b, C.mergeShared(b, pa.data), now);
+}
+
+test("pairing two fresh installs does not duplicate the starter tasks and rewards", () => {
+  const a = C.createState({ now: at("2026-03-01T09:00"), deviceId: "d-a" });
+  const b = C.createState({ now: at("2026-03-03T18:00"), deviceId: "d-b" });
+  C.completeTask(b, b.tasks.find(t => t.title === "Tidy your space").id, { now: at("2026-03-03T18:05"), by: "d-b" });
+  syncBoth(a, b, at("2026-03-03T18:10"));
+  for (const s of [a, b]) {
+    const titles = s.tasks.filter(t => !t.deleted).map(t => t.title);
+    assert.equal(new Set(titles).size, titles.length, "no duplicate starter tasks");
+    assert.equal(s.rewards.filter(r => !r.deleted).length, 3, "no duplicate starter rewards");
+    assert.equal(C.foldLedger(s.ledger).balance, 15);
+  }
+  assert.deepEqual(a.tasks, b.tasks);
+});
+
+test("sync merge converges and is last-writer-wins per task", () => {
+  const { a, b } = pair();
+  const t = C.addTask(a, { title: "Shared", due: "2026-03-02T08:00", points: 10 }, { now: at("2026-03-01T10:00"), by: "d-a" }).task;
+  syncBoth(a, b, at("2026-03-01T10:01"));
+  assert.equal(b.tasks.length, 1);
+  C.updateTask(a, t.id, { title: "From A", due: t.due, points: 10 }, { now: at("2026-03-01T11:00"), by: "d-a" });
+  C.updateTask(b, t.id, { title: "From B", due: t.due, points: 10 }, { now: at("2026-03-01T11:05"), by: "d-b" });
+  syncBoth(a, b, at("2026-03-01T11:10"));
+  assert.equal(a.tasks[0].title, "From B");
+  assert.deepEqual(a.tasks, b.tasks);
+  C.deleteTask(a, t.id, { now: at("2026-03-01T12:00"), by: "d-a" });
+  syncBoth(a, b, at("2026-03-01T12:01"));
+  assert.equal(b.tasks[0].deleted, true, "deletion propagates");
+});
+
+test("both partners completing the same routine offline awards points once and one next occurrence", () => {
+  const { a, b } = pair();
+  const t = C.addTask(a, { title: "Walk", due: "2026-03-02T08:00", points: 10, repeat: "daily" }, { now: at("2026-03-01T10:00"), by: "d-a" }).task;
+  syncBoth(a, b, at("2026-03-01T10:01"));
+  C.completeTask(a, t.id, { now: at("2026-03-02T07:00"), by: "d-a" });
+  C.completeTask(b, t.id, { now: at("2026-03-02T07:05"), by: "d-b" });
+  syncBoth(a, b, at("2026-03-02T07:10"));
+  assert.equal(C.foldLedger(a.ledger).balance, 10);
+  assert.equal(C.foldLedger(b.ledger).balance, 10);
+  const nextA = a.tasks.filter((x) => !x.deleted && x.due === "2026-03-03T08:00");
+  const nextB = b.tasks.filter((x) => !x.deleted && x.due === "2026-03-03T08:00");
+  assert.equal(nextA.length, 1);
+  assert.equal(nextA[0].id, nextB[0].id, "both devices keep the same occurrence");
+  syncBoth(a, b, at("2026-03-02T07:20"));
+  assert.deepEqual(a.tasks, b.tasks, "idempotent");
+});
+
+test("pause state is shared through member records", () => {
+  const { a, b } = pair();
+  a.settings.paused = true;
+  syncBoth(a, b, at("2026-03-01T10:00"));
+  assert.equal(b.members["d-a"].paused, true);
+  assert.equal(b.settings.paused, false, "pausing never changes the partner's own settings");
+});
+
+test("invalid sync payloads are refused", () => {
+  assert.equal(C.validateSyncPayload({ format: "x" }).ok, false);
+  const { a } = pair();
+  const p = JSON.parse(JSON.stringify(C.syncPayload(a, 1)));
+  p.data.tasks = [{ id: "t-1", title: "" }];
+  assert.equal(C.validateSyncPayload(p).ok, false);
+});
+
+test("notification 'Done' actions queued while closed are applied once", () => {
+  const s = emptyState();
+  const t = addT(s, { points: 10 });
+  const actions = [{ type: "complete", taskId: t.id, at: at("2026-03-02T08:01") }, { type: "complete", taskId: t.id, at: at("2026-03-02T08:02") }, { type: "complete", taskId: "t-missing" }, "junk"];
+  assert.equal(C.applyNativeActions(s, actions, ctx("2026-03-02T09:00")), 1);
+  assert.equal(C.foldLedger(s.ledger).balance, 10);
+});

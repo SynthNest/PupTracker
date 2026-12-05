@@ -2,94 +2,241 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#21172d">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; connect-src 'none'; base-uri 'none'; object-src 'none'">
+  <meta name="theme-color" content="#17111f">
   <title>Pup Tracker</title>
-  <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body data-theme="berry">
+  <a class="skip-link" href="#main">Skip to content</a>
   <header class="topbar">
-    <div class="brand"><span class="paw">🐾</span><div><strong>PUP TRACKER</strong><small>Shared routines • positive reinforcement</small></div></div>
-    <span class="online"><i></i> LOCAL DEMO</span>
+    <div class="brand"><span class="paw" aria-hidden="true">🐾</span><div><strong>PUP TRACKER</strong><small>Shared routines • positive reinforcement</small></div></div>
+    <span class="status-pill" id="status-pill"><i aria-hidden="true"></i> <span id="status-text">ON THIS DEVICE</span></span>
   </header>
 
-  <main>
-    <section class="hero panel">
+  <div class="pause-banner" id="pause-banner" role="status" hidden>
+    <span aria-hidden="true">🌙</span>
+    <span id="pause-text">Taking a break. Reminders are paused and nothing is lost. Resume whenever you're ready.</span>
+    <button class="secondary small" id="pause-resume">Resume</button>
+  </div>
+
+  <main id="main">
+    <section class="hero panel" aria-label="Today">
       <div class="hero-copy">
-        <p class="eyebrow">TODAY'S CHECK-IN</p>
-        <h1 id="greeting">Welcome, pup!</h1>
-        <p class="muted">Small steps count. Celebrate what gets done.</p>
+        <div class="avatar" id="hero-avatar" aria-hidden="true"><span id="hero-emoji">🐶</span><i class="collar"></i></div>
+        <div>
+          <p class="eyebrow">TODAY'S CHECK-IN</p>
+          <h1 id="greeting">Welcome, pup!</h1>
+          <p class="muted">Small steps count. Celebrate what gets done.</p>
+        </div>
       </div>
       <div class="progress-wrap">
-        <div class="progress-number"><strong id="done-count">0</strong><span>/ <span id="total-count">0</span> tasks</span></div>
-        <div class="track"><div id="progress-bar"></div></div>
+        <div class="progress-number"><strong id="done-count">0</strong><span>/ <span id="total-count">0</span> due today</span><span class="balance-chip" id="balance-chip">0 pts</span></div>
+        <div class="track" role="progressbar" aria-label="Today's progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-track"><div id="progress-bar"></div></div>
         <p class="muted tiny" id="progress-label">Ready when you are</p>
       </div>
     </section>
 
-    <nav class="tabs" aria-label="Main sections">
-      <button class="tab active" data-tab="tasks">🐾 Tasks</button>
-      <button class="tab" data-tab="rewards">🎁 Rewards</button>
-      <button class="tab" data-tab="history">📊 Progress</button>
-      <button class="tab" data-tab="settings">⚙️ Settings</button>
+    <nav class="tabs" role="tablist" aria-label="Main sections">
+      <button class="tab active" role="tab" id="tab-tasks" aria-controls="tasks" aria-selected="true" data-tab="tasks"><span aria-hidden="true">🐾</span> Tasks</button>
+      <button class="tab" role="tab" id="tab-rewards" aria-controls="rewards" aria-selected="false" tabindex="-1" data-tab="rewards"><span aria-hidden="true">🎁</span> Rewards</button>
+      <button class="tab" role="tab" id="tab-history" aria-controls="history" aria-selected="false" tabindex="-1" data-tab="history"><span aria-hidden="true">📊</span> Progress</button>
+      <button class="tab" role="tab" id="tab-together" aria-controls="together" aria-selected="false" tabindex="-1" data-tab="together"><span aria-hidden="true">🤝</span> Together</button>
+      <button class="tab" role="tab" id="tab-settings" aria-controls="settings" aria-selected="false" tabindex="-1" data-tab="settings"><span aria-hidden="true">⚙️</span> Settings</button>
     </nav>
 
-    <section id="tasks" class="view active">
-      <div class="section-head"><div><p class="eyebrow">YOUR ROUTINE</p><h2>Today's tasks</h2></div><button class="primary" id="add-task-open">＋ Add task</button></div>
+    <!-- TASKS -->
+    <section id="tasks" class="view active" role="tabpanel" aria-labelledby="tab-tasks">
+      <div class="section-head"><div><p class="eyebrow">YOUR ROUTINE</p><h2>Open tasks</h2></div><button class="primary" id="add-task-open">＋ Add task</button></div>
       <div id="task-list" class="task-list"></div>
-      <p class="footnote">Tasks are reminders and agreements, not punishments. Either person can pause or renegotiate an item.</p>
+      <details class="done-section" id="done-section">
+        <summary>Completed <span id="done-total">(0)</span></summary>
+        <div id="done-list" class="task-list"></div>
+      </details>
+      <p class="footnote">Tasks are reminders and agreements, not punishments. Either person can pause, reschedule or remove an item at any time.</p>
     </section>
 
-    <section id="rewards" class="view">
-      <div class="section-head"><div><p class="eyebrow">POSITIVE REINFORCEMENT</p><h2>Reward shelf</h2></div></div>
-      <div class="reward-grid">
-        <article class="reward-card"><div class="reward-emoji">🦴</div><h3>Bonus playtime</h3><p>Choose a favorite game or activity.</p><span class="tag">25 points</span></article>
-        <article class="reward-card"><div class="reward-emoji">🎀</div><h3>Pick the playlist</h3><p>Be the DJ for the evening.</p><span class="tag">15 points</span></article>
-        <article class="reward-card"><div class="reward-emoji">🐾</div><h3>Cozy-time choice</h3><p>Choose a relaxing shared activity.</p><span class="tag">30 points</span></article>
-      </div>
-      <p class="footnote">Rewards should be agreed on together and always remain optional.</p>
+    <!-- REWARDS -->
+    <section id="rewards" class="view" role="tabpanel" aria-labelledby="tab-rewards" hidden>
+      <div class="section-head"><div><p class="eyebrow">POSITIVE REINFORCEMENT</p><h2>Reward shelf</h2></div><button class="primary" id="add-reward-open">＋ Add reward</button></div>
+      <p class="balance-line">You have <strong id="reward-balance">0</strong> points to spend.</p>
+      <div class="reward-grid" id="reward-grid"></div>
+      <h3 class="subhead">Treats enjoyed</h3>
+      <ul class="plain-list" id="redeem-history"></ul>
+      <p class="footnote">Rewards are agreed on together and always optional. Redeeming one simply records that you enjoyed it.</p>
     </section>
 
-    <section id="history" class="view">
+    <!-- PROGRESS -->
+    <section id="history" class="view" role="tabpanel" aria-labelledby="tab-history" hidden>
       <div class="section-head"><div><p class="eyebrow">A LITTLE PROGRESS</p><h2>Progress snapshot</h2></div></div>
       <div class="stats-grid">
         <article class="stat panel"><span>Completed</span><strong id="stat-done">0</strong></article>
-        <article class="stat panel"><span>Points earned</span><strong id="stat-points">0</strong></article>
+        <article class="stat panel"><span>Points to spend</span><strong id="stat-points">0</strong></article>
         <article class="stat panel"><span>Open tasks</span><strong id="stat-open">0</strong></article>
+        <article class="stat panel"><span>Day streak</span><strong id="stat-streak">0</strong><small class="muted" id="stat-best"></small></article>
       </div>
-      <div class="panel note"><h3>Kind check-ins</h3><p>If a task is missed, use the check-in to record what happened, adjust the deadline, or remove the task. No public shaming or forced penalties.</p></div>
+      <div class="panel card">
+        <h3>This week</h3>
+        <div class="week-chart" id="week-chart" role="img" aria-label="Tasks completed per day this week"></div>
+        <p class="muted" id="week-compare"></p>
+        <p class="muted" id="month-summary"></p>
+      </div>
+      <div class="panel card">
+        <h3>Badges</h3>
+        <div class="badge-grid" id="badge-grid"></div>
+      </div>
+      <div class="panel card">
+        <h3>Recent activity</h3>
+        <ul class="plain-list activity" id="activity-list"></ul>
+      </div>
+      <div class="panel note"><h3>Kind check-ins</h3><p>If a task is missed, use a check-in to talk about what happened, move the deadline, or remove the task. There are no penalties and nothing is shared outside your devices.</p></div>
     </section>
 
-    <section id="settings" class="view">
+    <!-- TOGETHER -->
+    <section id="together" class="view" role="tabpanel" aria-labelledby="tab-together" hidden>
+      <div class="section-head"><div><p class="eyebrow">SHARED ROUTINES</p><h2>Together</h2></div></div>
+      <div class="panel card">
+        <h3>Your role</h3>
+        <p class="muted">Roles only change labels and who usually sets up tasks. Both people can always add, edit, pause or remove tasks.</p>
+        <div class="segmented" role="radiogroup" aria-label="Role" id="role-group">
+          <label><input type="radio" name="role" value="solo"> Just me</label>
+          <label><input type="radio" name="role" value="organizer"> Organizer</label>
+          <label><input type="radio" name="role" value="participant"> Participant</label>
+        </div>
+      </div>
+      <div class="panel card" id="pair-card">
+        <h3>Pair two phones</h3>
+        <div id="pair-body"></div>
+      </div>
+      <div class="panel card">
+        <h3>Take a break</h3>
+        <p class="muted">Pausing stops all reminders on this phone and lets your partner know you're taking a break. Tasks and points are kept. You can resume at any time; nobody else can undo your pause.</p>
+        <label class="check"><input type="checkbox" id="pause-toggle"> Pause my participation</label>
+        <p class="muted tiny" id="partner-pause"></p>
+      </div>
+      <div class="panel note"><h3>Privacy</h3><p>Pairing works only between two phones on the same Wi-Fi network. Data travels directly between them, encrypted with a key that never leaves the two devices. There is no account, no cloud server and no third-party service.</p></div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="settings" class="view" role="tabpanel" aria-labelledby="tab-settings" hidden>
       <div class="section-head"><div><p class="eyebrow">MAKE IT YOURS</p><h2>Settings</h2></div></div>
+
       <div class="panel settings-panel">
-        <label for="display-name">Participant display name</label>
-        <input id="display-name" maxlength="32" value="Pup">
-        <label class="check"><input type="checkbox" id="clicker-toggle" checked> Play a soft clicker sound on completion</label>
-        <label class="check"><input type="checkbox" id="notification-toggle" checked> Send Android reminders before task deadlines</label>
-        <button class="secondary" id="save-settings">Save settings</button>
+        <h3>Profile</h3>
+        <label for="display-name">Display name</label>
+        <input id="display-name" maxlength="32" autocomplete="nickname">
+        <fieldset>
+          <legend>Avatar</legend>
+          <div class="avatar-picker" id="avatar-picker"></div>
+        </fieldset>
+        <div class="two-col">
+          <div><label for="collar-select">Collar color</label>
+            <select id="collar-select"><option value="pink">Pink</option><option value="purple">Purple</option><option value="mint">Mint</option><option value="gold">Gold</option><option value="blue">Blue</option><option value="red">Red</option></select></div>
+          <div><label for="theme-select">Accent theme</label>
+            <select id="theme-select"><option value="berry">Berry pink</option><option value="lilac">Lilac</option><option value="mint">Mint</option><option value="honey">Honey</option></select></div>
+        </div>
+      </div>
+
+      <div class="panel settings-panel">
+        <h3>Sounds</h3>
+        <label for="sound-select">Completion sound</label>
+        <select id="sound-select"><option value="off">Off</option><option value="clicker">Soft clicker</option><option value="chime">Chime</option><option value="pop">Pop</option></select>
+        <label for="volume-range">Volume</label>
+        <div class="row"><input type="range" id="volume-range" min="0" max="100" step="5"><button class="secondary small" id="sound-test">Test</button></div>
+      </div>
+
+      <div class="panel settings-panel">
+        <h3>Reminders</h3>
+        <label class="check"><input type="checkbox" id="notification-toggle"> Send reminders on this phone</label>
+        <label for="lead-select">Remind me</label>
+        <select id="lead-select">
+          <option value="0">At the due time</option><option value="5">5 minutes before</option><option value="10">10 minutes before</option>
+          <option value="15">15 minutes before</option><option value="30">30 minutes before</option><option value="60">1 hour before</option>
+          <option value="120">2 hours before</option><option value="1440">1 day before</option>
+        </select>
+        <label class="check"><input type="checkbox" id="quiet-toggle"> Quiet hours (no reminders)</label>
+        <div class="two-col" id="quiet-times">
+          <div><label for="quiet-start">From</label><input type="time" id="quiet-start"></div>
+          <div><label for="quiet-end">Until</label><input type="time" id="quiet-end"></div>
+        </div>
+        <label for="privacy-select">Notification text</label>
+        <select id="privacy-select"><option value="generic">Private: "You have a task due"</option><option value="detailed">Show the task name</option></select>
+        <p class="muted tiny" id="notif-status" role="status"></p>
+        <button class="secondary" id="notif-settings" hidden>Open notification settings</button>
+        <p class="footnote">Android may deliver reminders a few minutes late to save battery.</p>
+      </div>
+
+      <div class="panel settings-panel">
+        <h3>Your data</h3>
         <button class="secondary" id="export-data">Export backup</button>
-        <label class="secondary import-label" for="import-file">Import backup JSON</label><input id="import-file" type="file" accept="application/json,.json">
-        <button class="danger-outline" id="reset-demo">Reset demo data</button>
-        <p class="footnote">Tasks are stored on this device. Reminders are local Android notifications; shared accounts and cloud sync are not connected yet.</p>
+        <button class="secondary" id="import-data">Import backup</button>
+        <input id="import-file" type="file" accept="application/json,.json" hidden>
+        <button class="danger-outline" id="reset-demo">Reset to demo data</button>
+        <p class="footnote">Everything is stored on this phone only. Backups are plain JSON files you choose where to save. Pairing keys are never included in backups.</p>
+        <p class="footnote" id="app-version"></p>
       </div>
     </section>
   </main>
 
-  <dialog id="task-dialog">
-    <form method="dialog" id="task-form">
-      <div class="dialog-head"><div><p class="eyebrow">NEW AGREEMENT</p><h2>Add a task</h2></div><button class="icon-button" value="cancel" aria-label="Close">✕</button></div>
-      <label for="task-title">Task name</label><input id="task-title" required maxlength="70" placeholder="e.g. Put away laundry">
-      <label for="task-due">Due time</label><input id="task-due" type="datetime-local" required>
-      <label for="task-points">Points for completion</label><input id="task-points" type="number" min="0" max="100" value="10">
+  <!-- Task dialog -->
+  <dialog id="task-dialog" aria-labelledby="task-dialog-title">
+    <form method="dialog" id="task-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">AGREEMENT</p><h2 id="task-dialog-title">Add a task</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <label for="task-title">Task name</label>
+      <input id="task-title" maxlength="70" placeholder="e.g. Put away laundry" aria-describedby="err-title" autocomplete="off">
+      <p class="field-error" id="err-title" role="alert"></p>
+      <label for="task-due">Due</label>
+      <input id="task-due" type="datetime-local" aria-describedby="err-due">
+      <p class="field-error" id="err-due" role="alert"></p>
+      <label for="task-points">Points for completion (0–100)</label>
+      <input id="task-points" type="number" min="0" max="100" inputmode="numeric">
       <label for="task-repeat">Repeat</label>
-      <select id="task-repeat"><option value="none">Does not repeat</option><option value="daily">Every day</option><option value="weekly">Every week</option></select>
-      <label for="task-note">Optional note</label><textarea id="task-note" maxlength="180" placeholder="Helpful details or encouragement"></textarea>
-      <div class="dialog-actions"><button class="secondary" value="cancel">Cancel</button><button class="primary" id="save-task" value="default">Add task</button></div>
+      <select id="task-repeat"><option value="none">Does not repeat</option><option value="daily">Daily</option><option value="weekdays">Weekdays (Mon–Fri)</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select>
+      <div id="repeat-options" hidden>
+        <div class="two-col">
+          <div><label for="task-interval" id="interval-label">Every</label><input id="task-interval" type="number" min="1" max="99" inputmode="numeric"></div>
+          <div><label for="task-until">Ends (optional)</label><input id="task-until" type="date" aria-describedby="err-until"></div>
+        </div>
+        <p class="field-error" id="err-until" role="alert"></p>
+        <fieldset id="weekday-field" hidden><legend>On these days</legend><div class="weekday-picker" id="weekday-picker"></div></fieldset>
+      </div>
+      <label for="task-note">Optional note</label>
+      <textarea id="task-note" maxlength="180" placeholder="Helpful details or encouragement"></textarea>
+      <div class="dialog-actions"><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="save-task">Add task</button></div>
     </form>
   </dialog>
+
+  <!-- Reward dialog -->
+  <dialog id="reward-dialog" aria-labelledby="reward-dialog-title">
+    <form method="dialog" id="reward-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">AGREED TOGETHER</p><h2 id="reward-dialog-title">Add a reward</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <label for="reward-title">Reward</label>
+      <input id="reward-title" maxlength="40" placeholder="e.g. Movie night pick" aria-describedby="err-reward-title" autocomplete="off">
+      <p class="field-error" id="err-reward-title" role="alert"></p>
+      <div class="two-col">
+        <div><label for="reward-emoji">Icon</label><select id="reward-emoji"></select></div>
+        <div><label for="reward-cost">Cost in points</label><input id="reward-cost" type="number" min="1" max="1000" inputmode="numeric" aria-describedby="err-reward-cost"></div>
+      </div>
+      <p class="field-error" id="err-reward-cost" role="alert"></p>
+      <label for="reward-desc">Description (optional)</label>
+      <textarea id="reward-desc" maxlength="120"></textarea>
+      <div class="dialog-actions"><button type="button" class="danger-outline" id="reward-delete" hidden>Remove</button><span class="spacer"></span><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="save-reward">Add reward</button></div>
+    </form>
+  </dialog>
+
+  <!-- Confirm dialog (replaces window.confirm, which shows "file:// says" in a WebView) -->
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <form method="dialog">
+      <h2 id="confirm-title">Are you sure?</h2>
+      <p id="confirm-message" class="muted"></p>
+      <div class="dialog-actions"><button type="button" class="secondary" value="cancel" id="confirm-cancel">Cancel</button><button type="button" class="primary" id="confirm-ok">OK</button></div>
+    </form>
+  </dialog>
+
   <div id="toast" role="status" aria-live="polite"></div>
-  <script src="app.js"></script>
+  <script src="js/boot-check.js"></script>
+  <script src="js/core.js"></script>
+  <script src="js/app.js"></script>
 </body>
 </html>

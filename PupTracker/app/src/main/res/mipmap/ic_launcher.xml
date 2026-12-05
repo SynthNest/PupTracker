@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pre-Android 8 launcher icon (vector). Android 8+ uses mipmap-anydpi-v26/ic_launcher.xml. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#2B1C36" android:pathData="M54,2a52,52 0 1,0 0.01,0z"/>
+    <path android:fillColor="#E6A4EF" android:pathData="M40,62a14,12 0 1,0 28,0a14,12 0 1,0 -28,0z M31.5,46a6.5,6.5 0 1,0 13,0a6.5,6.5 0 1,0 -13,0z M41.5,37a6.5,6.5 0 1,0 13,0a6.5,6.5 0 1,0 -13,0z M53.5,37a6.5,6.5 0 1,0 13,0a6.5,6.5 0 1,0 -13,0z M63.5,46a6.5,6.5 0 1,0 13,0a6.5,6.5 0 1,0 -13,0z"/>
+</vector>

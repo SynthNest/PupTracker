@@ -1,0 +1,778 @@
+/*
+ * Pup Tracker UI controller: DOM rendering, user input and the Android bridge.
+ * All business rules live in core.js (window.PupCore) so they can be unit tested.
+ */
+(function () {
+  "use strict";
+  const C = window.PupCore;
+  const $ = (s, root) => (root || document).querySelector(s);
+  const $$ = (s, root) => Array.from((root || document).querySelectorAll(s));
+  const STORAGE_KEY = "pup_state_v2";
+  const native = window.AndroidBridge || null;
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  // ------------------------------------------------------------ native bridge
+
+  function callNative(name, ...args) {
+    if (!native || typeof native[name] !== "function") return undefined;
+    try { return native[name](...args); } catch (e) { console.warn("bridge", name, e); return undefined; }
+  }
+  function nativeJson(name, ...args) {
+    const r = callNative(name, ...args);
+    if (typeof r !== "string") return null;
+    try { return JSON.parse(r); } catch (e) { return null; }
+  }
+
+  // ------------------------------------------------------------ storage
+
+  function storageGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function storageSet(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } }
+
+  function readLegacy() {
+    const raw = storageGet("pup_tasks");
+    if (!raw) return null;
+    try {
+      return { tasks: JSON.parse(raw), settings: JSON.parse(storageGet("pup_settings") || "{}"), earned: Number(storageGet("pup_points") || 0) };
+    } catch (e) { return { tasks: "corrupt" }; }
+  }
+
+  let state;
+  let startupNotice = "";
+  (function load() {
+    const raw = storageGet(STORAGE_KEY);
+    const res = C.loadState(raw, raw ? null : readLegacy(), { now: Date.now() });
+    if (res.state) {
+      state = res.state;
+      if (res.source === "v1") startupNotice = "Your tasks were upgraded to the new format 🐾";
+    } else {
+      if (raw) storageSet(`pup_state_corrupt_${Date.now()}`, raw);
+      state = C.createState({ now: Date.now() });
+      startupNotice = "Saved data couldn't be read, so a fresh start was made. The old data was kept aside.";
+    }
+  })();
+
+  const ctx = () => ({ now: Date.now(), by: state.deviceId });
+
+  function persist() {
+    if (!storageSet(STORAGE_KEY, C.serializeState(state))) toast("Couldn't save. Storage may be full.");
+  }
+
+  /** Persist, refresh reminders and (if paired) queue a background sync. */
+  function save(opts) {
+    persist();
+    pushReminders();
+    if (!(opts && opts.noSync)) queueAutoSync();
+  }
+
+  function pushReminders() {
+    if (!native) return;
+    const activeTaskIds = C.visibleTasks(state).open.map((t) => t.id);
+    callNative("setReminders", JSON.stringify({ reminders: C.computeReminders(state, Date.now()), activeTaskIds }));
+  }
+
+  // ------------------------------------------------------------ formatting
+
+  function fmtDue(due) {
+    const d = C.toDate(due);
+    if (!d) return "No valid due date";
+    const now = new Date();
+    const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const diff = Math.round((day(d) - day(now)) / 86400000);
+    const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    if (diff === 0) return `Today ${time}`;
+    if (diff === 1) return `Tomorrow ${time}`;
+    if (diff === -1) return `Yesterday ${time}`;
+    return d.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  }
+  function fmtWhen(ms) {
+    const mins = Math.round((Date.now() - ms) / 60000);
+    if (mins < 1) return "just now";
+    if (mins < 60) return `${mins} min ago`;
+    const h = Math.round(mins / 60);
+    if (h < 24) return `${h} h ago`;
+    return new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
+  }
+  function memberName(id) {
+    if (id === state.deviceId) return "You";
+    const m = state.members[id];
+    return (m && m.name) || (state.partner && state.partner.deviceId === id && state.partner.name) || "Partner";
+  }
+  function defaultDue() {
+    const d = new Date(Date.now() + 30 * 60000);
+    d.setMinutes(d.getMinutes() < 30 ? 30 : 60, 0, 0);
+    return C.formatLocal(d);
+  }
+
+  // ------------------------------------------------------------ toast & dialogs
+
+  let toastTimer = 0;
+  function toast(msg) {
+    const el = $("#toast");
+    el.textContent = msg; el.classList.add("show");
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+  }
+
+  let lastFocus = null;
+  function openDialog(d) { lastFocus = document.activeElement; d.showModal(); }
+  document.addEventListener("close", (e) => {
+    if (e.target.tagName === "DIALOG" && lastFocus && document.contains(lastFocus)) { try { lastFocus.focus(); } catch (err) { /* ignore */ } }
+  }, true);
+  document.addEventListener("click", (e) => { const c = e.target.closest("[data-close]"); if (c) c.closest("dialog").close(); });
+
+  /** Accessible replacement for window.confirm / alert. Resolves true when confirmed. */
+  function ask(title, message, okLabel, opts) {
+    const d = $("#confirm-dialog");
+    $("#confirm-title").textContent = title;
+    $("#confirm-message").textContent = message;
+    const ok = $("#confirm-ok"), cancel = $("#confirm-cancel");
+    ok.textContent = okLabel || "OK";
+    ok.className = opts && opts.danger ? "danger" : "primary";
+    cancel.hidden = !!(opts && opts.alertOnly);
+    return new Promise((resolve) => {
+      const done = (v) => { ok.onclick = cancel.onclick = null; d.removeEventListener("cancel", onCancel); d.close(); resolve(v); };
+      const onCancel = (e) => { e.preventDefault(); done(false); };
+      ok.onclick = () => done(true);
+      cancel.onclick = () => done(false);
+      d.addEventListener("cancel", onCancel);
+      openDialog(d);
+      (opts && opts.alertOnly ? ok : cancel).focus();
+    });
+  }
+
+  // ------------------------------------------------------------ sounds (one shared AudioContext)
+
+  let audio = null;
+  function playSound(kind) {
+    const sound = kind || state.settings.sound;
+    if (sound === "off") return;
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      if (audio.state === "suspended") audio.resume();
+      const t0 = audio.currentTime, peak = Math.max(0.0001, 0.18 * state.settings.volume);
+      const tone = (freq, start, len, type, toFreq) => {
+        const osc = audio.createOscillator(), gain = audio.createGain();
+        osc.type = type || "sine";
+        osc.frequency.setValueAtTime(freq, t0 + start);
+        if (toFreq) osc.frequency.exponentialRampToValueAtTime(toFreq, t0 + start + len);
+        gain.gain.setValueAtTime(peak, t0 + start);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t0 + start + len);
+        osc.connect(gain); gain.connect(audio.destination);
+        osc.start(t0 + start); osc.stop(t0 + start + len + 0.02);
+      };
+      if (sound === "clicker") tone(1450, 0, 0.09);
+      else if (sound === "chime") { tone(880, 0, 0.25); tone(1320, 0.11, 0.3); }
+      else if (sound === "pop") tone(320, 0, 0.09, "sine", 900);
+    } catch (e) { /* audio unavailable: stay silent */ }
+  }
+
+  // ------------------------------------------------------------ rendering
+
+  function applyLook() {
+    document.body.dataset.theme = state.profile.theme;
+    $("#hero-avatar").dataset.collar = state.profile.collar;
+    $("#hero-emoji").textContent = state.profile.avatar;
+  }
+
+  function renderHeader(sum) {
+    applyLook();
+    $("#greeting").textContent = `Welcome, ${state.profile.name || "pup"}!`;
+    $("#done-count").textContent = sum.today.done;
+    $("#total-count").textContent = sum.today.due;
+    const pct = sum.today.due ? Math.round((sum.today.done / sum.today.due) * 100) : 0;
+    $("#progress-bar").style.width = pct + "%";
+    $("#progress-track").setAttribute("aria-valuenow", String(pct));
+    $("#progress-label").textContent = !sum.today.due ? "Nothing due today. Enjoy the day!"
+      : sum.today.done === sum.today.due ? "Everything for today is done. Well done!"
+      : `${sum.today.due - sum.today.done} left for today`;
+    $("#balance-chip").textContent = `${sum.balance} pts`;
+    const paired = !!(state.partner && syncStatus.paired);
+    $("#status-text").textContent = state.settings.paused ? "PAUSED" : paired ? `PAIRED WITH ${state.partner.name.toUpperCase()}` : "ON THIS DEVICE";
+    $("#status-pill").classList.toggle("paused", !!state.settings.paused);
+    $("#pause-banner").hidden = !state.settings.paused;
+  }
+
+  function taskRow(t, done) {
+    const label = C.repeatLabel(t.repeat);
+    const dueMs = C.toMillis(t.due);
+    const earlier = !done && Number.isFinite(dueMs) && dueMs < Date.now();
+    return `<article class="task ${done ? "done" : ""}">
+      <input class="task-check" type="checkbox" id="chk-${esc(t.id)}" data-id="${esc(t.id)}" ${done ? "checked" : ""} aria-label="${done ? "Mark not done" : "Mark complete"}: ${esc(t.title)}">
+      <div class="task-main">
+        <label class="task-title" for="chk-${esc(t.id)}">${esc(t.title)}${label ? `<span class="task-repeat">${esc(label)}</span>` : ""}</label>
+        <div class="task-meta">${earlier ? `<span class="chip-soft">Earlier</span> ` : ""}${esc(fmtDue(t.due))}${t.note ? " · " + esc(t.note) : ""}</div>
+      </div>
+      <span class="points">+${t.points} pts</span>
+      <div class="task-actions">
+        <button class="task-action" data-edit="${esc(t.id)}" aria-label="Edit ${esc(t.title)}">Edit</button>
+        <button class="task-action delete" data-delete="${esc(t.id)}" aria-label="Delete ${esc(t.title)}">×</button>
+      </div>
+    </article>`;
+  }
+
+  function renderTasks() {
+    const { open, done } = C.visibleTasks(state);
+    $("#task-list").innerHTML = open.length ? open.map((t) => taskRow(t, false)).join("")
+      : `<div class="empty">🐾 No open tasks. Add a small goal when you're ready.</div>`;
+    $("#done-total").textContent = `(${done.length})`;
+    $("#done-list").innerHTML = done.slice(0, 30).map((t) => taskRow(t, true)).join("") || `<div class="empty small">Completed tasks show up here.</div>`;
+  }
+
+  function renderRewards(sum) {
+    $("#reward-balance").textContent = sum.balance;
+    const rewards = state.rewards.filter((r) => !r.deleted).sort((a, b) => a.cost - b.cost);
+    $("#reward-grid").innerHTML = rewards.length ? rewards.map((r) => {
+      const short = r.cost - sum.balance;
+      return `<article class="reward-card">
+        <div class="reward-top"><div class="reward-emoji" aria-hidden="true">${esc(r.emoji)}</div><button class="task-action" data-edit-reward="${esc(r.id)}" aria-label="Edit ${esc(r.title)}">Edit</button></div>
+        <h3>${esc(r.title)}</h3><p>${esc(r.description)}</p>
+        <div class="reward-foot"><span class="tag">${r.cost} points</span>
+        <button class="${short > 0 ? "secondary" : "primary"} small" data-redeem="${esc(r.id)}" ${short > 0 ? "disabled" : ""} aria-label="Redeem ${esc(r.title)} for ${r.cost} points">${short > 0 ? `${short} to go` : "Redeem"}</button></div>
+      </article>`;
+    }).join("") : `<div class="empty">No rewards yet. Add one you both agree on.</div>`;
+    const redeemed = state.ledger.filter((e) => e.type === "redeem").sort((a, b) => b.at - a.at).slice(0, 20);
+    $("#redeem-history").innerHTML = redeemed.length
+      ? redeemed.map((e) => `<li><span>🎁 ${esc(e.title)}</span><span class="muted">${-e.points} pts · ${esc(memberName(e.by))} · ${esc(fmtWhen(e.at))}</span></li>`).join("")
+      : `<li class="muted">Nothing redeemed yet.</li>`;
+  }
+
+  const ACTIVITY_VERBS = {
+    "task-added": "added", "task-edited": "updated", "task-deleted": "removed", "task-completed": "completed",
+    "task-reopened": "reopened", "reward-added": "added the reward", "reward-edited": "updated the reward",
+    "reward-deleted": "removed the reward", "reward-redeemed": "enjoyed", "paused": "paused participation",
+    "resumed": "resumed participation", "paired": "paired with", "unpaired": "unlinked from"
+  };
+
+  function renderProgress(sum) {
+    $("#stat-done").textContent = sum.completedTotal;
+    $("#stat-points").textContent = sum.balance;
+    $("#stat-open").textContent = sum.open;
+    $("#stat-streak").textContent = sum.streak.current;
+    $("#stat-best").textContent = sum.streak.best ? `Best: ${sum.streak.best}` : "";
+    const max = Math.max(1, ...sum.week.days.map((d) => d.count));
+    $("#week-chart").innerHTML = sum.week.days.map((d) => {
+      const label = d.date.toLocaleDateString([], { weekday: "short" });
+      return `<div class="bar-col" title="${d.count} on ${esc(label)}"><span class="bar-count">${d.count || ""}</span><div class="bar" style="height:${Math.round((d.count / max) * 100)}%"></div><span class="bar-label">${esc(label)}</span></div>`;
+    }).join("");
+    $("#week-chart").setAttribute("aria-label", "Tasks completed per day: " + sum.week.days.map((d) => `${d.date.toLocaleDateString([], { weekday: "long" })} ${d.count}`).join(", "));
+    $("#week-compare").textContent = `${sum.week.count} completed and ${sum.week.points} points in the last 7 days (the week before: ${sum.lastWeek.count}).`;
+    $("#month-summary").textContent = `This month so far: ${sum.month.count} completed, ${sum.month.points} points.`;
+    $("#badge-grid").innerHTML = C.badges(state, Date.now()).map((b) =>
+      `<div class="badge ${b.earned ? "earned" : ""}" aria-label="${esc(b.name)}: ${b.earned ? "earned" : "not yet"}. ${esc(b.hint)}"><span aria-hidden="true">${b.emoji}</span><strong>${esc(b.name)}</strong><small>${esc(b.hint)}</small></div>`).join("");
+    const acts = state.activity.slice(-30).reverse();
+    $("#activity-list").innerHTML = acts.length ? acts.map((a) =>
+      `<li><span><strong>${esc(memberName(a.by))}</strong> ${esc(ACTIVITY_VERBS[a.type] || a.type)} ${a.text ? `“${esc(a.text)}”` : ""}</span><span class="muted">${esc(fmtWhen(a.at))}</span></li>`).join("")
+      : `<li class="muted">Activity shows up here.</li>`;
+  }
+
+  function renderAll() {
+    const sum = C.summary(state, Date.now());
+    renderHeader(sum); renderTasks(); renderRewards(sum); renderProgress(sum); renderTogether();
+  }
+
+  // ------------------------------------------------------------ tabs (WAI-ARIA tabs pattern)
+
+  function selectTab(id, focus) {
+    $$(".tab").forEach((t) => {
+      const on = t.dataset.tab === id;
+      t.classList.toggle("active", on); t.setAttribute("aria-selected", on ? "true" : "false"); t.tabIndex = on ? 0 : -1;
+      if (on && focus) t.focus();
+    });
+    $$(".view").forEach((v) => { const on = v.id === id; v.classList.toggle("active", on); v.hidden = !on; });
+    if (id === "together") refreshSyncStatus();
+  }
+  $(".tabs").addEventListener("click", (e) => { const t = e.target.closest("[data-tab]"); if (t) selectTab(t.dataset.tab); });
+  $(".tabs").addEventListener("keydown", (e) => {
+    const tabs = $$(".tab"), i = tabs.indexOf(document.activeElement);
+    if (i < 0) return;
+    const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    selectTab(tabs[(next + tabs.length) % tabs.length].dataset.tab, true);
+  });
+
+  // ------------------------------------------------------------ tasks
+
+  let editingTaskId = null;
+  const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  $("#weekday-picker").innerHTML = WEEKDAYS.map((d, i) => `<label class="chip-check"><input type="checkbox" value="${i}"><span>${d}</span></label>`).join("");
+
+  function syncRepeatFields() {
+    const freq = $("#task-repeat").value;
+    $("#repeat-options").hidden = freq === "none";
+    $("#weekday-field").hidden = freq !== "weekly";
+    $("#task-interval").closest("div").hidden = freq === "weekdays";
+    $("#interval-label").textContent = { daily: "Every N days", weekly: "Every N weeks", monthly: "Every N months" }[freq] || "Every";
+    if (freq === "weekly" && !$$("#weekday-picker input:checked").length) {
+      const d = C.parseLocal($("#task-due").value);
+      if (d) $(`#weekday-picker input[value="${C.weekday(d)}"]`).checked = true;
+    }
+  }
+  $("#task-repeat").addEventListener("change", syncRepeatFields);
+
+  function clearErrors(form) { $$(".field-error", form).forEach((p) => { p.textContent = ""; }); $$("[aria-invalid]", form).forEach((x) => x.removeAttribute("aria-invalid")); }
+  function showErrors(errors, map) {
+    let first = null;
+    for (const e of errors) {
+      const [inputSel, errSel] = map[e.field] || map._;
+      const p = $(errSel); if (p && !p.textContent) p.textContent = e.message;
+      const input = $(inputSel); if (input) { input.setAttribute("aria-invalid", "true"); first = first || input; }
+    }
+    if (first) first.focus();
+  }
+
+  function openTaskDialog(task) {
+    editingTaskId = task ? task.id : null;
+    const form = $("#task-form"); clearErrors(form);
+    $("#task-dialog-title").textContent = task ? "Edit task" : "Add a task";
+    $("#save-task").textContent = task ? "Save changes" : "Add task";
+    $("#task-title").value = task ? task.title : "";
+    $("#task-due").value = task && C.parseLocal(task.due) ? task.due : defaultDue();
+    $("#task-points").value = task ? task.points : 10;
+    const rule = task ? task.repeat : C.defaultRepeat("none", "");
+    $("#task-repeat").value = rule.freq;
+    $("#task-interval").value = rule.interval || 1;
+    $("#task-until").value = rule.until || "";
+    $$("#weekday-picker input").forEach((cb) => { cb.checked = (rule.days || []).includes(Number(cb.value)); });
+    $("#task-note").value = task ? task.note : "";
+    syncRepeatFields();
+    openDialog($("#task-dialog"));
+    $("#task-title").focus();
+  }
+
+  $("#add-task-open").addEventListener("click", () => openTaskDialog(null));
+
+  $("#task-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const form = e.currentTarget; clearErrors(form);
+    const freq = $("#task-repeat").value;
+    const repeat = freq === "none" ? "none" : {
+      freq,
+      interval: Math.max(1, Math.min(99, Math.round(Number($("#task-interval").value)) || 1)),
+      days: freq === "weekly" ? $$("#weekday-picker input:checked").map((cb) => Number(cb.value)) : [],
+      until: $("#task-until").value || ""
+    };
+    const input = { title: $("#task-title").value, due: $("#task-due").value, points: $("#task-points").value, note: $("#task-note").value, repeat };
+    const res = editingTaskId ? C.updateTask(state, editingTaskId, input, ctx()) : C.addTask(state, input, ctx());
+    if (!res.ok) {
+      showErrors(res.errors, { title: ["#task-title", "#err-title"], due: ["#task-due", "#err-due"], until: ["#task-until", "#err-until"], repeat: ["#task-repeat", "#err-until"], _: ["#task-title", "#err-title"] });
+      return;
+    }
+    toast(editingTaskId ? "Task updated" : "New task added 🐾");
+    editingTaskId = null;
+    $("#task-dialog").close();
+    save(); renderAll();
+  });
+
+  document.addEventListener("click", async (e) => {
+    const edit = e.target.closest("[data-edit]");
+    if (edit) { const t = state.tasks.find((x) => x.id === edit.dataset.edit && !x.deleted); if (t) openTaskDialog(t); return; }
+    const del = e.target.closest("[data-delete]");
+    if (del) {
+      const t = state.tasks.find((x) => x.id === del.dataset.delete && !x.deleted);
+      if (!t) return;
+      const ok = await ask("Remove this task?", `"${t.title}" will be removed. Points already earned for it are kept.`, "Remove", { danger: true });
+      if (ok && C.deleteTask(state, t.id, ctx()).ok) { save(); renderAll(); toast("Task removed"); }
+    }
+  });
+
+  document.addEventListener("change", (e) => {
+    if (!e.target.matches(".task-check")) return;
+    const id = e.target.dataset.id;
+    if (e.target.checked) {
+      const r = C.completeTask(state, id, ctx());
+      if (r.ok) { playSound(); toast(r.next ? `Good job! +${r.points} pts · next one is ready 🐾` : `Good job! +${r.points} pts 🐾`); }
+    } else {
+      const r = C.reopenTask(state, id, ctx());
+      if (r.ok) toast("Task reopened");
+    }
+    save(); renderAll();
+  });
+
+  // ------------------------------------------------------------ rewards
+
+  const REWARD_EMOJI = ["🎁", "🦴", "🎀", "🐾", "🍦", "🍪", "🎬", "🎮", "🛁", "🌙", "🍕", "☕", "🌳", "🎵", "📚", "🧸"];
+  $("#reward-emoji").innerHTML = REWARD_EMOJI.map((x) => `<option value="${x}">${x}</option>`).join("");
+  let editingRewardId = null;
+
+  function openRewardDialog(r) {
+    editingRewardId = r ? r.id : null;
+    clearErrors($("#reward-form"));
+    $("#reward-dialog-title").textContent = r ? "Edit reward" : "Add a reward";
+    $("#save-reward").textContent = r ? "Save changes" : "Add reward";
+    $("#reward-title").value = r ? r.title : "";
+    $("#reward-emoji").value = r && REWARD_EMOJI.includes(r.emoji) ? r.emoji : "🎁";
+    $("#reward-cost").value = r ? r.cost : 20;
+    $("#reward-desc").value = r ? r.description : "";
+    $("#reward-delete").hidden = !r;
+    openDialog($("#reward-dialog"));
+    $("#reward-title").focus();
+  }
+  $("#add-reward-open").addEventListener("click", () => openRewardDialog(null));
+  $("#reward-form").addEventListener("submit", (e) => {
+    e.preventDefault(); clearErrors(e.currentTarget);
+    const res = C.saveReward(state, editingRewardId, { title: $("#reward-title").value, emoji: $("#reward-emoji").value, cost: Number($("#reward-cost").value), description: $("#reward-desc").value }, ctx());
+    if (!res.ok) return showErrors(res.errors, { title: ["#reward-title", "#err-reward-title"], cost: ["#reward-cost", "#err-reward-cost"], _: ["#reward-title", "#err-reward-title"] });
+    toast(editingRewardId ? "Reward updated" : "Reward added 🎁");
+    $("#reward-dialog").close(); save(); renderAll();
+  });
+  $("#reward-delete").addEventListener("click", async () => {
+    const r = state.rewards.find((x) => x.id === editingRewardId);
+    $("#reward-dialog").close();
+    if (r && await ask("Remove this reward?", `"${r.title}" will be removed from the shelf. Past redemptions stay in the history.`, "Remove", { danger: true })) {
+      C.deleteReward(state, r.id, ctx()); save(); renderAll(); toast("Reward removed");
+    }
+  });
+  document.addEventListener("click", async (e) => {
+    const ed = e.target.closest("[data-edit-reward]");
+    if (ed) { const r = state.rewards.find((x) => x.id === ed.dataset.editReward && !x.deleted); if (r) openRewardDialog(r); return; }
+    const rd = e.target.closest("[data-redeem]");
+    if (!rd) return;
+    const r = state.rewards.find((x) => x.id === rd.dataset.redeem && !x.deleted);
+    if (!r) return;
+    if (!await ask(`Redeem "${r.title}"?`, `This uses ${r.cost} of your points.`, "Redeem")) return;
+    const res = C.redeemReward(state, r.id, ctx());
+    if (res.ok) { playSound("chime"); toast(`Enjoy your treat! ${r.emoji}`); save(); renderAll(); }
+    else toast(res.reason === "insufficient" ? `${res.needed} more points to go` : "Reward not found");
+  });
+
+  // ------------------------------------------------------------ settings
+
+  $("#avatar-picker").innerHTML = C.AVATARS.map((a, i) => `<label class="avatar-option"><input type="radio" name="avatar" value="${a}" aria-label="Avatar ${i + 1}"><span>${a}</span></label>`).join("");
+
+  function fillSettingsForm() {
+    const p = state.profile, s = state.settings;
+    $("#display-name").value = p.name;
+    $$("#avatar-picker input").forEach((r) => { r.checked = r.value === p.avatar; });
+    $("#collar-select").value = p.collar; $("#theme-select").value = p.theme;
+    $("#sound-select").value = s.sound; $("#volume-range").value = Math.round(s.volume * 100);
+    $("#notification-toggle").checked = s.notifications;
+    $("#lead-select").value = String(C.LEAD_TIMES.includes(s.leadMinutes) ? s.leadMinutes : 15);
+    $("#quiet-toggle").checked = s.quietEnabled; $("#quiet-start").value = s.quietStart; $("#quiet-end").value = s.quietEnd;
+    $("#quiet-times").hidden = !s.quietEnabled;
+    $("#privacy-select").value = s.notificationPrivacy;
+    $("#pause-toggle").checked = s.paused;
+    $$('#role-group input').forEach((r) => { r.checked = r.value === p.role; });
+  }
+
+  function settingsChanged(msg) {
+    C.touchMember(state, Date.now());
+    save(); renderAll();
+    if (msg) toast(msg);
+  }
+
+  $("#display-name").addEventListener("change", (e) => { state.profile.name = e.target.value.trim().slice(0, 32) || "Pup"; e.target.value = state.profile.name; settingsChanged("Name saved"); });
+  $("#avatar-picker").addEventListener("change", (e) => { state.profile.avatar = e.target.value; settingsChanged(); });
+  $("#collar-select").addEventListener("change", (e) => { state.profile.collar = e.target.value; settingsChanged(); });
+  $("#theme-select").addEventListener("change", (e) => { state.profile.theme = e.target.value; settingsChanged(); });
+  $("#sound-select").addEventListener("change", (e) => { state.settings.sound = e.target.value; settingsChanged(); playSound(); });
+  $("#volume-range").addEventListener("change", (e) => { state.settings.volume = Math.max(0, Math.min(1, Number(e.target.value) / 100)); settingsChanged(); playSound(); });
+  $("#sound-test").addEventListener("click", () => playSound(state.settings.sound === "off" ? "clicker" : state.settings.sound));
+  $("#notification-toggle").addEventListener("change", (e) => {
+    state.settings.notifications = e.target.checked;
+    if (e.target.checked) callNative("requestNotifications");
+    settingsChanged(e.target.checked ? "Reminders on" : "Reminders off");
+    renderNotifStatus();
+  });
+  $("#lead-select").addEventListener("change", (e) => { state.settings.leadMinutes = Number(e.target.value); settingsChanged("Reminder timing saved"); });
+  $("#quiet-toggle").addEventListener("change", (e) => { state.settings.quietEnabled = e.target.checked; $("#quiet-times").hidden = !e.target.checked; settingsChanged(); });
+  for (const id of ["quiet-start", "quiet-end"]) {
+    $("#" + id).addEventListener("change", (e) => {
+      if (C.parseHHMM(e.target.value) === null) { e.target.value = state.settings[id === "quiet-start" ? "quietStart" : "quietEnd"]; return; }
+      state.settings[id === "quiet-start" ? "quietStart" : "quietEnd"] = e.target.value; settingsChanged("Quiet hours saved");
+    });
+  }
+  $("#privacy-select").addEventListener("change", (e) => { state.settings.notificationPrivacy = e.target.value; settingsChanged(); });
+  $("#notif-settings").addEventListener("click", () => callNative("openNotificationSettings"));
+
+  function setPaused(paused) {
+    if (state.settings.paused === paused) return;
+    state.settings.paused = paused; state.settings.pausedAt = paused ? Date.now() : 0;
+    C.touchMember(state, Date.now());
+    state.activity.push({ id: C.newId("a"), at: Date.now(), by: state.deviceId, type: paused ? "paused" : "resumed", ref: "", text: "" });
+    save(); renderAll(); fillSettingsForm();
+    toast(paused ? "Paused. Take the time you need 🌙" : "Welcome back 🐾");
+  }
+  $("#pause-toggle").addEventListener("change", (e) => setPaused(e.target.checked));
+  $("#pause-resume").addEventListener("click", () => setPaused(false));
+
+  $("#role-group").addEventListener("change", (e) => { state.profile.role = e.target.value; settingsChanged("Role saved"); });
+
+  function renderNotifStatus() {
+    const info = nativeJson("getInfo");
+    const el = $("#notif-status"), btn = $("#notif-settings");
+    if (!info) { el.textContent = "Reminders work in the Android app."; btn.hidden = true; return; }
+    $("#app-version").textContent = `Pup Tracker ${info.version || ""} · Android ${info.release || ""}`;
+    const allowed = info.notifications === "granted";
+    el.textContent = !state.settings.notifications ? "Reminders are off."
+      : allowed ? "Notifications are allowed for Pup Tracker."
+      : "Notifications are blocked for Pup Tracker, so reminders won't appear. The app keeps working normally.";
+    btn.hidden = allowed || !state.settings.notifications;
+  }
+
+  // ------------------------------------------------------------ backup
+
+  function download(name, text) {
+    const blob = new Blob([text], { type: "application/json" });
+    const url = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  $("#export-data").addEventListener("click", () => {
+    const json = JSON.stringify(C.serializeBackup(state, Date.now()), null, 2);
+    const name = `pup-tracker-backup-${C.formatLocal(new Date()).slice(0, 10)}.json`;
+    if (native) callNative("saveFile", name, json); else { download(name, json); toast("Backup exported"); }
+  });
+  $("#import-data").addEventListener("click", () => { if (native) callNative("openFile"); else $("#import-file").click(); });
+  $("#import-file").addEventListener("change", async (e) => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (f) importText(await f.text());
+  });
+
+  async function importText(text) {
+    const res = C.parseBackup(text, ctx());
+    if (!res.ok) {
+      await ask("Couldn't import that file", "Nothing was changed. " + res.errors.slice(0, 3).join(" · "), "OK", { alertOnly: true });
+      return;
+    }
+    const open = res.data.tasks.filter((t) => !t.deleted).length;
+    if (!await ask("Import this backup?", `It has ${open} tasks and will replace the tasks, points, rewards and settings on this phone.`, "Import", { danger: true })) return;
+    C.applyData(state, res.data, Date.now());
+    save(); renderAll(); fillSettingsForm(); renderNotifStatus();
+    toast("Backup imported 🐾");
+  }
+
+  $("#reset-demo").addEventListener("click", async () => {
+    const msg = state.partner ? "All tasks, points and rewards on this phone go back to the demo set. Shared tasks will come back from your partner on the next sync." : "All tasks, points, rewards and settings on this phone go back to the demo set. This can't be undone unless you have a backup.";
+    if (!await ask("Reset to demo data?", msg, "Reset", { danger: true })) return;
+    const fresh = C.createState({ now: Date.now(), deviceId: state.deviceId });
+    fresh.partner = state.partner; fresh.members = { ...state.members, ...fresh.members };
+    state = fresh;
+    save({ noSync: true }); renderAll(); fillSettingsForm();
+    toast("Demo data restored");
+  });
+
+  // ------------------------------------------------------------ Together: local Wi-Fi pairing & sync
+
+  let syncStatus = { paired: false };
+  let pairing = null;      // { code, addresses, port, expiresAt } while showing a code
+  let joinBusy = false, syncBusy = false, lastSyncMsg = "";
+
+  function refreshSyncStatus() {
+    const s = nativeJson("getSyncStatus");
+    syncStatus = s || { paired: false };
+    if (!syncStatus.paired && state.partner) { state.partner = null; persist(); }
+    if (syncStatus.pairing && !pairing) pairing = { code: syncStatus.code, addresses: syncStatus.addresses || [], port: syncStatus.port, expiresAt: syncStatus.expiresAt };
+    if (!syncStatus.pairing) pairing = null;
+    renderTogether(); renderHeader(C.summary(state, Date.now()));
+  }
+
+  function deviceInfo() { return JSON.stringify({ deviceId: state.deviceId, name: state.profile.name, role: state.profile.role }); }
+
+  function renderTogether() {
+    const body = $("#pair-body");
+    const partnerMember = state.partner && state.members[state.partner.deviceId];
+    $("#partner-pause").textContent = partnerMember && partnerMember.paused ? `${partnerMember.name} is taking a break right now. Their reminders are paused.` : "";
+    if (!native) {
+      body.innerHTML = `<p class="muted">Pairing works in the Android app. In a browser you can move data between devices with Export and Import backup in Settings.</p>`;
+      return;
+    }
+    if (syncStatus.paired && state.partner) {
+      const p = state.partner;
+      body.innerHTML = `<p>Paired with <strong>${esc(p.name)}</strong>${p.role !== "solo" ? ` (${esc(p.role)})` : ""} since ${esc(new Date(p.pairedAt || Date.now()).toLocaleDateString())}.</p>
+        <p class="muted tiny" id="sync-msg" role="status">${esc(lastSyncMsg || (syncStatus.lastSync ? `Last synced ${fmtWhen(syncStatus.lastSync)}.` : "Not synced yet."))}</p>
+        <label for="peer-host">Partner's address on this Wi-Fi</label>
+        <div class="row"><input id="peer-host" inputmode="decimal" autocomplete="off" placeholder="192.168.1.20" value="${esc(peerAddressText())}"><button class="primary small" id="sync-now" ${syncBusy ? "disabled" : ""}>${syncBusy ? "Syncing…" : "Sync now"}</button></div>
+        <p class="muted tiny">Both phones need the app open on the same Wi-Fi. The address is found automatically when possible. This phone's address: ${esc((syncStatus.addresses || []).join(", ") || "not on Wi-Fi")}</p>
+        <button class="danger-outline" id="unpair">Unlink from ${esc(p.name)}</button>`;
+      return;
+    }
+    if (pairing) {
+      const mins = Math.max(0, Math.ceil(((pairing.expiresAt || 0) - Date.now()) / 60000));
+      body.innerHTML = `<p>On your partner's phone, open <strong>Together → Enter a code</strong> and type:</p>
+        <div class="pair-code" aria-label="Pairing code ${esc(pairing.code.split("").join(" "))}">${esc(pairing.code)}</div>
+        <p>Address: <strong>${esc((pairing.addresses || []).map((a) => `${a}${pairing.port !== 47391 ? ":" + pairing.port : ""}`).join(" or ") || "connect to Wi-Fi first")}</strong></p>
+        <p class="muted tiny">The code works once and expires in about ${mins} min. Keep this screen open.</p>
+        <button class="secondary" id="pair-cancel">Cancel</button>`;
+      return;
+    }
+    body.innerHTML = `<p class="muted">Pair with one partner's phone to share tasks, completions and rewards. You both need the app open and the same Wi-Fi. Pairing creates a private key on the two phones; nothing goes to the internet.</p>
+      <div class="row wrap"><button class="primary" id="pair-host">Show a pairing code</button></div>
+      <details class="join-box" ${joinBusy ? "open" : ""}><summary>Enter a code from your partner</summary>
+        <label for="join-host">Partner's address</label><input id="join-host" inputmode="decimal" autocomplete="off" placeholder="192.168.1.20">
+        <label for="join-code">Pairing code</label><input id="join-code" autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX" maxlength="14">
+        <p class="field-error" id="join-error" role="alert"></p>
+        <button class="primary" id="join-go" ${joinBusy ? "disabled" : ""}>${joinBusy ? "Pairing…" : "Pair"}</button>
+      </details>`;
+  }
+
+  function peerAddressText() {
+    if (!syncStatus.peerHost) return "";
+    const port = Number(syncStatus.peerPort) || 47391;
+    return syncStatus.peerHost + (port !== 47391 ? ":" + port : "");
+  }
+
+  // Save a typed partner address as soon as the field changes, so a re-render can't lose it.
+  document.addEventListener("change", (e) => {
+    if (e.target.id !== "peer-host") return;
+    const hp = splitHostPort(e.target.value);
+    if (!hp) return;
+    callNative("setPeerAddress", hp.host, hp.port);
+    syncStatus.peerHost = hp.host; syncStatus.peerPort = hp.port;
+  });
+
+  function splitHostPort(v) {
+    const m = /^\s*([0-9.]{7,15}|[0-9a-fA-F:]+%?\w*)(?::(\d{2,5}))?\s*$/.exec(v || "");
+    if (!m) return null;
+    return { host: m[1], port: m[2] ? Number(m[2]) : 47391 };
+  }
+
+  document.addEventListener("click", async (e) => {
+    const id = e.target.id;
+    if (id === "pair-host") {
+      const r = nativeJson("startPairing", deviceInfo());
+      if (!r || r.error) { toast(r && r.error ? r.error : "Couldn't start pairing. Is Wi-Fi on?"); return; }
+      pairing = r; renderTogether();
+    } else if (id === "pair-cancel") {
+      callNative("cancelPairing"); pairing = null; renderTogether();
+    } else if (id === "join-go") {
+      const hp = splitHostPort($("#join-host").value);
+      const code = $("#join-code").value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (!hp) { $("#join-error").textContent = "Enter the address shown on your partner's phone."; $("#join-host").focus(); return; }
+      if (code.length !== 12) { $("#join-error").textContent = "The code has 12 letters and numbers."; $("#join-code").focus(); return; }
+      joinBusy = true; renderTogether();
+      callNative("joinPairing", hp.host, hp.port, code, deviceInfo());
+    } else if (id === "sync-now") {
+      const hp = splitHostPort($("#peer-host").value);
+      if (hp) { callNative("setPeerAddress", hp.host, hp.port); syncStatus.peerHost = hp.host; syncStatus.peerPort = hp.port; }
+      startSync(false);
+    } else if (id === "unpair") {
+      const name = state.partner ? state.partner.name : "your partner";
+      if (!await ask(`Unlink from ${name}?`, "Sharing stops right away. Each phone keeps its own copy of tasks, points and history. You don't need anyone's permission, and you can pair again anytime.", "Unlink", { danger: true })) return;
+      callNative("unpair");
+      state.activity.push({ id: C.newId("a"), at: Date.now(), by: state.deviceId, type: "unpaired", ref: "", text: name });
+      state.partner = null; persist(); refreshSyncStatus(); toast("Unlinked");
+    }
+  });
+
+  let autoSyncTimer = 0;
+  function queueAutoSync() {
+    if (!native || !state.partner || !syncStatus.paired) return;
+    clearTimeout(autoSyncTimer);
+    autoSyncTimer = setTimeout(() => startSync(true), 4000);
+  }
+
+  function startSync(quiet) {
+    if (syncBusy || !state.partner) return;
+    syncBusy = true; lastSyncMsg = quiet ? lastSyncMsg : "Syncing…";
+    if (!quiet) renderTogether();
+    const ok = callNative("syncNow", JSON.stringify(C.syncPayload(state, Date.now())));
+    if (ok === false) { syncBusy = false; if (!quiet) { lastSyncMsg = "Partner's address is unknown. Enter it above."; renderTogether(); } }
+  }
+
+  function mergeIncoming(payloadText) {
+    let obj;
+    try { obj = JSON.parse(payloadText); } catch (e) { return { ok: false, error: "bad-json" }; }
+    const v = C.validateSyncPayload(obj);
+    if (!v.ok) return { ok: false, error: v.errors[0] };
+    if (state.partner && v.from !== state.partner.deviceId) return { ok: false, error: "unknown-device" };
+    C.applyMerge(state, C.mergeShared(state, v.data), Date.now());
+    const pm = state.members[v.from];
+    if (pm && state.partner && (pm.name !== state.partner.name || pm.role !== state.partner.role)) { state.partner.name = pm.name; state.partner.role = pm.role; }
+    save({ noSync: true }); renderAll();
+    return { ok: true };
+  }
+
+  // ------------------------------------------------------------ back button & native events
+
+  function handleBack() {
+    const open = $$("dialog[open]");
+    if (open.length) { open[open.length - 1].close(); return true; }
+    const active = $(".tab.active");
+    if (active && active.dataset.tab !== "tasks") { selectTab("tasks", true); return true; }
+    return false;
+  }
+
+  function applyPendingActions() {
+    const actions = nativeJson("takePendingActions");
+    if (actions && actions.length) {
+      const n = C.applyNativeActions(state, actions, ctx());
+      if (n) { save(); renderAll(); toast(`Marked ${n} task${n === 1 ? "" : "s"} done from a notification 🐾`); }
+    }
+  }
+
+  function onNative(type, data) {
+    data = data || {};
+    switch (type) {
+      case "resume":
+        applyPendingActions(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync();
+        break;
+      case "notificationPermission":
+        renderNotifStatus(); pushReminders();
+        if (!data.granted && state.settings.notifications) toast("Reminders are blocked. You can allow them later in Settings.");
+        break;
+      case "fileSaved":
+        toast(data.ok ? "Backup saved" : "Backup not saved");
+        break;
+      case "fileOpened":
+        if (data.ok) importText(String(data.content || ""));
+        else if (data.error) ask("Couldn't open that file", data.error, "OK", { alertOnly: true });
+        break;
+      case "pairResult": {
+        joinBusy = false; pairing = null;
+        const peer = data.peer || {};
+        if (data.ok && typeof peer.deviceId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(peer.deviceId)) {
+          state.partner = { deviceId: peer.deviceId, name: String(peer.name || "Partner").slice(0, 32), role: C.ROLES.includes(peer.role) ? peer.role : "solo", pairedAt: Date.now() };
+          state.activity.push({ id: C.newId("a"), at: Date.now(), by: state.deviceId, type: "paired", ref: "", text: state.partner.name });
+          persist(); refreshSyncStatus(); toast(`Paired with ${state.partner.name} 🤝`);
+          if (data.initiator) startSync(false);
+        } else {
+          refreshSyncStatus();
+          const el = $("#join-error");
+          const msg = data.error || "Pairing didn't work. Check the address and code and try again.";
+          if (el) el.textContent = msg; else toast(msg);
+        }
+        break;
+      }
+      case "syncResult":
+        syncBusy = false;
+        if (data.ok && data.payload) {
+          const r = mergeIncoming(String(data.payload));
+          lastSyncMsg = r.ok ? `Synced just now.` : "Your partner sent data this version can't read.";
+        } else lastSyncMsg = data.error || "Couldn't reach your partner. Are both phones on the same Wi-Fi with the app open?";
+        refreshSyncStatus();
+        break;
+      case "peerFound":
+        refreshSyncStatus();
+        break;
+      default:
+        break;
+    }
+  }
+
+  /** Called by the Android sync host when the paired partner sends their data. Returns the merged payload. */
+  function handleSyncRequest(payloadText) {
+    const r = mergeIncoming(payloadText);
+    if (!r.ok) return JSON.stringify({ error: r.error });
+    lastSyncMsg = "Synced just now."; refreshSyncStatus();
+    return JSON.stringify(C.syncPayload(state, Date.now()));
+  }
+
+  window.PupApp = { onNative, handleBack, handleSyncRequest };
+
+  // ------------------------------------------------------------ start
+
+  fillSettingsForm();
+  renderNotifStatus();
+  refreshSyncStatus();
+  applyPendingActions();
+  renderAll();
+  save({ noSync: true });
+  if (native && state.settings.notifications && !storageGet("pup_asked_notifications")) {
+    storageSet("pup_asked_notifications", "1");
+    callNative("requestNotifications");
+  }
+  if (startupNotice) setTimeout(() => toast(startupNotice), 400);
+  setInterval(() => { renderHeader(C.summary(state, Date.now())); }, 60000);
+})();

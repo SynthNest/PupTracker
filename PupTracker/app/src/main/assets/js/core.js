@@ -1,0 +1,961 @@
+/*
+ * Pup Tracker core logic.
+ *
+ * Pure functions only: no DOM, no localStorage, no Android bridge. Everything here is
+ * loaded by the WebView (as window.PupCore) and by the Node test suite (via require).
+ *
+ * Time model: task due times are "floating" local wall-clock strings (YYYY-MM-DDTHH:mm).
+ * A routine set for 08:00 stays at 08:00 across daylight-saving changes and when the
+ * device changes time zone. Recurrence is calculated on civil (calendar) dates, never by
+ * adding milliseconds, so DST transitions cannot shift a routine by an hour.
+ *
+ * Points model: points are never stored as a single mutable counter. They are derived by
+ * folding an append-only ledger of completion / reopen / redemption / adjustment entries.
+ */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.PupCore = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  "use strict";
+
+  const SCHEMA_VERSION = 2;
+  const BACKUP_FORMAT = "pup-tracker-backup-v2";
+  const LEGACY_BACKUP_FORMAT = "pup-tracker-backup-v1";
+  const SYNC_FORMAT = "pup-tracker-sync-v1";
+
+  const LIMITS = Object.freeze({
+    title: 70, note: 180, name: 32, pointsMax: 100,
+    rewardTitle: 40, rewardDescription: 120, rewardCostMax: 1000,
+    tasks: 5000, ledger: 50000, rewards: 200, activity: 500, reminders: 200,
+    interval: 99, idLength: 64
+  });
+
+  const REPEAT_FREQS = ["none", "daily", "weekdays", "weekly", "monthly"];
+  const LEDGER_TYPES = ["complete", "reopen", "redeem", "adjust"];
+  const ROLES = ["solo", "organizer", "participant"];
+  const SOUNDS = ["off", "clicker", "chime", "pop"];
+  const PRIVACY = ["generic", "detailed"];
+  const THEMES = ["berry", "lilac", "mint", "honey"];
+  const COLLARS = ["pink", "purple", "mint", "gold", "blue", "red"];
+  const AVATARS = ["🐶", "🐕", "🐩", "🦮", "🐾", "🐺", "🦊", "🐱"];
+  const LEAD_TIMES = [0, 5, 10, 15, 30, 60, 120, 1440];
+  const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+  const LOCAL_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
+  const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+  const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+  // ---------------------------------------------------------------- helpers
+
+  const pad = (n) => String(n).padStart(2, "0");
+  const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const clampInt = (v, lo, hi, dflt) => {
+    const n = Math.round(Number(v));
+    if (!Number.isFinite(n)) return dflt;
+    return Math.min(hi, Math.max(lo, n));
+  };
+  // Strip control characters (keeps normal whitespace) and collapse surrounding space.
+  const cleanText = (v, max) => String(v == null ? "" : v)
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+    .trim()
+    .slice(0, max);
+
+  function randomHex(bytes) {
+    const buf = new Uint8Array(bytes);
+    const c = typeof globalThis !== "undefined" ? globalThis.crypto : undefined;
+    if (c && typeof c.getRandomValues === "function") c.getRandomValues(buf);
+    else for (let i = 0; i < bytes; i++) buf[i] = Math.floor(Math.random() * 256);
+    return Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  /** Collision-resistant id: prefix + time + 64 random bits. */
+  function newId(prefix) {
+    return `${prefix || "x"}-${Date.now().toString(36)}${randomHex(8)}`;
+  }
+
+  // ------------------------------------------------------------ date/time
+
+  function daysInMonth(y, m) { return new Date(Date.UTC(y, m, 0)).getUTCDate(); }
+
+  /** Parse "YYYY-MM-DDTHH:mm" into civil parts, or null if malformed/impossible. */
+  function parseLocal(str) {
+    if (typeof str !== "string") return null;
+    const m = LOCAL_RE.exec(str);
+    if (!m) return null;
+    const y = +m[1], mo = +m[2], d = +m[3], h = +m[4], mi = +m[5];
+    if (y < 1970 || y > 9999 || mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo) || h > 23 || mi > 59) return null;
+    return { y, m: mo, d, h, mi };
+  }
+
+  function parseDateKey(str) {
+    if (typeof str !== "string") return null;
+    const m = DATE_RE.exec(str);
+    if (!m) return null;
+    const y = +m[1], mo = +m[2], d = +m[3];
+    if (y < 1970 || y > 9999 || mo < 1 || mo > 12 || d < 1 || d > daysInMonth(y, mo)) return null;
+    return { y, m: mo, d };
+  }
+
+  /** Local Date for a floating wall-clock string, or null. Times inside a DST gap roll forward. */
+  function toDate(str) {
+    const p = parseLocal(str);
+    return p ? new Date(p.y, p.m - 1, p.d, p.h, p.mi, 0, 0) : null;
+  }
+  function toMillis(str) { const d = toDate(str); return d ? d.getTime() : NaN; }
+
+  function formatLocal(date) {
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+  function civilToString(c, h, mi) { return `${c.y}-${pad(c.m)}-${pad(c.d)}T${pad(h)}:${pad(mi)}`; }
+  function dateKey(date) { return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`; }
+  function civilKey(c) { return `${c.y}-${pad(c.m)}-${pad(c.d)}`; }
+
+  /** Civil-date arithmetic in UTC so DST never interferes. */
+  function addDays(c, n) {
+    const t = new Date(Date.UTC(c.y, c.m - 1, c.d + n));
+    return { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate() };
+  }
+  function weekday(c) { return new Date(Date.UTC(c.y, c.m - 1, c.d)).getUTCDay(); } // 0 = Sunday
+  function dayNumber(c) { return Math.floor(Date.UTC(c.y, c.m - 1, c.d) / 86400000); }
+  function addMonths(c, n, anchorDay) {
+    const total = c.y * 12 + (c.m - 1) + n;
+    const y = Math.floor(total / 12), m = (total % 12) + 1;
+    return { y, m, d: Math.min(anchorDay, daysInMonth(y, m)) };
+  }
+  function cmpCivil(a, b) { return dayNumber(a) - dayNumber(b); }
+
+  function parseHHMM(str) {
+    const m = HHMM_RE.exec(String(str || ""));
+    return m ? (+m[1]) * 60 + (+m[2]) : null;
+  }
+
+  // ------------------------------------------------------------ recurrence
+
+  function defaultRepeat(freq, due) {
+    const p = parseLocal(due);
+    const start = p ? civilKey(p) : "";
+    const rule = { freq: REPEAT_FREQS.includes(freq) ? freq : "none", interval: 1, days: [], until: "", start };
+    if (rule.freq === "weekly" && p) rule.days = [weekday(p)];
+    return rule;
+  }
+
+  /** Accepts a legacy string ("daily") or a rule object; returns a clean rule or null. */
+  function normalizeRepeat(input, due) {
+    if (input == null || input === "") return defaultRepeat("none", due);
+    if (typeof input === "string") return REPEAT_FREQS.includes(input) ? defaultRepeat(input, due) : null;
+    if (!isObj(input) || !REPEAT_FREQS.includes(input.freq)) return null;
+    const rule = defaultRepeat(input.freq, due);
+    if (input.interval !== undefined) {
+      const n = Number(input.interval);
+      if (!Number.isInteger(n) || n < 1 || n > LIMITS.interval) return null;
+      rule.interval = n;
+    }
+    if (input.days !== undefined) {
+      if (!Array.isArray(input.days) || input.days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) return null;
+      const days = Array.from(new Set(input.days)).sort((a, b) => a - b);
+      if (rule.freq === "weekly" && days.length) rule.days = days;
+    }
+    if (input.until) {
+      if (!parseDateKey(input.until)) return null;
+      rule.until = input.until;
+    }
+    if (input.start) {
+      if (!parseDateKey(input.start)) return null;
+      rule.start = input.start;
+    }
+    if (rule.freq === "weekdays") rule.interval = 1;
+    return rule;
+  }
+
+  /**
+   * Next occurrence of a recurring task, as a floating local string, or null.
+   * The result is strictly after the current due date AND after `afterMs` (normally "now"),
+   * so completing a routine late skips the missed slots instead of piling them up.
+   */
+  function nextDue(task, afterMs) {
+    const rule = task && task.repeat;
+    const cur = task && parseLocal(task.due);
+    if (!rule || rule.freq === "none" || !cur) return null;
+    const until = rule.until ? parseDateKey(rule.until) : null;
+    const start = parseDateKey(rule.start) || { y: cur.y, m: cur.m, d: cur.d };
+    const interval = Math.max(1, rule.interval || 1);
+    const anchorDay = start.d;
+    const after = Number.isFinite(afterMs) ? afterMs : -Infinity;
+    let c = { y: cur.y, m: cur.m, d: cur.d };
+
+    for (let i = 1; i <= 5000; i++) {
+      if (rule.freq === "daily") c = addDays(c, interval);
+      else if (rule.freq === "weekdays") { do c = addDays(c, 1); while (weekday(c) === 0 || weekday(c) === 6); }
+      else if (rule.freq === "monthly") c = addMonths({ y: cur.y, m: cur.m, d: 1 }, interval * i, anchorDay);
+      else if (rule.freq === "weekly") {
+        const days = rule.days && rule.days.length ? rule.days : [weekday(start)];
+        const startWeek = dayNumber(addDays(start, -weekday(start)));
+        do {
+          c = addDays(c, 1);
+          const week = Math.floor((dayNumber(c) - weekday(c) - startWeek) / 7);
+          if (days.includes(weekday(c)) && week % interval === 0) break;
+        } while (true);
+      } else return null;
+
+      if (until && cmpCivil(c, until) > 0) return null;
+      const str = civilToString(c, cur.h, cur.mi);
+      if (toMillis(str) > after) return str;
+    }
+    return null;
+  }
+
+  function repeatLabel(rule) {
+    if (!rule || rule.freq === "none") return "";
+    const n = rule.interval || 1;
+    const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    switch (rule.freq) {
+      case "daily": return n === 1 ? "Daily" : `Every ${n} days`;
+      case "weekdays": return "Weekdays";
+      case "weekly": {
+        const days = (rule.days || []).map((d) => names[d]).join(", ");
+        return (n === 1 ? "Weekly" : `Every ${n} weeks`) + (days ? ` · ${days}` : "");
+      }
+      case "monthly": return n === 1 ? "Monthly" : `Every ${n} months`;
+      default: return "";
+    }
+  }
+
+  // ------------------------------------------------------------ state
+
+  function defaultSettings() {
+    return {
+      sound: "clicker", volume: 0.5,
+      notifications: true, leadMinutes: 15,
+      quietEnabled: false, quietStart: "22:00", quietEnd: "07:00",
+      notificationPrivacy: "generic",
+      paused: false, pausedAt: 0
+    };
+  }
+
+  function defaultProfile() {
+    return { name: "Pup", role: "solo", avatar: "🐶", collar: "pink", theme: "berry" };
+  }
+
+  function defaultRewards(now, by) {
+    // Starter items use fixed ids so two freshly installed phones don't duplicate them when paired.
+    const mk = (key, title, emoji, cost, description) => ({ id: "r-starter-" + key, title, emoji, cost, description, updatedAt: now, updatedBy: by, deleted: false });
+    return [
+      mk("playtime", "Bonus playtime", "🦴", 25, "Choose a favorite game or activity."),
+      mk("playlist", "Pick the playlist", "🎀", 15, "Be the DJ for the evening."),
+      mk("cozy", "Cozy-time choice", "🐾", 30, "Choose a relaxing shared activity.")
+    ];
+  }
+
+  function demoTasks(now, by) {
+    const today = dateKey(new Date(now));
+    const mk = (key, title, time, points, note, freq) => {
+      const due = `${today}T${time}`;
+      return { id: "t-starter-" + key, title, due, points, note, repeat: defaultRepeat(freq, due), seriesId: "s-starter-" + key, createdAt: now, updatedAt: now, updatedBy: by, deleted: false };
+    };
+    return [
+      mk("morning", "Morning routine", "08:00", 10, "Start the day gently.", "daily"),
+      mk("tidy", "Tidy your space", "17:30", 15, "A little progress is enough.", "none"),
+      mk("evening", "Evening check-in", "20:00", 10, "Share how the day went.", "daily")
+    ];
+  }
+
+  function createState(opts) {
+    const o = opts || {};
+    const now = o.now || Date.now();
+    const deviceId = o.deviceId || newId("d");
+    const profile = defaultProfile();
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      deviceId,
+      profile,
+      settings: defaultSettings(),
+      tasks: o.empty ? [] : demoTasks(now, deviceId),
+      ledger: [],
+      rewards: defaultRewards(now, deviceId),
+      activity: [],
+      members: { [deviceId]: memberFromProfile(profile, defaultSettings(), now) },
+      partner: null
+    };
+  }
+
+  function memberFromProfile(profile, settings, now) {
+    return { name: profile.name, role: profile.role, avatar: profile.avatar, paused: !!settings.paused, updatedAt: now };
+  }
+
+  function touchMember(state, now) {
+    state.members = state.members || {};
+    state.members[state.deviceId] = memberFromProfile(state.profile, state.settings, now);
+  }
+
+  // ------------------------------------------------------------ ledger
+
+  function sortLedger(ledger) {
+    return ledger.slice().sort((a, b) => (a.at - b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+
+  /**
+   * Fold the ledger into derived totals. Duplicate completions of a task that is already
+   * done (e.g. both partners ticked it while offline) are ignored, as are reopens of a task
+   * that is not done, so merged ledgers can never award points twice.
+   */
+  function foldLedger(ledger) {
+    const done = new Map();       // taskId -> complete entry currently in effect
+    const effective = [];         // complete entries that were not undone
+    let earned = 0, spent = 0, adjusted = 0, redemptions = 0;
+    for (const e of sortLedger(ledger || [])) {
+      if (e.type === "complete") {
+        if (done.has(e.taskId)) continue;
+        done.set(e.taskId, e); earned += e.points; effective.push(e);
+      } else if (e.type === "reopen") {
+        const c = done.get(e.taskId);
+        if (!c) continue;
+        done.delete(e.taskId); earned -= c.points;
+        const idx = effective.lastIndexOf(c); if (idx >= 0) effective.splice(idx, 1);
+      } else if (e.type === "redeem") {
+        spent += Math.abs(e.points); redemptions++;
+      } else if (e.type === "adjust") {
+        adjusted += e.points;
+      }
+    }
+    return { done, effective, earned: earned + adjusted, spent, balance: earned + adjusted - spent, redemptions };
+  }
+
+  function isDone(state, taskId, folded) {
+    return (folded || foldLedger(state.ledger)).done.has(taskId);
+  }
+
+  function addActivity(state, entry) {
+    state.activity.push({ id: newId("a"), at: entry.at, by: entry.by, type: entry.type, ref: entry.ref || "", text: cleanText(entry.text, 140) });
+    if (state.activity.length > LIMITS.activity) state.activity.splice(0, state.activity.length - LIMITS.activity);
+  }
+
+  // ------------------------------------------------------------ tasks
+
+  /** Validate user input for a task. Returns { ok, value, errors }. */
+  function validateTaskInput(input, opts) {
+    const strict = !!(opts && opts.strict);
+    const errors = [];
+    const title = cleanText(input && input.title, LIMITS.title);
+    if (!title) errors.push({ field: "title", message: "Give the task a name." });
+    if (strict && String(input.title || "").length > LIMITS.title) errors.push({ field: "title", message: "Title is too long." });
+    const due = input && input.due;
+    if (!parseLocal(due)) errors.push({ field: "due", message: "Choose a valid date and time." });
+    let points = Number(input && input.points);
+    if (strict) {
+      if (!Number.isInteger(points) || points < 0 || points > LIMITS.pointsMax) errors.push({ field: "points", message: `Points must be 0–${LIMITS.pointsMax}.` });
+    } else points = clampInt(points, 0, LIMITS.pointsMax, 0);
+    const note = cleanText(input && input.note, LIMITS.note);
+    if (strict && String((input && input.note) || "").length > LIMITS.note) errors.push({ field: "note", message: "Note is too long." });
+    const repeat = normalizeRepeat(input && input.repeat, due);
+    if (!repeat) errors.push({ field: "repeat", message: "Repeat settings are not valid." });
+    if (repeat && repeat.until && parseLocal(due) && repeat.until < due.slice(0, 10)) errors.push({ field: "until", message: "End date must be on or after the due date." });
+    return { ok: errors.length === 0, errors, value: { title, due, points, note, repeat } };
+  }
+
+  function findTask(state, id) { return state.tasks.find((t) => t.id === id && !t.deleted) || null; }
+
+  function addTask(state, input, ctx) {
+    const v = validateTaskInput(input);
+    if (!v.ok) return { ok: false, errors: v.errors };
+    const task = { id: newId("t"), ...v.value, seriesId: newId("s"), createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
+    state.tasks.push(task);
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "task-added", ref: task.id, text: task.title });
+    return { ok: true, task };
+  }
+
+  /**
+   * Edit a task. Editing never changes points already earned: completions keep the point
+   * value recorded at the time they happened. Changing the due date simply replaces the
+   * reminder (reminders are recomputed from scratch after every change).
+   */
+  function updateTask(state, id, input, ctx) {
+    const task = findTask(state, id);
+    if (!task) return { ok: false, errors: [{ field: "id", message: "Task not found." }] };
+    const v = validateTaskInput(input);
+    if (!v.ok) return { ok: false, errors: v.errors };
+    const startChanged = task.due.slice(0, 10) !== v.value.due.slice(0, 10) || (task.repeat && task.repeat.freq) !== v.value.repeat.freq;
+    if (!startChanged && task.repeat && task.repeat.start && !(input.repeat && input.repeat.start)) v.value.repeat.start = task.repeat.start;
+    Object.assign(task, v.value, { updatedAt: ctx.now, updatedBy: ctx.by });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "task-edited", ref: task.id, text: task.title });
+    return { ok: true, task };
+  }
+
+  /** Soft delete (a tombstone is needed for sync). Points already earned stay earned. */
+  function deleteTask(state, id, ctx) {
+    const task = findTask(state, id);
+    if (!task) return { ok: false };
+    task.deleted = true; task.updatedAt = ctx.now; task.updatedBy = ctx.by;
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "task-deleted", ref: task.id, text: task.title });
+    return { ok: true, task };
+  }
+
+  function completeTask(state, id, ctx) {
+    const task = findTask(state, id);
+    if (!task) return { ok: false, reason: "missing" };
+    if (isDone(state, id)) return { ok: false, reason: "already-done" };
+    state.ledger.push({ id: newId("l"), type: "complete", taskId: id, title: task.title, points: task.points, at: ctx.now, by: ctx.by, due: task.due });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "task-completed", ref: id, text: task.title });
+    let next = null;
+    const nd = nextDue(task, ctx.now);
+    if (nd) {
+      const exists = state.tasks.some((t) => !t.deleted && t.seriesId === task.seriesId && t.due === nd);
+      if (!exists) {
+        next = { ...task, id: newId("t"), due: nd, repeat: { ...task.repeat, days: (task.repeat.days || []).slice() }, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
+        state.tasks.push(next);
+      }
+    }
+    return { ok: true, next, points: task.points };
+  }
+
+  /** Undo a completion. The next occurrence of a routine (if any) is kept. */
+  function reopenTask(state, id, ctx) {
+    const folded = foldLedger(state.ledger);
+    const c = folded.done.get(id);
+    const task = state.tasks.find((t) => t.id === id);
+    if (!c || !task) return { ok: false, reason: "not-done" };
+    state.ledger.push({ id: newId("l"), type: "reopen", taskId: id, title: task.title, points: -c.points, at: Math.max(ctx.now, c.at), by: ctx.by });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "task-reopened", ref: id, text: task.title });
+    return { ok: true, points: c.points };
+  }
+
+  function visibleTasks(state) {
+    const folded = foldLedger(state.ledger);
+    const sortKey = (t) => (parseLocal(t.due) ? t.due : "9999");
+    const live = state.tasks.filter((t) => !t.deleted);
+    const open = live.filter((t) => !folded.done.has(t.id)).sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+    const done = live.filter((t) => folded.done.has(t.id))
+      .sort((a, b) => folded.done.get(b.id).at - folded.done.get(a.id).at);
+    return { open, done, folded };
+  }
+
+  // ------------------------------------------------------------ rewards
+
+  function validateRewardInput(input, opts) {
+    const strict = !!(opts && opts.strict);
+    const errors = [];
+    const title = cleanText(input && input.title, LIMITS.rewardTitle);
+    if (!title) errors.push({ field: "title", message: "Give the reward a name." });
+    let cost = Number(input && input.cost);
+    if (!Number.isInteger(cost) || cost < 1 || cost > LIMITS.rewardCostMax) {
+      if (strict || !Number.isFinite(cost)) errors.push({ field: "cost", message: `Cost must be 1–${LIMITS.rewardCostMax} points.` });
+      else cost = clampInt(cost, 1, LIMITS.rewardCostMax, 10);
+    }
+    const emoji = cleanText((input && input.emoji) || "🎁", 8) || "🎁";
+    const description = cleanText(input && input.description, LIMITS.rewardDescription);
+    return { ok: errors.length === 0, errors, value: { title, cost, emoji, description } };
+  }
+
+  function saveReward(state, id, input, ctx) {
+    const v = validateRewardInput(input);
+    if (!v.ok) return { ok: false, errors: v.errors };
+    let reward = id ? state.rewards.find((r) => r.id === id && !r.deleted) : null;
+    if (id && !reward) return { ok: false, errors: [{ field: "id", message: "Reward not found." }] };
+    if (!reward) {
+      if (state.rewards.filter((r) => !r.deleted).length >= LIMITS.rewards) return { ok: false, errors: [{ field: "title", message: "Too many rewards." }] };
+      reward = { id: newId("r"), deleted: false };
+      state.rewards.push(reward);
+    }
+    Object.assign(reward, v.value, { updatedAt: ctx.now, updatedBy: ctx.by });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: id ? "reward-edited" : "reward-added", ref: reward.id, text: reward.title });
+    return { ok: true, reward };
+  }
+
+  function deleteReward(state, id, ctx) {
+    const r = state.rewards.find((x) => x.id === id && !x.deleted);
+    if (!r) return { ok: false };
+    r.deleted = true; r.updatedAt = ctx.now; r.updatedBy = ctx.by;
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "reward-deleted", ref: id, text: r.title });
+    return { ok: true };
+  }
+
+  function redeemReward(state, id, ctx) {
+    const r = state.rewards.find((x) => x.id === id && !x.deleted);
+    if (!r) return { ok: false, reason: "missing" };
+    const { balance } = foldLedger(state.ledger);
+    if (balance < r.cost) return { ok: false, reason: "insufficient", needed: r.cost - balance };
+    state.ledger.push({ id: newId("l"), type: "redeem", rewardId: id, title: r.title, points: -r.cost, at: ctx.now, by: ctx.by });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "reward-redeemed", ref: id, text: r.title });
+    return { ok: true };
+  }
+
+  // ------------------------------------------------------------ reminders
+
+  function inQuiet(minutes, start, end) {
+    if (start === end) return false;
+    return start < end ? minutes >= start && minutes < end : minutes >= start || minutes < end;
+  }
+
+  /** Shift a timestamp out of quiet hours; returns { at, shifted } (null at = drop). */
+  function applyQuietHours(atMs, dueMs, settings, now) {
+    if (!settings.quietEnabled) return atMs;
+    const qs = parseHHMM(settings.quietStart), qe = parseHHMM(settings.quietEnd);
+    if (qs === null || qe === null) return atMs;
+    const d = new Date(atMs);
+    const mins = d.getHours() * 60 + d.getMinutes();
+    if (!inQuiet(mins, qs, qe)) return atMs;
+    // Option 1: wait until quiet hours end (if that is still before the deadline).
+    const end = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(qe / 60), qe % 60);
+    if (end.getTime() <= atMs) end.setDate(end.getDate() + 1);
+    if (end.getTime() <= dueMs) return end.getTime();
+    // Option 2: remind just before quiet hours start instead (the evening before).
+    const start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(qs / 60), qs % 60);
+    if (start.getTime() > atMs) start.setDate(start.getDate() - 1);
+    const early = start.getTime() - 60000;
+    return early > now ? early : null;
+  }
+
+  /**
+   * Decide which reminders should exist right now. The Android side replaces its whole
+   * alarm set with this list, so edits, deletions, completions, imports and resets all
+   * cancel stale alarms automatically.
+   */
+  function computeReminders(state, now) {
+    const s = state.settings;
+    if (!s.notifications || s.paused) return [];
+    const lead = clampInt(s.leadMinutes, 0, 10080, 0) * 60000;
+    const { open } = visibleTasks(state);
+    const out = [];
+    for (const t of open) {
+      const dueMs = toMillis(t.due);
+      if (!Number.isFinite(dueMs) || dueMs <= now) continue;
+      let at = dueMs - lead;
+      if (at <= now) at = dueMs; // lead time already passed: remind at the deadline
+      at = applyQuietHours(at, dueMs, s, now);
+      if (at === null || at <= now) continue;
+      const minutesBefore = Math.round((dueMs - at) / 60000);
+      const detailed = s.notificationPrivacy === "detailed";
+      out.push({
+        id: t.id,
+        at,
+        title: detailed ? t.title : "Pup Tracker",
+        text: detailed
+          ? (minutesBefore > 0 ? `Due ${describeLead(minutesBefore)}` : "Due now")
+          : (minutesBefore > 0 ? `You have a task due ${describeLead(minutesBefore)} 🐾` : "You have a task due now 🐾")
+      });
+    }
+    out.sort((a, b) => a.at - b.at);
+    return out.slice(0, LIMITS.reminders);
+  }
+
+  function describeLead(min) {
+    if (min < 60) return `in ${min} min`;
+    if (min < 1440) { const h = Math.round(min / 60); return `in ${h} hour${h === 1 ? "" : "s"}`; }
+    const d = Math.round(min / 1440); return `in ${d} day${d === 1 ? "" : "s"}`;
+  }
+
+  // ------------------------------------------------------------ progress
+
+  function dailyCounts(state, now, days) {
+    const { effective } = foldLedger(state.ledger);
+    const out = [];
+    const today = new Date(now);
+    for (let i = days - 1; i >= 0; i--) {
+      const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
+      out.push({ key: dateKey(d), date: d, count: 0, points: 0 });
+    }
+    const idx = new Map(out.map((o, i) => [o.key, i]));
+    for (const e of effective) {
+      const i = idx.get(dateKey(new Date(e.at)));
+      if (i !== undefined) { out[i].count++; out[i].points += e.points; }
+    }
+    return out;
+  }
+
+  function streaks(state, now) {
+    const { effective } = foldLedger(state.ledger);
+    const days = new Set(effective.map((e) => dateKey(new Date(e.at))));
+    const sortedNums = Array.from(days).map((k) => dayNumber(parseDateKey(k))).sort((a, b) => a - b);
+    let best = 0, run = 0, prev = null;
+    for (const n of sortedNums) { run = prev !== null && n === prev + 1 ? run + 1 : 1; best = Math.max(best, run); prev = n; }
+    const t = new Date(now);
+    let c = { y: t.getFullYear(), m: t.getMonth() + 1, d: t.getDate() };
+    if (!days.has(civilKey(c))) c = addDays(c, -1); // today not done yet does not break the streak
+    let current = 0;
+    while (days.has(civilKey(c))) { current++; c = addDays(c, -1); }
+    return { current, best };
+  }
+
+  function summary(state, now) {
+    const folded = foldLedger(state.ledger);
+    const last14 = dailyCounts(state, now, 14);
+    const thisWeek = last14.slice(7), lastWeek = last14.slice(0, 7);
+    const sum = (arr, k) => arr.reduce((a, b) => a + b[k], 0);
+    const t = new Date(now);
+    const monthPrefix = `${t.getFullYear()}-${pad(t.getMonth() + 1)}`;
+    const monthEntries = folded.effective.filter((e) => dateKey(new Date(e.at)).startsWith(monthPrefix));
+    const { open } = visibleTasks(state);
+    const todayKey = dateKey(t);
+    const dueToday = state.tasks.filter((x) => !x.deleted && typeof x.due === "string" && x.due.startsWith(todayKey));
+    return {
+      balance: folded.balance, earned: folded.earned, spent: folded.spent,
+      completedTotal: folded.effective.length, open: open.length,
+      today: { due: dueToday.length, done: dueToday.filter((x) => folded.done.has(x.id)).length },
+      week: { days: thisWeek, count: sum(thisWeek, "count"), points: sum(thisWeek, "points") },
+      lastWeek: { count: sum(lastWeek, "count"), points: sum(lastWeek, "points") },
+      month: { count: monthEntries.length, points: monthEntries.reduce((a, e) => a + e.points, 0) },
+      streak: streaks(state, now),
+      redemptions: folded.redemptions
+    };
+  }
+
+  const BADGES = [
+    { id: "first-paw", emoji: "🐾", name: "First paw", hint: "Complete your first task", test: (s) => s.completedTotal >= 1 },
+    { id: "good-pup", emoji: "🦴", name: "Good pup", hint: "Complete 10 tasks", test: (s) => s.completedTotal >= 10 },
+    { id: "best-in-show", emoji: "🏆", name: "Best in show", hint: "Complete 50 tasks", test: (s) => s.completedTotal >= 50 },
+    { id: "three-day", emoji: "🌱", name: "Three-day trot", hint: "Complete something 3 days in a row", test: (s) => s.streak.best >= 3 },
+    { id: "week-walk", emoji: "🌈", name: "Week-long walk", hint: "Complete something 7 days in a row", test: (s) => s.streak.best >= 7 },
+    { id: "treat-jar", emoji: "🍪", name: "Treat jar", hint: "Earn 100 points", test: (s) => s.earned >= 100 },
+    { id: "first-treat", emoji: "🎁", name: "Treat time", hint: "Redeem your first reward", test: (s) => s.redemptions >= 1 }
+  ];
+
+  function badges(state, now) {
+    const s = summary(state, now);
+    return BADGES.map((b) => ({ id: b.id, emoji: b.emoji, name: b.name, hint: b.hint, earned: !!b.test(s) }));
+  }
+
+  // ------------------------------------------------------------ validation & migration
+
+  function fail(errors, path, message) { errors.push(`${path}: ${message}`); }
+
+  function validateTaskRecord(t, path, errors) {
+    if (!isObj(t)) return fail(errors, path, "must be an object");
+    if (typeof t.id !== "string" || !ID_RE.test(t.id)) fail(errors, `${path}.id`, "invalid id");
+    const v = validateTaskInput(t, { strict: true });
+    v.errors.forEach((e) => fail(errors, `${path}.${e.field}`, e.message));
+    if (typeof t.seriesId !== "string" || !ID_RE.test(t.seriesId)) fail(errors, `${path}.seriesId`, "invalid id");
+    for (const k of ["createdAt", "updatedAt"]) if (!Number.isFinite(t[k]) || t[k] < 0) fail(errors, `${path}.${k}`, "invalid timestamp");
+    if (typeof t.updatedBy !== "string" || t.updatedBy.length > LIMITS.idLength) fail(errors, `${path}.updatedBy`, "invalid");
+    if (typeof t.deleted !== "boolean") fail(errors, `${path}.deleted`, "must be true/false");
+    return v.value;
+  }
+
+  function cleanTask(t) {
+    const v = validateTaskInput(t, { strict: true }).value;
+    return { id: t.id, ...v, seriesId: t.seriesId, createdAt: t.createdAt, updatedAt: t.updatedAt, updatedBy: t.updatedBy, deleted: t.deleted };
+  }
+
+  function validateLedgerEntry(e, path, errors) {
+    if (!isObj(e)) return fail(errors, path, "must be an object");
+    if (typeof e.id !== "string" || !ID_RE.test(e.id)) fail(errors, `${path}.id`, "invalid id");
+    if (!LEDGER_TYPES.includes(e.type)) fail(errors, `${path}.type`, "unknown type");
+    if (!Number.isInteger(e.points) || Math.abs(e.points) > 100000) fail(errors, `${path}.points`, "invalid");
+    if (!Number.isFinite(e.at) || e.at < 0) fail(errors, `${path}.at`, "invalid timestamp");
+    if (typeof e.by !== "string" || e.by.length > LIMITS.idLength) fail(errors, `${path}.by`, "invalid");
+    if ((e.type === "complete" || e.type === "reopen") && (typeof e.taskId !== "string" || !ID_RE.test(e.taskId))) fail(errors, `${path}.taskId`, "invalid");
+    if (e.type === "complete" && e.points < 0) fail(errors, `${path}.points`, "must not be negative");
+    if (e.type === "redeem" && e.points > 0) fail(errors, `${path}.points`, "must not be positive");
+    if (e.title !== undefined && (typeof e.title !== "string" || e.title.length > 140)) fail(errors, `${path}.title`, "invalid");
+  }
+
+  function cleanLedgerEntry(e) {
+    const out = { id: e.id, type: e.type, points: e.points, at: e.at, by: e.by, title: cleanText(e.title, 140) };
+    if (e.taskId) out.taskId = e.taskId;
+    if (e.rewardId && ID_RE.test(e.rewardId)) out.rewardId = e.rewardId;
+    if (e.due && parseLocal(e.due)) out.due = e.due;
+    return out;
+  }
+
+  function validateReward(r, path, errors) {
+    if (!isObj(r)) return fail(errors, path, "must be an object");
+    if (typeof r.id !== "string" || !ID_RE.test(r.id)) fail(errors, `${path}.id`, "invalid id");
+    validateRewardInput(r, { strict: true }).errors.forEach((e) => fail(errors, `${path}.${e.field}`, e.message));
+    if (!Number.isFinite(r.updatedAt)) fail(errors, `${path}.updatedAt`, "invalid timestamp");
+    if (typeof r.deleted !== "boolean") fail(errors, `${path}.deleted`, "must be true/false");
+  }
+
+  function cleanReward(r) {
+    return { id: r.id, ...validateRewardInput(r, { strict: true }).value, updatedAt: r.updatedAt, updatedBy: String(r.updatedBy || "").slice(0, LIMITS.idLength), deleted: r.deleted };
+  }
+
+  function cleanActivity(a) {
+    if (!isObj(a) || typeof a.id !== "string" || !ID_RE.test(a.id) || !Number.isFinite(a.at)) return null;
+    return { id: a.id, at: a.at, by: String(a.by || "").slice(0, LIMITS.idLength), type: cleanText(a.type, 32), ref: cleanText(a.ref, LIMITS.idLength), text: cleanText(a.text, 140) };
+  }
+
+  function cleanSettings(s, errors, path) {
+    const d = defaultSettings();
+    if (s === undefined) return d;
+    if (!isObj(s)) { fail(errors, path, "must be an object"); return d; }
+    const out = { ...d };
+    const bool = (k) => { if (s[k] !== undefined) { if (typeof s[k] !== "boolean") fail(errors, `${path}.${k}`, "must be true/false"); else out[k] = s[k]; } };
+    const pick = (k, list) => { if (s[k] !== undefined) { if (!list.includes(s[k])) fail(errors, `${path}.${k}`, "unsupported value"); else out[k] = s[k]; } };
+    bool("notifications"); bool("quietEnabled"); bool("paused");
+    pick("sound", SOUNDS); pick("notificationPrivacy", PRIVACY);
+    if (s.volume !== undefined) { if (typeof s.volume !== "number" || !(s.volume >= 0 && s.volume <= 1)) fail(errors, `${path}.volume`, "must be 0–1"); else out.volume = s.volume; }
+    if (s.leadMinutes !== undefined) { if (!Number.isInteger(s.leadMinutes) || s.leadMinutes < 0 || s.leadMinutes > 10080) fail(errors, `${path}.leadMinutes`, "invalid"); else out.leadMinutes = s.leadMinutes; }
+    for (const k of ["quietStart", "quietEnd"]) if (s[k] !== undefined) { if (parseHHMM(s[k]) === null) fail(errors, `${path}.${k}`, "must be HH:mm"); else out[k] = s[k]; }
+    if (s.pausedAt !== undefined) { if (!Number.isFinite(s.pausedAt)) fail(errors, `${path}.pausedAt`, "invalid"); else out.pausedAt = s.pausedAt; }
+    return out;
+  }
+
+  function cleanProfile(p, errors, path) {
+    const d = defaultProfile();
+    if (p === undefined) return d;
+    if (!isObj(p)) { fail(errors, path, "must be an object"); return d; }
+    const out = { ...d };
+    if (p.name !== undefined) { if (typeof p.name !== "string" || p.name.length > LIMITS.name) fail(errors, `${path}.name`, "invalid"); else out.name = cleanText(p.name, LIMITS.name) || "Pup"; }
+    const pick = (k, list) => { if (p[k] !== undefined) { if (!list.includes(p[k])) fail(errors, `${path}.${k}`, "unsupported value"); else out[k] = p[k]; } };
+    pick("role", ROLES); pick("avatar", AVATARS); pick("collar", COLLARS); pick("theme", THEMES);
+    return out;
+  }
+
+  function checkUnique(list, path, errors) {
+    const seen = new Set();
+    list.forEach((x, i) => { if (x && typeof x.id === "string") { if (seen.has(x.id)) fail(errors, `${path}[${i}].id`, "duplicate id"); seen.add(x.id); } });
+  }
+
+  /**
+   * Strictly validate the data portion of a v2 state/backup. Returns { ok, errors, data }.
+   * Nothing is partially applied: callers only replace their state when ok is true.
+   */
+  function validateData(d) {
+    const errors = [];
+    if (!isObj(d)) return { ok: false, errors: ["data: must be an object"] };
+    for (const k of ["tasks", "ledger", "rewards"]) if (!Array.isArray(d[k])) fail(errors, k, "must be a list");
+    if (d.activity !== undefined && !Array.isArray(d.activity)) fail(errors, "activity", "must be a list");
+    if (errors.length) return { ok: false, errors };
+    if (d.tasks.length > LIMITS.tasks) fail(errors, "tasks", "too many tasks");
+    if (d.ledger.length > LIMITS.ledger) fail(errors, "ledger", "too many entries");
+    if (d.rewards.length > LIMITS.rewards * 5) fail(errors, "rewards", "too many rewards");
+    d.tasks.forEach((t, i) => validateTaskRecord(t, `tasks[${i}]`, errors));
+    d.ledger.forEach((e, i) => validateLedgerEntry(e, `ledger[${i}]`, errors));
+    d.rewards.forEach((r, i) => validateReward(r, `rewards[${i}]`, errors));
+    checkUnique(d.tasks, "tasks", errors); checkUnique(d.ledger, "ledger", errors); checkUnique(d.rewards, "rewards", errors);
+    const settings = cleanSettings(d.settings, errors, "settings");
+    const profile = cleanProfile(d.profile, errors, "profile");
+    if (errors.length) return { ok: false, errors: errors.slice(0, 20) };
+    return {
+      ok: true, errors: [],
+      data: {
+        profile, settings,
+        tasks: d.tasks.map(cleanTask),
+        ledger: d.ledger.map(cleanLedgerEntry),
+        rewards: d.rewards.map(cleanReward),
+        activity: (d.activity || []).map(cleanActivity).filter(Boolean).slice(-LIMITS.activity)
+      }
+    };
+  }
+
+  /** Convert the v1 prototype data (pup_tasks / pup_settings / pup_points) into v2 data. */
+  function migrateV1(v1, ctx) {
+    const errors = [];
+    if (!isObj(v1) || !Array.isArray(v1.tasks)) return { ok: false, errors: ["tasks: must be a list"] };
+    if (v1.tasks.length > LIMITS.tasks) return { ok: false, errors: ["tasks: too many tasks"] };
+    const now = ctx.now, by = ctx.by;
+    const tasks = [], ledger = [];
+    const seen = new Set();
+    let completedPoints = 0;
+    v1.tasks.forEach((t, i) => {
+      if (!isObj(t)) return fail(errors, `tasks[${i}]`, "must be an object");
+      const v = validateTaskInput({ title: t.title, due: t.due, points: t.points, note: t.note, repeat: t.repeat });
+      if (!v.ok) return v.errors.forEach((e) => fail(errors, `tasks[${i}].${e.field}`, e.message));
+      let id = `t-v1-${String(t.id).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40) || i}`;
+      while (seen.has(id)) id += "x";
+      seen.add(id);
+      tasks.push({ id, ...v.value, seriesId: `s-v1-${id.slice(5)}`, createdAt: now, updatedAt: now, updatedBy: by, deleted: false });
+      if (t.done === true) {
+        ledger.push({ id: `l-v1-${id.slice(5)}`, type: "complete", taskId: id, title: v.value.title, points: v.value.points, at: now, by, due: v.value.due });
+        completedPoints += v.value.points;
+      }
+    });
+    if (errors.length) return { ok: false, errors: errors.slice(0, 20) };
+    const earned = Number(v1.earned);
+    if (Number.isFinite(earned) && earned >= 0 && Math.round(earned) !== completedPoints) {
+      ledger.push({ id: "l-v1-carry", type: "adjust", points: Math.round(earned) - completedPoints, at: now, by, title: "Points carried over from version 1" });
+    }
+    const s = isObj(v1.settings) ? v1.settings : {};
+    const settings = defaultSettings();
+    if (typeof s.notifications === "boolean") settings.notifications = s.notifications;
+    if (typeof s.clicker === "boolean") settings.sound = s.clicker ? "clicker" : "off";
+    settings.leadMinutes = 0; // v1 reminded exactly at the due time
+    const profile = defaultProfile();
+    if (typeof s.name === "string" && cleanText(s.name, LIMITS.name)) profile.name = cleanText(s.name, LIMITS.name);
+    return { ok: true, errors: [], data: { profile, settings, tasks, ledger, rewards: defaultRewards(now, by), activity: [] } };
+  }
+
+  /** Parse a backup file (v1 or v2). Returns { ok, errors, data }. */
+  function parseBackup(text, ctx) {
+    let obj;
+    try { obj = typeof text === "string" ? JSON.parse(text) : text; }
+    catch (e) { return { ok: false, errors: ["This file is not valid JSON."] }; }
+    if (!isObj(obj)) return { ok: false, errors: ["This is not a Pup Tracker backup."] };
+    if (obj.format === LEGACY_BACKUP_FORMAT) return migrateV1(obj, ctx);
+    if (obj.format !== BACKUP_FORMAT) return { ok: false, errors: ["This is not a Pup Tracker backup."] };
+    if (obj.schemaVersion !== SCHEMA_VERSION) return { ok: false, errors: [`Unsupported backup version ${obj.schemaVersion}.`] };
+    return validateData(obj.data);
+  }
+
+  function serializeBackup(state, now) {
+    return {
+      format: BACKUP_FORMAT,
+      schemaVersion: SCHEMA_VERSION,
+      exportedAt: new Date(now).toISOString(),
+      data: {
+        profile: state.profile, settings: state.settings,
+        tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity
+      }
+    };
+  }
+
+  /** Replace this device's data with validated data, keeping device identity and pairing. */
+  function applyData(state, data, now) {
+    state.profile = data.profile; state.settings = data.settings;
+    state.tasks = data.tasks; state.ledger = data.ledger; state.rewards = data.rewards; state.activity = data.activity;
+    touchMember(state, now);
+    return state;
+  }
+
+  /** Load persisted state (v2 JSON) or migrate v1 keys. Never throws. */
+  function loadState(raw, legacy, ctx) {
+    const now = ctx.now;
+    if (raw) {
+      try {
+        const obj = JSON.parse(raw);
+        if (isObj(obj) && obj.schemaVersion === SCHEMA_VERSION && typeof obj.deviceId === "string" && ID_RE.test(obj.deviceId)) {
+          const v = validateData(obj);
+          if (v.ok) {
+            const st = createState({ now, deviceId: obj.deviceId, empty: true });
+            applyData(st, v.data, now);
+            st.members = cleanMembers(obj.members, st.deviceId) || st.members;
+            touchMember(st, now);
+            st.partner = cleanPartner(obj.partner);
+            return { state: st, source: "v2" };
+          }
+          return { state: null, source: "corrupt", errors: v.errors };
+        }
+      } catch (e) { /* fall through */ }
+      return { state: null, source: "corrupt", errors: ["Saved data could not be read."] };
+    }
+    if (legacy && legacy.tasks) {
+      const st = createState({ now, empty: true });
+      const m = migrateV1(legacy, { now, by: st.deviceId });
+      if (m.ok) { applyData(st, m.data, now); return { state: st, source: "v1" }; }
+      return { state: null, source: "corrupt", errors: m.errors };
+    }
+    return { state: createState({ now }), source: "new" };
+  }
+
+  function cleanPartner(p) {
+    if (!isObj(p) || typeof p.deviceId !== "string" || !ID_RE.test(p.deviceId)) return null;
+    return { deviceId: p.deviceId, name: cleanText(p.name, LIMITS.name) || "Partner", role: ROLES.includes(p.role) ? p.role : "solo", pairedAt: Number.isFinite(p.pairedAt) ? p.pairedAt : 0 };
+  }
+
+  function cleanMembers(m, selfId) {
+    if (!isObj(m)) return null;
+    const out = {};
+    let n = 0;
+    for (const [id, v] of Object.entries(m)) {
+      if (!ID_RE.test(id) || !isObj(v) || ++n > 8) continue;
+      out[id] = {
+        name: cleanText(v.name, LIMITS.name) || "Pup",
+        role: ROLES.includes(v.role) ? v.role : "solo",
+        avatar: AVATARS.includes(v.avatar) ? v.avatar : "🐶",
+        paused: v.paused === true,
+        updatedAt: Number.isFinite(v.updatedAt) ? v.updatedAt : 0
+      };
+    }
+    return out;
+  }
+
+  function serializeState(state) { return JSON.stringify(state); }
+
+  // ------------------------------------------------------------ sync (local Wi-Fi, no server)
+
+  /** The shared part of the state sent to a paired partner. Settings stay on each device. */
+  function syncPayload(state, now) {
+    touchMember(state, now);
+    return {
+      format: SYNC_FORMAT, schemaVersion: SCHEMA_VERSION, from: state.deviceId, sentAt: now,
+      data: { tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity, members: state.members }
+    };
+  }
+
+  function newer(a, b) {
+    if (!a) return b; if (!b) return a;
+    if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt ? a : b;
+    return String(a.updatedBy) >= String(b.updatedBy) ? a : b; // deterministic tie-break
+  }
+
+  function mergeById(a, b, pick) {
+    const map = new Map();
+    for (const x of a) map.set(x.id, x);
+    for (const x of b) map.set(x.id, map.has(x.id) ? pick(map.get(x.id), x) : x);
+    return Array.from(map.values());
+  }
+
+  /**
+   * Merge a partner's shared data into ours. Deterministic and commutative, so both devices
+   * converge on the same result: tasks/rewards are last-writer-wins per record (deletions are
+   * tombstones), the ledger and activity log are append-only unions.
+   */
+  function mergeShared(local, remote) {
+    const byCreation = (x, y) => ((x.createdAt || x.updatedAt || 0) - (y.createdAt || y.updatedAt || 0)) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
+    const tasks = mergeById(local.tasks, remote.tasks, newer).sort(byCreation);
+    // If both partners completed the same routine occurrence offline, each created the same
+    // "next" occurrence with a different id. Keep the lowest id and tombstone the rest.
+    const bySlot = new Set();
+    const live = tasks.map((t, i) => [t, i]).filter(([t]) => !t.deleted).sort(([x], [y]) => (x.id < y.id ? -1 : 1));
+    for (const [t, i] of live) {
+      const key = `${t.seriesId}|${t.due}`;
+      if (bySlot.has(key)) tasks[i] = { ...t, deleted: true };
+      else bySlot.add(key);
+    }
+    const rewards = mergeById(local.rewards, remote.rewards, newer).sort(byCreation);
+    const ledger = sortLedger(mergeById(local.ledger, remote.ledger, (x) => x));
+    const activity = mergeById(local.activity, remote.activity, (x) => x).sort((x, y) => (x.at - y.at) || (x.id < y.id ? -1 : 1)).slice(-LIMITS.activity);
+    const members = { ...(local.members || {}) };
+    for (const [id, m] of Object.entries(remote.members || {})) {
+      if (!members[id] || (m.updatedAt || 0) > (members[id].updatedAt || 0)) members[id] = m;
+    }
+    return { tasks, rewards, ledger, activity, members };
+  }
+
+  /** Validate a partner's sync payload before merging. */
+  function validateSyncPayload(p) {
+    if (!isObj(p) || p.format !== SYNC_FORMAT || p.schemaVersion !== SCHEMA_VERSION || typeof p.from !== "string" || !ID_RE.test(p.from)) {
+      return { ok: false, errors: ["Not a Pup Tracker sync message."] };
+    }
+    const v = validateData({ ...p.data, settings: undefined, profile: undefined });
+    if (!v.ok) return v;
+    return { ok: true, errors: [], from: p.from, data: { ...v.data, members: cleanMembers(p.data.members, p.from) || {} } };
+  }
+
+  function applyMerge(state, merged, now) {
+    state.tasks = merged.tasks.map((t) => ({ ...t }));
+    state.rewards = merged.rewards.map((r) => ({ ...r }));
+    state.ledger = merged.ledger.map((e) => ({ ...e }));
+    state.activity = merged.activity.map((a) => ({ ...a }));
+    state.members = { ...merged.members };
+    // Our own profile is authoritative for our own member record.
+    touchMember(state, Math.max(now, (state.members[state.deviceId] && state.members[state.deviceId].updatedAt) || 0));
+    return state;
+  }
+
+  /** Apply actions queued by Android notification buttons while the app was closed. */
+  function applyNativeActions(state, actions, ctx) {
+    let applied = 0;
+    for (const a of Array.isArray(actions) ? actions : []) {
+      if (!isObj(a) || typeof a.taskId !== "string") continue;
+      if (a.type === "complete") {
+        const at = Number.isFinite(a.at) ? a.at : ctx.now;
+        if (completeTask(state, a.taskId, { now: at, by: ctx.by }).ok) applied++;
+      }
+    }
+    return applied;
+  }
+
+  return {
+    SCHEMA_VERSION, BACKUP_FORMAT, LEGACY_BACKUP_FORMAT, SYNC_FORMAT, LIMITS,
+    REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, LEAD_TIMES,
+    newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
+    defaultRepeat, normalizeRepeat, nextDue, repeatLabel,
+    createState, defaultSettings, defaultProfile, touchMember,
+    foldLedger, isDone, visibleTasks,
+    validateTaskInput, addTask, updateTask, deleteTask, completeTask, reopenTask,
+    validateRewardInput, saveReward, deleteReward, redeemReward,
+    computeReminders, applyQuietHours, describeLead,
+    dailyCounts, streaks, summary, badges,
+    validateData, migrateV1, parseBackup, serializeBackup, applyData, loadState, serializeState,
+    syncPayload, mergeShared, validateSyncPayload, applyMerge, applyNativeActions
+  };
+});

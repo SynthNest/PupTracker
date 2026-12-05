@@ -1,0 +1,12 @@
+{
+  "name": "pup-tracker",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Unit tests for the Pup Tracker web assets (no runtime dependencies).",
+  "scripts": {
+    "test": "node --test \"tests/*.test.js\""
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

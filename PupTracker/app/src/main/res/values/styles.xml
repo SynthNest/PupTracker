@@ -1,9 +1,15 @@
 <resources>
+    <color name="pup_bg">#17111F</color>
+    <color name="pup_accent">#E6A4EF</color>
+    <color name="pup_icon_bg">#2B1C36</color>
+
     <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#E6A4EF</item>
-        <item name="android:statusBarColor">#17111F</item>
-        <item name="android:navigationBarColor">#17111F</item>
+        <item name="android:colorAccent">@color/pup_accent</item>
+        <item name="android:colorPrimary">@color/pup_bg</item>
+        <item name="android:colorPrimaryDark">@color/pup_bg</item>
+        <item name="android:windowBackground">@color/pup_bg</item>
+        <item name="android:statusBarColor">@color/pup_bg</item>
+        <item name="android:navigationBarColor">@color/pup_bg</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>

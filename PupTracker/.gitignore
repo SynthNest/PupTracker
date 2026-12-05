@@ -1,0 +1,21 @@
+# Build output
+build/
+.gradle/
+.kotlin/
+*.apk
+*.aab
+
+# Local machine settings
+local.properties
+.idea/
+*.iml
+.DS_Store
+.claude/
+
+# Release signing secrets: never commit
+keystore.properties
+*.jks
+*.keystore
+
+# Node
+node_modules/

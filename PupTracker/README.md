@@ -1,36 +1,88 @@
-# Pup Tracker Android project — v1.1
+# Pup Tracker — Android (v1.1.0)
 
-A native Android shell around a local-first puppy-themed routine tracker.
+A puppy-themed routine tracker for one person or two partners. It is a native Android app that wraps a local
+web UI in a locked-down `WebView`. Everything is stored on the phone. Two phones can pair and sync directly
+over the same Wi-Fi network. There is **no account, no cloud server and no third-party service**.
 
-## Included
-- Native Android WebView app with local assets
-- Create, edit and delete tasks
-- Due date/time, notes and points
-- Daily and weekly recurring tasks (completion creates the next occurrence)
-- Optional clicker tone on completion
-- Android local due-time notifications (permission requested on Android 13+)
-- Reward shelf and progress dashboard
-- Export/import JSON backups
-- Local browser storage
+## Features
+- **Tasks:** create, edit and delete tasks with a due date and time, points and a note. Input is validated, and titles and notes are shown as plain text.
+- **Repeats:** daily, weekdays, weekly on chosen days (every N weeks), or monthly. A repeat can have an end date. Completing a task late skips the missed slots, and completing the same occurrence twice never creates two next occurrences.
+- **Points ledger:** points come from an append-only ledger of completions, reopens, redemptions and adjustments. A double tap or two partners completing the same task can't award points twice.
+- **Rewards:** add, edit and delete your own rewards and redeem them with points. Redemption history appears under Progress.
+- **Progress:** streaks, a weekly summary, badges and an activity history.
+- **Personalization:** puppy avatar, collar colour, four colour themes and three completion sounds (soft clicker, chime, pop).
+- **Reminders:**
+  - Remind at the due time or up to 1 day before, with optional quiet hours.
+  - Notification text can be generic (the default) or show the task title.
+  - Notifications have **Done** and **Snooze 15 min** buttons.
+  - Reminders are restored after a reboot or an app update.
+  - Completing, editing or deleting a task cancels its old reminder.
+- **Together (optional):**
+  - Pair two phones with a single-use 12-character code that expires after 10 minutes.
+  - Tasks, completions, rewards, history and the pause state sync between the phones, encrypted end to end.
+  - Either person can pause their own participation or unlink at any time, without the other's permission.
+- **Backup:** export and import a JSON backup through the Android file picker. Imports are validated in full and either applied completely or not at all, and older v1 backups are still accepted.
+- **Privacy:** Android cloud backup is disabled, the WebView can't make network requests, and there is no analytics.
 
-## Build an APK
-This environment does not have the Android SDK, Gradle, or Android build tools installed, so I cannot compile or sign an APK here. The complete Android Studio project is provided.
+## Build
+Requirements:
+- JDK 17
+- Android SDK Platform 35 and Build-Tools
+- Node.js 18 or newer, only for the JavaScript unit tests
 
-1. Install Android Studio.
-2. Open this folder (`PupTrackerAndroid`) as an existing project.
-3. Allow Gradle sync and install Android SDK Platform 35 if prompted.
-4. Select **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-5. Android Studio will show the generated APK path, normally `app/build/outputs/apk/debug/app-debug.apk`.
+The Gradle wrapper (Gradle 8.9) is included.
 
-For distribution, create a signed release build in Android Studio.
+```bash
+# JavaScript logic tests (no dependencies)
+npm test
 
-## Current limitations
-- Local-first: tasks and settings live on this device.
-- No account registration, invitation linking, cloud sync, remote push, or role-based shared access yet.
-- Local notifications are scheduled by the app while it is running/being used. Reliable restoration after device reboot and exact-alarm scheduling are not yet implemented.
-- Recurrence is daily or weekly; monthly/custom recurrence is not yet implemented.
+# Lint, JVM unit tests, debug + release APKs
+./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease
 
-## Next major phase
-A shared service should be added for owner/participant accounts, invite codes, access controls, secure synchronization, and shared activity history. This requires choosing and configuring a backend (for example Firebase or Supabase) and setting up its credentials.
+# Instrumentation tests (needs a running emulator or connected device)
+./gradlew connectedDebugAndroidTest
+```
 
-The app is designed around voluntary routines, positive reinforcement, clear boundaries, and easy pause/renegotiation controls.
+Build outputs:
+- Debug APK: `app/build/outputs/apk/debug/app-debug.apk`
+- Release APK: `app/build/outputs/apk/release/app-release-unsigned.apk`. It is unsigned unless signing is configured as shown below.
+
+You can also open this folder in Android Studio and use **Build → Build APK(s)**.
+
+### Release signing (optional)
+1. Create a keystore once:
+
+   ```bash
+   keytool -genkeypair -v -keystore puptracker.jks -alias pup -keyalg RSA -keysize 4096 -validity 10000
+   ```
+
+2. Create `keystore.properties` next to `settings.gradle`. It is git-ignored, so never commit it:
+
+   ```properties
+   storeFile=puptracker.jks
+   storePassword=...
+   keyAlias=pup
+   keyPassword=...
+   ```
+
+3. Run `./gradlew assembleRelease` to produce a signed `app-release.apk`. Keep the keystore safe: updates must be signed with the same key.
+
+## Using "Together" (pairing two phones)
+1. Connect both phones to the same Wi-Fi network and open the app on both.
+2. On phone A, go to **Together → Show a pairing code**.
+3. On phone B, go to **Together → Enter a code from your partner**, then type phone A's address and the code.
+4. The phones sync automatically when something changes while both apps are open. You can also tap **Sync now**.
+5. The partner's address is found automatically on the local network. If that doesn't work (some routers block discovery), type it in.
+
+Some networks block devices from talking to each other, such as guest Wi-Fi with client isolation. Use a home network for syncing.
+
+## Requirements and limitations
+- Android 6.0 (API 23) or newer, with an up-to-date **Android System WebView** (Chrome 80 or newer recommended). If the WebView is too old, the app shows a message asking you to update it.
+- Reminders use inexact alarms, so the system may deliver them a few minutes late under Doze or battery saver.
+- Sync only happens while both apps are open on the same network. There is no background or internet sync.
+- If the phone's time zone changes, reminders are recalculated the next time the app is opened.
+- Only English is available; the UI strings are not yet set up for translation.
+
+See `CLAUDE_HANDOFF_AND_TEST_PLAN.md` for the architecture, data model, security model and test results.
+
+The app is built around voluntary routines, positive reinforcement, clear boundaries, and easy ways to pause or renegotiate.
