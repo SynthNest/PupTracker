@@ -23,8 +23,8 @@
   const BACKUP_FORMAT = "pup-tracker-backup-v2";
   const LEGACY_BACKUP_FORMAT = "pup-tracker-backup-v1";
   // v2 (app 1.4): points belong to a person and owner/pup roles apply, so 1.3 and older can't sync with it.
-  const SYNC_FORMAT = "pup-tracker-sync-v2";
-  const OLD_SYNC_FORMAT = "pup-tracker-sync-v1";
+  const SYNC_FORMAT = "pup-tracker-sync-v3";
+  const OLD_SYNC_FORMATS = ["pup-tracker-sync-v1", "pup-tracker-sync-v2"];
 
   const LIMITS = Object.freeze({
     title: 70, note: 180, name: 32, pointsMax: 100,
@@ -35,7 +35,7 @@
     agreementTitle: 70, agreementDetails: 400, agreements: 200,
     penaltyMax: 50, consequenceReason: 200, consequences: 500, openConsequences: 3,
     requestText: 200, requests: 500, openRequests: 10, deductionsPerDay: 3,
-    photo: 60000
+    photo: 60000, clicks: 20, alerts: 40, alertText: 160
   });
 
   const REPEAT_FREQS = ["none", "daily", "weekdays", "weekly", "monthly"];
@@ -60,8 +60,9 @@
   const NEEDS = ["attention", "reassurance", "space", "rest", "structure", "play", "aftercare", "talk"];
   const NOTE_EMOJI = ["💖", "🐾", "🦴", "⭐", "🌟", "🎀", "🏅", "🤗", "😊", "🌈"];
   // rule and consequence need both people's agreement; the others belong to the person who sets them.
-  const AGREEMENT_KINDS = ["rule", "consequence", "deduction", "limit", "soft-limit", "aftercare"];
-  const SHARED_KINDS = ["rule", "consequence", "deduction"];
+  // "selfclick": what one self-click costs the pup (0–50 points), agreed by both.
+  const AGREEMENT_KINDS = ["rule", "consequence", "deduction", "selfclick", "limit", "soft-limit", "aftercare"];
+  const SHARED_KINDS = ["rule", "consequence", "deduction", "selfclick"];
   // What a pup can ask the owner for. The owner approves or declines each request.
   const REQUEST_KINDS = ["reward", "permission", "task", "attention"];
   const REQUEST_STATUS = ["pending", "approved", "declined", "withdrawn"];
@@ -261,7 +262,8 @@
       quietEnabled: false, quietStart: "22:00", quietEnd: "07:00",
       notificationPrivacy: "generic",
       paused: false, pausedAt: 0,
-      roleNames: "organizer", checkinReminder: false, checkinTime: "20:00"
+      roleNames: "organizer", checkinReminder: false, checkinTime: "20:00",
+      live: false
     };
   }
 
@@ -848,7 +850,13 @@
     const i = input || {};
     const errors = [];
     const text = cleanText(i.text, LIMITS.noteText);
-    if (!text) errors.push({ field: "text", message: "Write a few kind words." });
+    const clicks = i.clicks === undefined || i.clicks === null || i.clicks === "" ? 0 : Number(i.clicks);
+    if (!Number.isInteger(clicks) || clicks < 0 || clicks > LIMITS.clicks) errors.push({ field: "clicks", message: `Send 1–${LIMITS.clicks} clicks at a time.` });
+    if (!text && !clicks) errors.push({ field: "text", message: "Write a few kind words." });
+    if (clicks > 0) {
+      const why = canClick(state);
+      if (why) errors.push({ field: "_", message: why });
+    }
     const points = i.points === undefined || i.points === null || i.points === "" ? 0 : Number(i.points);
     if (!Number.isInteger(points) || points < 0 || points > LIMITS.praiseMax) errors.push({ field: "points", message: `Bonus points must be 0–${LIMITS.praiseMax}.` });
     const r = roles(state);
@@ -857,14 +865,111 @@
     const note = {
       id: newId("n"), at: ctx.now, by: ctx.by, to: state.partner ? state.partner.deviceId : "",
       text, emoji: NOTE_EMOJI.includes(i.emoji) ? i.emoji : NOTE_EMOJI[0], points,
+      ...(clicks > 0 ? { clicks } : {}),
       updatedAt: ctx.now, updatedBy: ctx.by, deleted: false
     };
     state.notes.push(note);
     state.notes = trimNewest(state.notes, LIMITS.notes);
     // Bonus points use the existing "adjust" ledger type, so older app versions can still read the ledger.
-    if (points > 0) state.ledger.push({ id: "l-" + note.id, type: "adjust", points, at: ctx.now, by: ctx.by, for: note.to || ctx.by, title: cleanText(`${note.emoji} ${text}`, 140) });
-    addActivity(state, { at: ctx.now, by: ctx.by, type: "praise", ref: note.id, text });
+    if (points > 0) state.ledger.push({ id: "l-" + note.id, type: "adjust", points, at: ctx.now, by: ctx.by, for: note.to || ctx.by, title: cleanText(`${note.emoji} ${text || "Click!"}`, 140) });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: clicks ? "clicked" : "praise", ref: note.id, text: clicks ? (clicks > 1 ? `×${clicks}${text ? " " + text : ""}` : text) : text });
     return { ok: true, note };
+  }
+
+  // ------------------------------------------------------------ clicker
+
+  /**
+   * Who may click whom. A click is a note with `clicks` (it plays the clicker on the partner's phone).
+   * The owner clicks the pup; paired equals may click each other. Nobody gets clicked while paused.
+   */
+  function canClick(state) {
+    if (!state.partner) return "Pair with your partner first.";
+    const r = roles(state);
+    if (r.mode === "owner-pup" && r.owner !== state.deviceId) return "Clicks go from the owner to the pup. You can click yourself instead.";
+    const pm = state.members && state.members[state.partner.deviceId];
+    if (pm && pm.paused) return `${pm.name || "Your partner"} is taking a break, so clicks are off until they resume.`;
+    return "";
+  }
+
+  function selfClickAgreement(state, now) {
+    return (state.agreements || []).filter((a) => !a.deleted && a.kind === "selfclick" && agreementStatus(state, a, now).active)
+      .sort((x, y) => y.updatedAt - x.updatedAt)[0] || null;
+  }
+
+  /**
+   * A pup may click themselves for the price agreed with the owner (a "selfclick" agreement).
+   * On your own, or as equals without such an agreement, it is free.
+   */
+  function canSelfClick(state, now) {
+    const r = roles(state);
+    if (r.mode === "owner-pup" && r.owner === state.deviceId) return { ok: false, cost: 0, reason: "Owners click their pup instead." };
+    const a = selfClickAgreement(state, now);
+    if (!a && r.mode === "owner-pup") return { ok: false, cost: 0, reason: "Agree a self-click price with your owner in Agreements first." };
+    const cost = a ? a.points : 0;
+    const bal = foldLedger(state.ledger, earnerFor(state, state.deviceId)).balance;
+    if (cost > bal) return { ok: false, cost, reason: `A self-click costs ${cost} pts. You need ${cost - bal} more.` };
+    return { ok: true, cost, agreement: a };
+  }
+
+  function selfClick(state, ctx) {
+    const can = canSelfClick(state, ctx.now);
+    if (!can.ok) return { ok: false, errors: [{ field: "_", message: can.reason }] };
+    if (can.cost > 0) {
+      const who = earnerFor(state, ctx.by);
+      const e = { id: newId("l-sc"), type: "adjust", points: -can.cost, at: ctx.now, by: ctx.by, for: who, title: "🔔 Self-click" };
+      state.ledger.push(e);
+      addActivity(state, { at: ctx.now, by: ctx.by, type: "self-click", ref: e.id, text: `${can.cost} pts` });
+    }
+    return { ok: true, cost: can.cost };
+  }
+
+  // ------------------------------------------------------------ live alerts for the partner's phone
+
+  /**
+   * What this phone did for `toId` in the last day, as short notification texts. They travel with every
+   * sync, so the partner's phone can show a notification even while its app is closed ("Live
+   * notifications"). The receiver shows each id once; the alerts themselves are never stored.
+   */
+  function alertsFor(state, toId, now) {
+    if (!toId) return [];
+    const me = state.deviceId, name = cleanText(state.profile.name, LIMITS.name) || "Your partner";
+    const since = now - 86400000;
+    const out = [];
+    const add = (id, at, kind, title, text) => { if (at >= since && at <= now + 60000) out.push({ id, at, kind, title: cleanText(title, 80), text: cleanText(text || "", LIMITS.alertText) }); };
+    for (const n of state.notes || []) {
+      if (n.deleted || n.by !== me || n.to !== toId) continue;
+      if (n.clicks) add("n:" + n.id, n.at, "click", `🔔 ${name} clicked you${n.clicks > 1 ? ` ×${n.clicks}` : ""}`, n.text + (n.points ? ` (+${n.points} pts)` : ""));
+      else add("n:" + n.id, n.at, "note", `${n.emoji} Note from ${name}`, n.text + (n.points ? ` (+${n.points} pts)` : ""));
+    }
+    for (const q of state.requests || []) {
+      if (q.deleted) continue;
+      if (q.by === me && q.to === toId && q.status === "pending") add("rq:" + q.id, q.at, "request", `🙋 ${name} asks`, requestLabel(q));
+      if (q.to === me && q.by === toId && q.updatedBy === me && (q.status === "approved" || q.status === "declined"))
+        add(`ra:${q.id}:${q.status}`, q.updatedAt, "answer", q.status === "approved" ? `✅ ${name} approved` : `${name} declined`, requestLabel(q));
+    }
+    for (const q of state.consequences || []) {
+      if (q.deleted) continue;
+      if (q.by === me && q.to === toId && q.status === "pending") add("q:" + q.id, q.at, "consequence", `⚖️ ${name} gave you a consequence`, q.title);
+      if (q.to === me && q.by === toId && q.updatedBy === me && ["accepted", "declined", "done"].includes(q.status))
+        add(`qa:${q.id}:${q.status}`, q.updatedAt, "answer", `⚖️ ${name} ${q.status === "done" ? "finished" : q.status}`, q.title);
+    }
+    for (const e of state.ledger || []) {
+      if (e.id.startsWith("l-d-") && e.by === me && forOf(e) === toId) add("d:" + e.id, e.at, "deduction", `➖ ${name} took ${Math.abs(e.points)} pts`, String(e.title || "").replace(/^➖\s*/, ""));
+    }
+    for (const c of state.checkins || []) {
+      if (c.deleted || c.private || c.by !== me || c.color === "green") continue;
+      add("c:" + c.id, c.at, "checkin", c.color === "red" ? `🔴 ${name} called red` : `🟡 ${name} checked in yellow`, c.color === "red" ? "Please check in gently." : "");
+    }
+    for (const t of state.tasks || []) {
+      if (t.deleted || t.assignee !== toId || t.updatedBy !== me) continue;
+      if ((state.tasks || []).some((o) => o.seriesId === t.seriesId && o.createdAt < t.createdAt)) continue; // only a new task, not its next repeat
+      add("t:" + t.id, t.createdAt, "task", `🐾 New task from ${name}`, t.title);
+    }
+    for (const a of state.agreements || []) {
+      if (a.deleted || !SHARED_KINDS.includes(a.kind) || a.updatedBy !== me) continue;
+      if (agreementStatus(state, a, now).waiting.includes(toId)) add(`ag:${a.id}:${a.updatedAt}`, a.updatedAt, "agreement", `📜 ${name} proposed an agreement`, a.title);
+    }
+    return out.sort((x, y) => y.at - x.at).slice(0, LIMITS.alerts);
   }
 
   /** Only the sender can remove a note. Bonus points already given stay in the ledger. */
@@ -894,7 +999,7 @@
     if (!Number.isInteger(rawPoints) || rawPoints < 0 || rawPoints > LIMITS.penaltyMax) errors.push({ field: "points", message: `Points must be 0–${LIMITS.penaltyMax}.` });
     // For a deduction allowance, points is the most one deduction may take, so it must be at least 1.
     if (i.kind === "deduction" && Number.isInteger(rawPoints) && rawPoints < 1) errors.push({ field: "points", message: `Set the most one deduction can take (1–${LIMITS.penaltyMax}).` });
-    const points = (i.kind === "consequence" || i.kind === "deduction") && Number.isInteger(rawPoints) ? Math.min(LIMITS.penaltyMax, Math.max(0, rawPoints)) : 0;
+    const points = (i.kind === "consequence" || i.kind === "deduction" || i.kind === "selfclick") && Number.isInteger(rawPoints) ? Math.min(LIMITS.penaltyMax, Math.max(0, rawPoints)) : 0;
     return { ok: errors.length === 0, errors, value: { kind: i.kind, title, details, reviewOn, points } };
   }
 
@@ -1289,13 +1394,14 @@
     validateMeta(n, path, errors, ["at", "updatedAt"]);
     if (typeof n.by !== "string") fail(errors, `${path}.by`, "invalid");
     if (typeof n.to !== "string" || (n.to && !ID_RE.test(n.to))) fail(errors, `${path}.to`, "invalid");
-    if (typeof n.text !== "string" || n.text.length > LIMITS.noteText || (!n.deleted && !cleanText(n.text, LIMITS.noteText))) fail(errors, `${path}.text`, "invalid");
+    if (n.clicks !== undefined && (!Number.isInteger(n.clicks) || n.clicks < 0 || n.clicks > LIMITS.clicks)) fail(errors, `${path}.clicks`, "invalid");
+    if (typeof n.text !== "string" || n.text.length > LIMITS.noteText || (!n.deleted && !n.clicks && !cleanText(n.text, LIMITS.noteText))) fail(errors, `${path}.text`, "invalid");
     if (!NOTE_EMOJI.includes(n.emoji)) fail(errors, `${path}.emoji`, "unsupported value");
     if (!Number.isInteger(n.points) || n.points < 0 || n.points > LIMITS.praiseMax) fail(errors, `${path}.points`, "invalid");
   }
 
   function cleanNote(n) {
-    return { id: n.id, at: n.at, by: n.by, to: n.to, text: cleanText(n.text, LIMITS.noteText), emoji: n.emoji, points: n.points, updatedAt: n.updatedAt, updatedBy: String(n.updatedBy || n.by), deleted: n.deleted };
+    return { id: n.id, at: n.at, by: n.by, to: n.to, text: cleanText(n.text, LIMITS.noteText), emoji: n.emoji, points: n.points, ...(n.clicks ? { clicks: n.clicks } : {}), updatedAt: n.updatedAt, updatedBy: String(n.updatedBy || n.by), deleted: n.deleted };
   }
 
   function validateConsents(cs, path, errors) {
@@ -1374,7 +1480,7 @@
     const out = { ...d };
     const bool = (k) => { if (s[k] !== undefined) { if (typeof s[k] !== "boolean") fail(errors, `${path}.${k}`, "must be true/false"); else out[k] = s[k]; } };
     const pick = (k, list) => { if (s[k] !== undefined) { if (!list.includes(s[k])) fail(errors, `${path}.${k}`, "unsupported value"); else out[k] = s[k]; } };
-    bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder");
+    bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder"); bool("live");
     pick("sound", SOUNDS); pick("notificationPrivacy", PRIVACY); pick("roleNames", Object.keys(ROLE_NAMES));
     if (s.checkinTime !== undefined) { if (parseHHMM(s.checkinTime) === null) fail(errors, `${path}.checkinTime`, "must be HH:mm"); else out.checkinTime = s.checkinTime; }
     if (s.volume !== undefined) { if (typeof s.volume !== "number" || !(s.volume >= 0 && s.volume <= 1)) fail(errors, `${path}.volume`, "must be 0–1"); else out.volume = s.volume; }
@@ -1595,6 +1701,8 @@
     touchMember(state, now);
     return {
       format: SYNC_FORMAT, schemaVersion: SCHEMA_VERSION, from: state.deviceId, sentAt: now,
+      // Notification texts for the partner's phone while its app is closed (see alertsFor).
+      alerts: alertsFor(state, state.partner ? state.partner.deviceId : "", now),
       data: {
         tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity, members: state.members,
         // Private check-ins never leave this phone.
@@ -1651,7 +1759,9 @@
 
   /** Validate a partner's sync payload before merging. */
   function validateSyncPayload(p) {
-    if (isObj(p) && p.format === OLD_SYNC_FORMAT) return { ok: false, errors: ["Your partner's Pup Tracker is an older version. Update both phones to the same version."] };
+    if (isObj(p) && OLD_SYNC_FORMATS.includes(p.format)) return { ok: false, errors: ["Your partner's Pup Tracker is an older version. Update both phones to the same version."] };
+    const fm = isObj(p) && typeof p.format === "string" && /^pup-tracker-sync-v(\d{1,4})$/.exec(p.format);
+    if (fm && Number(fm[1]) > Number(SYNC_FORMAT.slice(SYNC_FORMAT.lastIndexOf("v") + 1))) return { ok: false, errors: ["Your partner's Pup Tracker is a newer version. Update this phone to the same version."] };
     if (!isObj(p) || p.format !== SYNC_FORMAT || p.schemaVersion !== SCHEMA_VERSION || typeof p.from !== "string" || !ID_RE.test(p.from)) {
       return { ok: false, errors: ["Not a Pup Tracker sync message."] };
     }
@@ -1707,7 +1817,7 @@
     validPhoto, avatarLook,
     CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, SHARED_KINDS, CONSEQUENCE_STATUS, ROLE_NAMES, REQUEST_KINDS, REQUEST_STATUS,
     roles, roleOf, earnerFor, pointsPerson, canManage, forOf,
-    canDeduct, deductPoints, sendRequest, answerRequest, withdrawRequest, requestLabel,
+    canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
     defaultRepeat, normalizeRepeat, nextDue, repeatLabel,
     createState, defaultSettings, defaultProfile, touchMember,

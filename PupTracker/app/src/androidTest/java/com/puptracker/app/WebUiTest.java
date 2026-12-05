@@ -43,6 +43,7 @@ public class WebUiTest {
         waitForApp();
         // Fresh demo data for each test, and skip the first-run permission prompt.
         // Also drop any pairing left on the device (e.g. from manual testing) so every test starts unpaired.
+        LiveAlerts.configure(ApplicationProvider.getApplicationContext(), "{\"on\":false}");
         eval("AndroidBridge.unpair(); localStorage.clear(); localStorage.setItem('pup_asked_notifications','1'); location.reload(); true");
         SystemClock.sleep(800);
         waitForApp();
@@ -110,6 +111,77 @@ public class WebUiTest {
         }
         js("return PupApp.handleBack() === true && !document.getElementById('tasks').hidden;");
         js("return PupApp.handleBack() === false;");
+    }
+
+    @Test public void bottomBarMoreMenuOpensClosesAndShowsWhereYouAre() {
+        js("const r = document.querySelector('#bottom-nav').getBoundingClientRect(); return r.bottom >= window.innerHeight - 2 && r.height > 40;");
+        click("#tab-more");
+        js("return !document.querySelector('#more-menu').hidden && document.querySelector('#tab-more').getAttribute('aria-expanded') === 'true';");
+        // Back closes the menu first.
+        js("return PupApp.handleBack() === true && document.querySelector('#more-menu').hidden;");
+        click("#tab-more");
+        click("#tab-settings");
+        js("return document.querySelector('#more-menu').hidden && !document.getElementById('settings').hidden && document.querySelector('#tab-more').classList.contains('active');");
+        expectText("#more-label", "Settings");
+        click("#tab-rewards");
+        expectText("#more-label", "More");
+        js("return document.querySelector('#tab-rewards').getAttribute('aria-current') === 'page';");
+    }
+
+    @Test public void aClickFromThePartnerShowsAndSelfClickIsFreeAlone() {
+        // A partner's phone, built with the app's own core, clicks this phone twice with a note.
+        eval("(function(){ const me = JSON.parse(localStorage.getItem('pup_state_v2')).deviceId;" +
+             "const other = PupCore.createState({ deviceId: 'd-partner', empty: true }); other.profile.name = 'Alex';" +
+             "other.partner = { deviceId: me, name: 'Pup', role: 'participant', pairedAt: 1 };" +
+             "window.__res = PupCore.sendNote(other, { clicks: 2, text: 'Good pup', emoji: '🐾' }, { now: Date.now(), by: 'd-partner' });" +
+             "window.__reply = PupApp.handleSyncRequest(JSON.stringify(PupCore.syncPayload(other, Date.now()))); })(); true");
+        js("return window.__res.ok && !window.__reply.startsWith('{\"error');");
+        expectText("#toast", "Alex clicked you ×2: Good pup");
+        js("return JSON.parse(window.__reply).alerts !== undefined;");
+        // On your own, a self-click is free.
+        click("#click-self");
+        expectText("#toast", "🔔 Click!");
+        js("return JSON.parse(localStorage.getItem('pup_state_v2')).ledger.length === 0;");
+    }
+
+    @Test public void liveNotificationsKeepThePartnersDataAndNotifyOnce() throws Exception {
+        Context ctx = ApplicationProvider.getApplicationContext();
+        android.app.NotificationManager nm = (android.app.NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        nm.cancelAll();
+        ctx.getSharedPreferences("pup_live_seen", Context.MODE_PRIVATE).edit().clear().commit();
+        LiveAlerts.configure(ctx, "{\"on\":true,\"privacy\":\"detailed\",\"partnerName\":\"Alex\"}");
+        LiveAlerts.setSnapshot(ctx, "{\"format\":\"pup-tracker-sync-v3\",\"mine\":true}");
+        String payload = "{\"format\":\"pup-tracker-sync-v3\",\"from\":\"d-partner\",\"alerts\":[" +
+                "{\"id\":\"n:n-1\",\"at\":1,\"kind\":\"click\",\"title\":\"🔔 Alex clicked you ×2\",\"text\":\"Good pup\"}," +
+                "{\"id\":\"rq:q-1\",\"at\":1,\"kind\":\"note\",\"title\":\"💖 Note from Alex\",\"text\":\"Proud of you\"}]}";
+        // While the app is closed, the partner gets our snapshot back and their data waits in the inbox.
+        assertEquals("{\"format\":\"pup-tracker-sync-v3\",\"mine\":true}", LiveAlerts.receiveInBackground(ctx, payload));
+        // Posting is asynchronous: give the system a moment to list both.
+        for (int i = 0; i < 30 && partnerNotifications(nm) < 2; i++) SystemClock.sleep(100);
+        assertEquals(2, partnerNotifications(nm));
+        boolean sawClick = false;
+        for (android.service.notification.StatusBarNotification n : nm.getActiveNotifications()) {
+            CharSequence t = n.getNotification().extras.getCharSequence(android.app.Notification.EXTRA_TITLE);
+            if (t != null && t.toString().contains("clicked you")) sawClick = true;
+        }
+        assertTrue(sawClick);
+        // The same alerts again are not shown twice.
+        nm.cancelAll();
+        LiveAlerts.receiveInBackground(ctx, payload);
+        SystemClock.sleep(1000);
+        assertEquals(0, partnerNotifications(nm));
+        assertEquals(payload, LiveAlerts.takeInbox(ctx));
+        assertEquals("", LiveAlerts.takeInbox(ctx));
+        // Turned off: nothing is accepted in the background.
+        LiveAlerts.configure(ctx, "{\"on\":false}");
+        try { LiveAlerts.receiveInBackground(ctx, payload); throw new AssertionError("accepted while off"); }
+        catch (java.io.IOException expected) { /* refused */ }
+    }
+
+    private static int partnerNotifications(android.app.NotificationManager nm) {
+        int n = 0;
+        for (android.service.notification.StatusBarNotification s : nm.getActiveNotifications()) if (s.getId() >= 7200 && s.getId() < 8400) n++;
+        return n;
     }
 
     @Test public void addTaskValidatesThenAdds() {

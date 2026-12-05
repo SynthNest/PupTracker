@@ -42,7 +42,8 @@ import javax.crypto.spec.GCMParameterSpec;
  * Direct phone-to-phone pairing and sync over the local network. No server, account or internet.
  *
  * <ul>
- *   <li>Listens only while the app is in the foreground (or while showing a pairing code).</li>
+ *   <li>Listens only while the app is in the foreground (or while showing a pairing code), or while
+ *       the user has turned on Live notifications (then a visible foreground service keeps it running).</li>
  *   <li>Accepts connections only from private/link-local addresses; connects only to IP literals in
  *       private ranges, so data cannot be sent to the internet or trigger DNS lookups.</li>
  *   <li>The shared key is wrapped with an Android Keystore key and never included in backups.</li>
@@ -78,6 +79,7 @@ public final class LanSync {
     private ServerSocket server;
     private Thread serverThread;
     private volatile boolean foreground;
+    private volatile boolean background; // Live notifications: keep listening while the app is closed
     private volatile String pairingCode;
     private volatile long pairingExpires;
     private volatile int pairingFailures;
@@ -136,9 +138,19 @@ public final class LanSync {
     public synchronized void onBackground() {
         foreground = false;
         pairingCode = null;
+        if (background && isPaired()) return; // the Live notifications service keeps listening
         stopNsd();
         stopServer();
     }
+
+    /** Called by LiveService: listen for the partner even while the app is closed. */
+    public synchronized void setBackgroundListening(boolean on) {
+        background = on;
+        if (on && isPaired()) { ensureServer(); startNsd(); }
+        else if (!on && !foreground && activePairingCode() == null) { stopNsd(); stopServer(); }
+    }
+
+    public boolean isListening() { ServerSocket s = server; return s != null && !s.isClosed(); }
 
     public void shutdown() {
         onBackground();
@@ -196,7 +208,7 @@ public final class LanSync {
                 synchronized (LanSync.this) {
                     storePairing(res.key, peer, addr.getHostAddress(), port);
                     myInfoJson = infoJson;
-                    if (foreground) { ensureServer(); startNsd(); }
+                    if (foreground || background) { ensureServer(); startNsd(); }
                 }
                 SyncCrypto.wipe(res.key);
                 JSONObject d = new JSONObject();
@@ -316,7 +328,7 @@ public final class LanSync {
                         storePairing(key, peer, remoteHost, DEFAULT_PORT);
                         pairingCode = null;
                         info = myInfoJson;
-                        if (foreground) startNsd();
+                        if (foreground || background) startNsd();
                     }
                     SyncCrypto.wipe(key);
                     JSONObject d = new JSONObject();
