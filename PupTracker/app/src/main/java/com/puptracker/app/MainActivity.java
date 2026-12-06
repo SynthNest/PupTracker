@@ -78,6 +78,7 @@ public class MainActivity extends Activity {
     private volatile boolean pageTrusted;
     private volatile boolean resumed;
     private String pendingSave;
+    private volatile String sharedText; // text shared to the app (a connection code or invite), until the page takes it
     private android.media.MediaRecorder recorder;
     private String recordingId;
     private long recordingStarted;
@@ -96,6 +97,7 @@ public class MainActivity extends Activity {
         current = new WeakReference<>(this);
         ReminderReceiver.ensureChannel(this);
         lanSync = SyncHub.lanSync(this);
+        takeShare(getIntent());
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF17111F);
@@ -153,6 +155,22 @@ public class MainActivity extends Activity {
                 return WindowInsets.CONSUMED;
             });
         }
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        takeShare(intent);
+    }
+
+    /** "Share → Pup Tracker" from a messenger: keep the text for the page, which only acts on Pup Tracker codes. */
+    private void takeShare(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
+        CharSequence t = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        if (t == null) return;
+        String text = t.toString();
+        sharedText = text.length() > 8000 ? text.substring(0, 8000) : text;
+        intent.removeExtra(Intent.EXTRA_TEXT); // handled once, not again after a rotation
     }
 
     @Override protected void onResume() {
@@ -657,6 +675,13 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public String createInvite(String infoJson, String endpoint) {
             return trusted() ? lanSync.createInvite(infoJson, endpoint) : "{\"error\":\"blocked\"}";
+        }
+
+        @JavascriptInterface public String takeSharedText() {
+            if (!trusted()) return "";
+            String t = sharedText;
+            sharedText = null;
+            return t == null ? "" : t;
         }
 
         @JavascriptInterface public void cancelInvite() { if (trusted()) lanSync.cancelInvite(); }

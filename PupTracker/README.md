@@ -180,7 +180,19 @@ nothing changes at home.
 What it can't do: when neither phone has IPv6 (some older mobile networks put many customers behind one shared IPv4
 address), two phones can't reach each other without a server in the middle, and Pup Tracker doesn't use servers.
 Then sync when you're back on the same Wi-Fi, or set up port forwarding on one router and enter that address under
-**This phone's public address**. The partner's app must be open (or have Live notifications on) to answer.
+**This phone's public address**.
+
+**Staying in sync while apart:** a phone answers only while Pup Tracker is on screen, unless **Live notifications**
+is on. So turn Live notifications on on both phones (the app offers it after pairing from far away, and the internet
+sync panel warns while it's off). Then a phone that's in another app or locked wakes every 2 minutes (every 6 after
+half an hour without anything new) for a few seconds to meet the other phone, so updates arrive within a few minutes.
+On Android 12 and newer that needs **Alarms & reminders** allowed for Pup Tracker; the panel has a button for it.
+A sync that can't get through keeps trying for 15 minutes.
+
+If a phone moves to another network (home Wi-Fi to mobile data, for example), the other phone no longer knows where to
+find it. A sync from the phone that moved usually fixes it; if not, the panel says so: send your connection code. In
+the messenger you can long-press the message, tap **Share** and pick Pup Tracker instead of copying and pasting
+(that works for invites and pairing replies too).
 
 Security: a connection from the internet gets no answer at all until it proves it holds your pairing key (or, while an
 invite is open, the invite's secret; five wrong tries cancel the invite). Connections are rate limited, and
@@ -190,7 +202,7 @@ Unlinking deletes the key and the stored addresses.
 ## Requirements and limitations
 - Android 6.0 (API 23) or newer, with an up-to-date **Android System WebView** (Chrome 80 or newer recommended). If the WebView is too old, the app shows a message asking you to update it.
 - Reminders arrive at the exact minute where Android allows it. On Android 14 and newer, that needs **Alarms & reminders** to be allowed for the app; Settings in the app shows a button for it. Without it, reminders can be a minute or two late.
-- Sync happens on the same network (or over the internet with that setting on, see above), and only while both apps are open, unless the receiving phone has Live notifications on. With Live notifications, the phone in the background answers with the data it had when it was last open, and catches up when you open it.
+- Sync happens on the same network (or over the internet with that setting on, see above), and only while both apps are open, unless the receiving phone has Live notifications on (over the internet: within a few minutes). With Live notifications, the phone in the background answers with the data it had when it was last open, and catches up when you open it.
 - Live notifications can be delayed while a phone is in deep sleep. Some phones (Samsung especially) stop background apps unless the app's Battery setting is "Unrestricted".
 - Due times follow the phone's local time. If the time zone changes, reminders move to the same local time automatically, even while the app is closed.
 - Only English is available; the UI strings are not yet set up for translation.

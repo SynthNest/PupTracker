@@ -269,6 +269,7 @@
         <label class="check"><input type="checkbox" id="remote-toggle"> Allow syncing over the internet on this phone</label>
         <div id="remote-more" hidden>
           <p class="muted tiny remote-status" id="remote-status" role="status"></p>
+          <div id="remote-warn"></div>
           <div class="row wrap">
             <button class="secondary small" id="remote-share">💌 Send my connection code</button>
             <button class="secondary small" id="remote-test">Test connection</button>
@@ -284,8 +285,8 @@
             <ul class="muted tiny remote-how">
               <li>Turn this on on <strong>both</strong> phones and sync once on the same Wi-Fi: the phones swap their internet addresses then.</li>
               <li>When you're apart, a phone first tries the other's address directly, then both try to meet at the same moment, every half minute. That gets through most home and mobile firewalls when both phones have IPv6.</li>
-              <li>Your partner's app needs to be open, or Live notifications on, to answer. Syncs can take up to a minute.</li>
-              <li>If one of you changes networks and syncing stops, send a fresh connection code by any messenger. It's sealed with your pairing key, so only your partner's phone can read it.</li>
+              <li>Your partner's app needs to be open, or Live notifications on, to answer. With both apps open, syncs take up to a minute. With Live notifications on, a phone that's in another app or locked checks in every 2 minutes (every 6 after half an hour of quiet), so things can take that long to arrive.</li>
+              <li>If one of you changes networks and syncing stops, send a fresh connection code by any messenger. It's sealed with your pairing key, so only your partner's phone can read it. In the messenger, you can also long-press the message, tap Share and pick Pup Tracker.</li>
               <li>Some networks can't work without a server in the middle, for example when neither phone has IPv6 (older mobile networks put many customers behind one shared address). Pup Tracker doesn't use servers, so then you sync when you're back on the same Wi-Fi, or set up port forwarding on one router.</li>
             </ul>
           </details>
@@ -335,7 +336,7 @@
       <div class="panel settings-panel" id="live-panel" hidden>
         <h3>Live notifications</h3>
         <label class="check"><input type="checkbox" id="live-toggle"> Live notifications</label>
-        <p class="muted tiny">Get your partner's clicks, notes, requests, answers, consequences and check-ins as phone notifications, even when Pup Tracker is closed or your phone is locked. To do that, this phone keeps listening for your partner on your Wi-Fi: Android shows a small permanent "Live notifications are on" notification, and it uses a little more battery. It only works while both phones are on the same Wi-Fi. Without it, everything still arrives the next time you open the app.</p>
+        <p class="muted tiny">Get your partner's clicks, notes, requests, answers, consequences and check-ins as phone notifications, even when Pup Tracker is closed or your phone is locked. To do that, this phone keeps listening for your partner: Android shows a small permanent "Live notifications are on" notification, and it uses a little more battery. It works on the same Wi-Fi, and when you're apart if <strong>Sync over the internet</strong> is on (then the phone wakes every few minutes to check in). Without it, everything still arrives the next time you both have the app open.</p>
         <p class="tiny" id="live-status" role="status"></p>
         <button class="secondary small" id="live-battery" hidden>Let it run in the background</button>
         <p class="muted tiny" id="live-battery-hint" hidden>If notifications stop after a while, set Battery to "Unrestricted" for Pup Tracker on the page that opens. Samsung phones also have "Sleeping apps" lists that Pup Tracker shouldn't be on.</p>

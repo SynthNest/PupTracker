@@ -150,6 +150,13 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] Phone A in the background when B joins: A gets a "Finish pairing in Pup Tracker" notification; opening the app shows the number.
 - [ ] Please send back: both networks' names, and which step stopped if it didn't connect.
 
+**Staying in sync while apart (1.12)**
+- [ ] Right after pairing from far away, each phone offers to turn on Live notifications. With it off, the internet sync panel shows a warning with a button.
+- [ ] Android 12+: with Live on, if the panel asks for **Alarms & reminders**, allow it.
+- [ ] Both phones apart, Live on for both. Lock phone B. From phone A, send a note. Note how long until B shows the notification (expected: within 2 minutes; within 6 if nothing happened for half an hour). Then the other way round.
+- [ ] Leave both locked for an hour, then send a note: note the time it takes. Check battery use under Android's battery settings for Pup Tracker.
+- [ ] Move phone B from Wi-Fi to mobile data. If syncing stops, B's panel says it's on a different network. Send the connection code from B; on A, long-press the message → Share → Pup Tracker. It says it got the code and syncs.
+
 **Consequences**
 - [ ] Add a consequence agreement with a point cost. **Give** only appears after both of you agree to it.
 - [ ] Give it with a reason. The other phone gets a chime and a toast.

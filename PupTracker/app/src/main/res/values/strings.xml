@@ -13,11 +13,11 @@
     <string name="channel_quiet">From your partner (quiet hours)</string>
     <string name="channel_quiet_description">Your partner\'s updates during your quiet hours, without sound</string>
     <string name="channel_live">Live notifications are on</string>
-    <string name="channel_live_description">Shown while this phone listens for your partner on your Wi-Fi</string>
+    <string name="channel_live_description">Shown while this phone listens for your partner</string>
     <string name="pair_check_title">Finish pairing in Pup Tracker</string>
     <string name="pair_check_text">Your partner\'s phone connected. Open the app and compare the number with them.</string>
     <string name="live_on_title">Live notifications are on</string>
-    <string name="live_on_text">Listening for %1$s on your Wi-Fi</string>
+    <string name="live_on_text">Listening for %1$s</string>
     <string name="live_generic">Something new from %1$s</string>
     <string name="live_generic_click">🔔 Click!</string>
     <string name="your_partner">your partner</string>
