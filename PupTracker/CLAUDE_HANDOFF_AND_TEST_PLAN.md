@@ -1094,3 +1094,41 @@ The user: remote pairing and syncing are "very important … as long as it is ve
   went both ways over the internet route. Seen while testing: the share sheet that opens after "Make an invite"
   puts the app in the background, so syncs to that phone fail until it's back in front (correct behaviour).
 - **Not tested:** real phones on real networks. Same reach limits as 1.10 (one side needs IPv6 or a forwarded port).
+
+## 26. Fix pass: v1.12.0 staying in sync while apart (2026-12-05)
+
+User report after 1.11: remote pairing and syncing worked, but the phones "desync" quickly while still paired, and
+they asked whether switching to another app stops the app. It does. Four causes found:
+1. Without Live notifications, `onBackground` stops the server and the punch thread the moment the app leaves the
+   screen, so the partner can't reach this phone at all.
+2. With Live notifications, the punch thread slept with `Thread.sleep`, which stops while the CPU sleeps: a locked
+   phone missed every 30-second meeting slot, so punching (the only route through most firewalls) never met.
+3. A waiting sync first dialled each of the partner's addresses directly (5 s each) inside the 12 s slot. Firewalls
+   drop those silently, so the slot was gone before the punch started, and a waiting sync gave up after 3 slots.
+4. After a network change, the partner's phone keeps dialling our old address; nothing told the person.
+
+**Changes:**
+- Slots: half-minute in front or with a sync waiting; in the background every 2 min (6 min after 30 min without use
+  or a sync). Both cadences are multiples of each other on the wall clock, so phones on different cadences still meet.
+  The punch loop waits on `this` in ≤1 s steps and re-checks the clock, so a woken phone notices a slot at once and
+  an app opened mid-wait speeds up immediately (`notifyAll` in `onForeground`).
+- `PunchWakeReceiver` (new, not exported): an exact allow-while-idle alarm (`PUNCH_WAKE`, request code 7300) fires
+  1.5 s before each background slot and holds a partial wake lock (`PupTracker:sync`, timeout ≤ 75 s, about 15 s)
+  through it. Without exact-alarm access it fires ~50 s early (inexact) and holds until the slot. Cancelled when in
+  front or when internet sync stops. Permission added: `WAKE_LOCK`. Verified on the Android 15 emulator in forced deep
+  Doze, locked: see tests.
+- Waiting syncs: kept for 15 min (`PENDING_MS`) instead of 3 slots; direct retries inside a slot are 2 addresses ×
+  1.5 s, leaving the rest for the punch.
+- Addresses: lasting IPv6 addresses first, short-lived privacy addresses after, retired (deprecated/tentative/
+  DAD-failed) ones left out, using `LinkAddress.getFlags()` from every network's `LinkProperties`.
+- `knownByPartner` pref: our addresses as of the last exchange (sessions, LAN exchange, remote pairing). Status
+  `remote.addressChanged` is true when none of them is ours any more and no public address is set; the panel says so.
+- Page: warning + "Turn on Live notifications" in the internet panel while Live is off; "Allow alarms" when exact
+  alarms are denied; an offer to turn Live on after pairing from far away and when internet sync is switched on.
+  Live notification wording no longer says "on your Wi-Fi" only.
+- "Share → Pup Tracker": `MainActivity` accepts `ACTION_SEND text/plain`; the page takes it (`takeSharedText`) and
+  only acts on Pup Tracker codes: a connection code is applied (sealed with the pair key, own code refused), a pairing
+  reply is applied to an open invite, an invite is filled in for the person to tap Join. Anything else: a toast.
+
+**Battery:** in the background with internet sync and Live on, the phone wakes 10–30 times an hour for up to ~15 s
+(radio on while punching). Not measured on real phones yet; PHONE_TESTING asks for it.

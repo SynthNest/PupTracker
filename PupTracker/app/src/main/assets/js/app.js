@@ -1492,7 +1492,7 @@
     $("#live-toggle").checked = !!s.live;
     $("#live-toggle").disabled = !paired && !s.live;
     $("#live-status").textContent = !paired ? "Pair with your partner at the top of Settings first."
-      : s.live ? `On. ${state.partner.name}'s clicks and updates arrive as notifications while you're on the same Wi-Fi.` : "Off. Clicks and updates arrive when you open the app.";
+      : s.live ? `On. ${state.partner.name}'s clicks and updates arrive as notifications ${remoteInfo() && remoteInfo().on ? "on the same Wi-Fi, and over the internet within a few minutes" : "while you're on the same Wi-Fi"}.` : "Off. Clicks and updates arrive when you open the app.";
     $("#live-battery").hidden = !s.live;
     $("#live-battery-hint").hidden = !s.live;
   }
@@ -1856,6 +1856,11 @@
     if (r.waiting || remoteTesting) lines.push("Trying to reach your partner over the internet…");
     if (r.test) lines.push("Test mode: Wi-Fi is skipped.");
     $("#remote-status").innerHTML = lines.join("<br>");
+    const name = esc(state.partner.name), warn = [];
+    if (r.addressChanged) warn.push(`<p class="remote-warn" role="status">📶 This phone is on a different network now, and ${name}'s phone doesn't know where to find it yet. A sync from this phone usually fixes that. If it doesn't, tap <strong>Send my connection code</strong>.</p>`);
+    if (!state.settings.live) warn.push(`<p class="remote-warn">⚠️ While Pup Tracker isn't on screen, ${name}'s phone can't reach this one, so changes wait until you both have it open. To stay in sync when you switch apps or lock the phone, turn on Live notifications.</p><button class="primary small" id="remote-live">Turn on Live notifications</button>`);
+    else if (r.exactAlarms === false) warn.push(`<p class="remote-warn">⏰ Allow <strong>Alarms &amp; reminders</strong> for Pup Tracker, so a locked phone wakes up on time to check in with ${name}.</p><button class="secondary small" id="remote-alarms">Allow alarms</button>`);
+    $("#remote-warn").innerHTML = warn.join("");
     const ep = $("#remote-endpoint");
     if (document.activeElement !== ep) ep.value = r.endpoint || "";
     $("#remote-port").textContent = String(syncStatus.port || 47391);
@@ -1876,7 +1881,7 @@
     callNative("setRemoteSync", on);
     $("#remote-error").textContent = "";
     refreshSyncStatus();
-    if (on) { toast(`Internet sync is on. Turn it on on ${state.partner ? state.partner.name + "'s" : "your partner's"} phone too.`); syncSoon(); }
+    if (on) { toast(`Internet sync is on. Turn it on on ${state.partner ? state.partner.name + "'s" : "your partner's"} phone too.`); syncSoon(); offerLive(); }
   });
 
   document.addEventListener("click", (e) => {
@@ -1897,12 +1902,54 @@
       if (err) { $("#remote-error").textContent = String(err); return; }
       $("#remote-error").textContent = "";
       toast("Saved. Your partner's phone learns it at the next sync."); refreshSyncStatus(); syncSoon();
+    } else if (id === "remote-live") {
+      turnOnLive();
+    } else if (id === "remote-alarms") {
+      callNative("openExactAlarmSettings");
     } else if (id === "remote-test") {
       $("#remote-error").textContent = "";
       if (callNative("testRemote") === false) { $("#remote-error").textContent = "Turn internet sync on first."; return; }
       remoteTesting = true; renderRemote();
     }
   });
+
+  function turnOnLive() {
+    if (state.settings.live) return;
+    state.settings.live = true;
+    callNative("requestNotifications");
+    settingsChanged("Live notifications on");
+    renderLive(); renderRemote();
+  }
+
+  /** Apart, a phone that isn't on screen only answers with Live notifications on: offer it once internet sync is on. */
+  async function offerLive() {
+    if (!native || state.settings.live || !state.partner) return;
+    const name = state.partner.name;
+    if (await ask("Stay in sync while apart?", `Right now your phones only sync while both have Pup Tracker open. With Live notifications on, this phone keeps answering ${name} when you switch apps or lock it: it checks in every few minutes. Android shows a small permanent notification for it, and it uses a little more battery. ${name} needs it on too.`, "Turn it on")) turnOnLive();
+  }
+
+  /** "Share → Pup Tracker" from a messenger: use a connection code, a pairing reply, or fill in an invite. */
+  function takeShared() {
+    const text = native ? callNative("takeSharedText") : "";
+    if (typeof text !== "string" || !text) return;
+    if (/PUPC1\./.test(text)) {
+      if (!state.partner || !syncStatus.paired) { toast("Pair with your partner first."); return; }
+      const err = callNative("useRemoteCode", text);
+      if (err) { toast(String(err)); return; }
+      toast(`Got ${state.partner.name}'s connection code. Syncing…`); refreshSyncStatus(); syncSoon();
+    } else if (/PUPR1\./.test(text) && syncStatus.remoteInvite) {
+      const err = callNative("useInviteReply", text);
+      if (err) { toast(String(err)); return; }
+      remotePairMsg = REMOTE_STAGE.meeting; refreshSyncStatus(); selectTab("settings", false, true);
+    } else if (/PUPI1\./.test(text)) {
+      if (state.partner || syncStatus.paired) { toast("This phone is already paired."); return; }
+      selectTab("settings", false, true);
+      const box = $("#far-box"), input = $("#invite-text");
+      if (box && input) { box.open = true; input.value = text; $("#invite-join").focus(); toast("Invite pasted. Tap Join."); }
+    } else {
+      toast("That isn't a Pup Tracker code.");
+    }
+  }
 
   // Apart, nothing arrives by itself unless one phone asks: with internet sync on, ask now and then while the app is open.
   setInterval(() => {
@@ -2553,7 +2600,7 @@
     data = data || {};
     switch (type) {
       case "resume":
-        takeInbox();
+        takeInbox(); setTimeout(takeShared, 300);
         applyPendingActions(); checkMissed(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync(); fetchProofMedia(false);
         break;
       case "notificationPermission":
@@ -2595,6 +2642,7 @@
           state.activity.push({ id: C.newId("a"), at: Date.now(), by: state.deviceId, type: "paired", ref: "", text: state.partner.name });
           persist(); refreshSyncStatus(); pushLive(); renderLive();
           toast(data.remote ? `Paired with ${state.partner.name} 🤝 Internet sync is on.` : `Paired with ${state.partner.name} 🤝`);
+          if (data.remote) setTimeout(offerLive, 1500);
           if (data.initiator) startSync(false);
         } else {
           refreshSyncStatus();
@@ -2660,6 +2708,7 @@
   renderNotifStatus();
   refreshSyncStatus();
   takeInbox();
+  setTimeout(takeShared, 500);
   pushLive();
   applyPendingActions();
   checkMissed();

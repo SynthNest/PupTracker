@@ -1,8 +1,12 @@
 package com.puptracker.app.sync;
 
+import android.app.AlarmManager;
+import android.app.PendingIntent;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
+import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.os.Build;
@@ -34,7 +38,9 @@ import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -103,7 +109,12 @@ public final class LanSync {
     private static final int REMOTE_CONNECT_MS = 5000;
     private static final long WINDOW_MS = 30_000;        // both phones try a firewall punch at the start of every half minute
     private static final long WINDOW_OPEN_MS = 12_000;
-    private static final int PENDING_WINDOWS = 3;          // give up on a waiting sync after this many tries
+    private static final long PENDING_MS = 15 * 60_000;    // keep trying a waiting sync this long
+    // In the background (Live notifications on), the phone wakes for a meeting slot every few minutes instead of every
+    // half minute: often while the couple were recently in touch, less often later. Both cadences line up on the clock.
+    private static final long BG_RECENT_MS = 2 * 60_000, BG_IDLE_MS = 6 * 60_000, RECENT_USE_MS = 30 * 60_000;
+    private static final long WINDOW_DIRECT_MS = 1500;      // per address, when retrying directly inside a meeting slot
+    public static final String ACTION_PUNCH_WAKE = "com.puptracker.app.PUNCH_WAKE";
     private static final long ADDR_RESEND_MS = 30 * 60 * 1000;
     private static final long CODE_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000;
     private final RemoteLink.ReplayCache replay = new RemoteLink.ReplayCache(1024);
@@ -121,6 +132,8 @@ public final class LanSync {
     private volatile String lastSentInfo = "";
     private volatile long lastSentInfoAt;
     private volatile String lastSeenInfo = "";
+    private volatile long lastActiveAt = System.currentTimeMillis(); // last time this phone was used or synced
+    private volatile long wakeScheduledFor;
 
     // Remote pairing (see RemotePair)
     private volatile RemotePair.Invite invite;         // an invite this phone sent, waiting for the partner
@@ -139,7 +152,7 @@ public final class LanSync {
         String payload;                               // a sync to send, or null
         final List<String> media = new ArrayList<>(); // proof files to fetch
         boolean test;                                 // the user tapped "Test connection"
-        int windows;
+        long since = System.currentTimeMillis();
         boolean done() { return payload == null && media.isEmpty() && !test; }
     }
 
@@ -218,11 +231,14 @@ public final class LanSync {
 
     public synchronized void onForeground() {
         foreground = true;
+        lastActiveAt = System.currentTimeMillis();
+        notifyAll(); // the punch thread switches to half-minute slots at once
         if (isPaired()) { ensureServer(); startNsd(); startRemote(); }
     }
 
     public synchronized void onBackground() {
         foreground = false;
+        lastActiveAt = System.currentTimeMillis();
         pairingCode = null;
         if (background && isPaired()) return; // the Live notifications service keeps listening
         if (activeInvite() != null || joining != null) return; // a remote pairing survives a trip to the messenger
@@ -367,6 +383,7 @@ public final class LanSync {
 
     private void syncSucceeded(String via, String reply) throws JSONException {
         prefs().edit().putLong("lastSync", System.currentTimeMillis()).apply();
+        lastActiveAt = System.currentTimeMillis();
         lastRoute = via;
         JSONObject d = new JSONObject();
         d.put("ok", true); d.put("payload", reply);
@@ -552,6 +569,7 @@ public final class LanSync {
             String reply;
             synchronized (mergeLock) { reply = listener.mergeFromPartner(payloadJson); }
             SharedPreferences.Editor e = prefs().edit().putLong("lastSync", System.currentTimeMillis());
+            lastActiveAt = System.currentTimeMillis();
             if (lan && knock == null) {
                 // Learn the partner's current address so syncing from this side also works.
                 e.putString("peerHost", remoteHost);
@@ -737,13 +755,16 @@ public final class LanSync {
         r.put("on", remoteOn());
         r.put("test", remoteTestMode);
         r.put("endpoint", p.getString("myEndpoint", ""));
-        r.put("mine", new JSONArray(internetAddresses(remoteTestMode)));
+        r.put("mine", new JSONArray(myAddresses()));
         RemoteLink.Info peer = peerInfo();
         r.put("peerAddrs", new JSONArray(peer == null ? new ArrayList<String>() : peer.addrs));
         r.put("peerEndpoint", peer == null ? "" : peer.endpoint);
         r.put("peerInfoAt", peer == null ? 0 : peer.at);
         r.put("lastRoute", lastRoute);
         synchronized (remoteLock) { r.put("waiting", pending != null); }
+        r.put("background", background);
+        r.put("exactAlarms", canUseExactAlarms());
+        r.put("addressChanged", partnerLostUs());
         return r;
     }
 
@@ -751,7 +772,7 @@ public final class LanSync {
         RemoteLink.Info i = new RemoteLink.Info();
         ServerSocket s = server;
         i.port = s != null && !s.isClosed() ? s.getLocalPort() : DEFAULT_PORT;
-        i.addrs.addAll(internetAddresses(remoteTestMode));
+        i.addrs.addAll(myAddresses());
         i.endpoint = prefs().getString("myEndpoint", "");
         i.at = System.currentTimeMillis();
         return i;
@@ -763,23 +784,56 @@ public final class LanSync {
         return RemoteLink.format(c);
     }
 
-    /** This phone's internet addresses (IPv6 first). Local ones too in test mode. */
-    static List<String> internetAddresses(boolean includeLocal) {
-        List<String> v6 = new ArrayList<>(), v4 = new ArrayList<>();
+    /** This phone's internet addresses, as told to the partner. */
+    private List<String> myAddresses() { return internetAddresses(remoteTestMode, addressFlags()); }
+
+    // Kernel address flags (linux/if_addr.h), as Android reports them in LinkAddress.getFlags().
+    static final int IFA_F_TEMPORARY = 0x01, IFA_F_DADFAILED = 0x08, IFA_F_DEPRECATED = 0x20, IFA_F_TENTATIVE = 0x40;
+
+    /** Flags of every address on every network, to tell lasting IPv6 addresses from short-lived and retired ones. */
+    @SuppressWarnings("deprecation")
+    private Map<String, Integer> addressFlags() {
+        Map<String, Integer> m = new HashMap<>();
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return m;
+            for (Network n : cm.getAllNetworks()) {
+                LinkProperties lp = cm.getLinkProperties(n);
+                if (lp == null) continue;
+                for (LinkAddress la : lp.getLinkAddresses()) m.put(bare(la.getAddress().getHostAddress()), la.getFlags());
+            }
+        } catch (RuntimeException ignored) { }
+        return m;
+    }
+
+    private static String bare(String h) { int pct = h.indexOf('%'); return pct >= 0 ? h.substring(0, pct) : h; }
+
+    /**
+     * This phone's internet addresses (IPv6 first). Lasting IPv6 addresses come before the short-lived privacy ones,
+     * which Android replaces about daily, and retired ones are left out, so the partner keeps a working address for
+     * longer. Local ones too in test mode.
+     */
+    static List<String> internetAddresses(boolean includeLocal, Map<String, Integer> flags) {
+        List<String> lasting = new ArrayList<>(), temporary = new ArrayList<>(), v4 = new ArrayList<>();
         try {
             for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 if (!ni.isUp() || ni.isLoopback()) continue;
                 for (InetAddress a : Collections.list(ni.getInetAddresses())) {
-                    String h = a.getHostAddress();
-                    int pct = h.indexOf('%');
-                    if (pct >= 0) h = h.substring(0, pct);
-                    if (a instanceof Inet6Address && RemoteLink.isGlobal(a)) { if (!v6.contains(h)) v6.add(h); }
+                    String h = bare(a.getHostAddress());
+                    if (a instanceof Inet6Address && RemoteLink.isGlobal(a)) {
+                        Integer f = flags.get(h);
+                        int fl = f == null ? 0 : f;
+                        if ((fl & (IFA_F_DEPRECATED | IFA_F_TENTATIVE | IFA_F_DADFAILED)) != 0) continue;
+                        List<String> to = (fl & IFA_F_TEMPORARY) != 0 ? temporary : lasting;
+                        if (!to.contains(h)) to.add(h);
+                    }
                     else if (a instanceof Inet4Address && (RemoteLink.isGlobal(a) || (includeLocal && a.isSiteLocalAddress()))) { if (!v4.contains(h)) v4.add(h); }
                 }
             }
         } catch (Exception ignored) { }
         List<String> out = new ArrayList<>();
-        for (String h : v6) if (out.size() < 4) out.add(h);
+        for (String h : lasting) if (out.size() < 3) out.add(h);
+        for (String h : temporary) if (out.size() < 4) out.add(h);
         for (String h : v4) if (out.size() < 6) out.add(h);
         return out;
     }
@@ -796,7 +850,33 @@ public final class LanSync {
         }
     }
 
-    private void markInfoSent() { lastSentInfo = placesKey(myInfo()); lastSentInfoAt = System.currentTimeMillis(); }
+    private void markInfoSent() {
+        RemoteLink.Info mine = myInfo();
+        lastSentInfo = placesKey(mine);
+        lastSentInfoAt = System.currentTimeMillis();
+        rememberKnown(mine);
+    }
+
+    /** The addresses the partner's phone has for us (as of the last time we told it). */
+    private void rememberKnown(RemoteLink.Info mine) {
+        if (mine.addrs.isEmpty()) return; // offline for a moment: that tells the partner nothing new
+        prefs().edit().putString("knownByPartner", android.text.TextUtils.join(",", mine.addrs)).apply();
+    }
+
+    /**
+     * True when none of the addresses the partner has for this phone works any more (we moved networks) and there's no
+     * public address to fall back on: their phone can't find us until a sync from this side gets through, or they get
+     * a fresh connection code.
+     */
+    private boolean partnerLostUs() {
+        if (!remoteOn() || !prefs().getString("myEndpoint", "").isEmpty()) return false;
+        String known = prefs().getString("knownByPartner", "");
+        if (known.isEmpty()) return false;
+        List<String> now = myAddresses();
+        if (now.isEmpty()) return false; // offline: nothing to tell
+        for (String h : known.split(",")) if (now.contains(h)) return false;
+        return true;
+    }
 
     private boolean needInfoSend() {
         return !placesKey(myInfo()).equals(lastSentInfo) || System.currentTimeMillis() - lastSentInfoAt > ADDR_RESEND_MS;
@@ -812,11 +892,14 @@ public final class LanSync {
     }
 
     /** Connect straight to one of the partner's internet addresses and open a session. */
-    private Route openDirect(byte[] key, int readTimeoutMs) {
-        for (InetSocketAddress t : directTargets(peerInfo())) {
+    private Route openDirect(byte[] key, int readTimeoutMs) { return openDirect(key, readTimeoutMs, REMOTE_CONNECT_MS, 6); }
+
+    private Route openDirect(byte[] key, int readTimeoutMs, int connectMs, int maxTargets) {
+        List<InetSocketAddress> targets = directTargets(peerInfo());
+        for (InetSocketAddress t : targets.subList(0, Math.min(maxTargets, targets.size()))) {
             Socket s = new Socket();
             try {
-                s.connect(t, REMOTE_CONNECT_MS);
+                s.connect(t, connectMs);
                 s.setSoTimeout(readTimeoutMs);
                 RemoteLink.openSession(s.getInputStream(), s.getOutputStream(), key, random);
                 return new Route(s, true, t.getAddress() instanceof Inet6Address ? "ipv6" : "internet");
@@ -830,7 +913,7 @@ public final class LanSync {
     private List<InetSocketAddress> directTargets(RemoteLink.Info peer) {
         List<InetSocketAddress> out = new ArrayList<>();
         if (peer == null) return out;
-        List<String> mine = internetAddresses(remoteTestMode);
+        List<String> mine = myAddresses();
         if (!peer.endpoint.isEmpty() && !peer.endpoint.equals(prefs().getString("myEndpoint", ""))) {
             // The partner typed this address themselves (port forwarding, their own host name).
             String[] hp = RemoteLink.parseEndpoint(peer.endpoint, peer.port);
@@ -919,7 +1002,7 @@ public final class LanSync {
                 if (w.payload != null) pending.payload = w.payload; // the newest data replaces older
                 for (String id : w.media) if (!pending.media.contains(id)) pending.media.add(id);
                 pending.test |= w.test;
-                pending.windows = Math.min(pending.windows, w.windows);
+                pending.since = Math.max(pending.since, w.since);
             }
         }
         return true;
@@ -933,8 +1016,7 @@ public final class LanSync {
 
     /** Try again next window, or give up and say so. */
     private void retryLater(Work w) {
-        w.windows++;
-        if (w.windows < PENDING_WINDOWS && remoteOn() && queueForWindow(w)) return;
+        if (System.currentTimeMillis() - w.since < PENDING_MS && remoteOn() && queueForWindow(w)) return;
         giveUp(w, remoteFailure());
     }
 
@@ -969,24 +1051,95 @@ public final class LanSync {
     private synchronized void stopRemote() {
         if (punchThread != null) punchThread.interrupt();
         punchThread = null;
+        cancelWake();
         unregisterNetworkCallback();
         try { handlers.execute(() -> failPending("Internet sync stopped.")); } catch (RuntimeException ignored) { }
     }
 
-    /** Every half minute, on the clock, both phones try to meet (see RemoteLink.punch). */
+    /**
+     * Meeting slots on the clock (see RemoteLink.punch): every half minute while the app is in front or a sync is
+     * waiting, every 2 or 6 minutes in the background. A locked phone's CPU sleeps, which would make it miss its slot,
+     * so in the background an alarm wakes it just before each one (PunchWakeReceiver holds the phone awake through it).
+     */
     private void punchLoop() {
         Thread me = Thread.currentThread();
         while (!me.isInterrupted()) {
-            long now = System.currentTimeMillis();
-            long start = now - now % WINDOW_MS;
-            if (now - start > 1500) start += WINDOW_MS;
-            try { if (start > now) Thread.sleep(start - now); } catch (InterruptedException e) { return; }
-            synchronized (this) { if (punchThread != me) return; }
-            try { runWindow(start + WINDOW_OPEN_MS); }
+            long target = nextSlot(System.currentTimeMillis());
+            // Wait for the slot a second at a time: the cadence can speed up meanwhile (app opened, sync queued), and
+            // after the phone slept, the clock check notices at once.
+            while (true) {
+                long now = System.currentTimeMillis();
+                synchronized (this) {
+                    if (punchThread != me) return;
+                    long t = nextSlot(now);
+                    if (t < target) target = t;
+                    if (foreground) cancelWake(); else if (wakeScheduledFor != target) scheduleWake(target);
+                    if (now >= target) break;
+                    try { wait(Math.min(1000, target - now)); } catch (InterruptedException e) { return; }
+                }
+            }
+            if (System.currentTimeMillis() - target > 3000) continue; // slept through it: wait for the next one
+            if (com.puptracker.app.BuildConfig.DEBUG) Log.d(TAG, "slot " + target + (foreground ? " (in front)" : " (background)") + " late " + (System.currentTimeMillis() - target) + " ms");
+            try { runWindow(target + WINDOW_OPEN_MS); }
             catch (RuntimeException e) { Log.w(TAG, "punch window failed: " + e.getClass().getSimpleName()); }
             long after = System.currentTimeMillis();
-            try { if (after < start + WINDOW_OPEN_MS) Thread.sleep(start + WINDOW_OPEN_MS - after); } catch (InterruptedException e) { return; }
+            try { if (after < target + WINDOW_OPEN_MS) Thread.sleep(target + WINDOW_OPEN_MS - after); } catch (InterruptedException e) { return; }
         }
+    }
+
+    /** The next meeting slot: on the half minute in front or with a sync waiting, else every 2 or 6 minutes. */
+    long nextSlot(long now) {
+        boolean waiting;
+        synchronized (remoteLock) { waiting = pending != null; }
+        long every = slotEvery(foreground, waiting, now - lastActiveAt);
+        long start = now - now % every;
+        if (now - start > 1500) start += every;
+        return start;
+    }
+
+    static long slotEvery(boolean foreground, boolean waiting, long sinceActive) {
+        if (foreground) return WINDOW_MS;
+        return waiting || sinceActive < RECENT_USE_MS ? BG_RECENT_MS : BG_IDLE_MS;
+    }
+
+    private boolean canUseExactAlarms() {
+        if (Build.VERSION.SDK_INT < 31) return true;
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        return am != null && am.canScheduleExactAlarms();
+    }
+
+    private PendingIntent wakeIntent(long slot, int flags) {
+        Intent i = new Intent(ACTION_PUNCH_WAKE).setClassName(ctx, "com.puptracker.app.PunchWakeReceiver").putExtra("slot", slot);
+        return PendingIntent.getBroadcast(ctx, 7300, i, PendingIntent.FLAG_IMMUTABLE | flags);
+    }
+
+    /** Wake the phone just before a background slot. Exact when Android allows it, otherwise early enough to catch it. */
+    private void scheduleWake(long slot) {
+        wakeScheduledFor = slot;
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) return;
+        PendingIntent pi = wakeIntent(slot, PendingIntent.FLAG_UPDATE_CURRENT);
+        try {
+            if (canUseExactAlarms()) { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, slot - 1500, pi); return; }
+        } catch (SecurityException ignored) { /* access revoked between check and call */ }
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, slot - 50_000, pi);
+    }
+
+    private void cancelWake() {
+        if (wakeScheduledFor == 0) return;
+        wakeScheduledFor = 0;
+        AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+        PendingIntent pi = wakeIntent(0, PendingIntent.FLAG_NO_CREATE);
+        if (am != null && pi != null) { am.cancel(pi); pi.cancel(); }
+    }
+
+    /** How long PunchWakeReceiver should keep the phone awake for this slot (0: too late, or not listening). */
+    public synchronized long wakeHoldFor(long slot) {
+        if (punchThread == null || !punchThread.isAlive()) return 0;
+        long now = System.currentTimeMillis();
+        if (now > slot + 2000) return 0;
+        notifyAll(); // the punch thread checks the clock now
+        return Math.min(75_000, slot + WINDOW_OPEN_MS + 3000 - now);
     }
 
     private void runWindow(long deadline) {
@@ -998,8 +1151,9 @@ public final class LanSync {
         try {
             if (key == null) return;
             if (work != null) {
-                // The partner may be reachable directly by now.
-                Route r = openDirect(key, TIMEOUT_MS);
+                // The partner may be reachable directly by now. Quick tries only: the slot is for the punch below,
+                // and a firewall that silently drops the attempt would otherwise eat the whole slot.
+                Route r = openDirect(key, TIMEOUT_MS, (int) WINDOW_DIRECT_MS, 2);
                 if (r != null) { try { runClient(r, key, work); } finally { r.close(); } return; }
             } else if (recentlyOnWifi()) {
                 return; // together on the local network: nothing to punch for
@@ -1038,7 +1192,7 @@ public final class LanSync {
     private List<InetSocketAddress[]> punchPairs(RemoteLink.Info peer) {
         List<InetSocketAddress[]> out = new ArrayList<>();
         if (peer == null) return out;
-        List<String> mine = internetAddresses(remoteTestMode);
+        List<String> mine = myAddresses();
         for (String m : mine) {
             InetAddress a = RemoteLink.literal(m);
             if (a == null) continue;
@@ -1134,7 +1288,7 @@ public final class LanSync {
     private String remoteHint() {
         RemoteLink.Info peer = peerInfo();
         boolean myV6 = false;
-        for (String h : internetAddresses(remoteTestMode)) if (h.indexOf(':') >= 0) myV6 = true;
+        for (String h : myAddresses()) if (h.indexOf(':') >= 0) myV6 = true;
         if (peer == null || peer.isEmpty()) return "This phone doesn't know an internet address for your partner yet. Sync once on the same Wi-Fi with internet sync on for both of you, or paste their connection code.";
         if (!peer.endpoint.isEmpty()) return "Couldn't reach " + peer.endpoint + ". Check the port forwarding on that router, and that your partner's app is open with internet sync on.";
         if (!myV6) return "This phone has no IPv6 internet address on this network, and your partner hasn't set a public address. Try another network (many mobile networks have IPv6), or set up port forwarding on one router.";
@@ -1423,6 +1577,7 @@ public final class LanSync {
         }
         SyncCrypto.wipe(res.key);
         storePeerInfo(net, true);
+        rememberKnown(myInfo());
         stopPairThread();
         JSONObject d = new JSONObject();
         d.put("ok", true); d.put("initiator", initiator); d.put("peer", peer); d.put("remote", true);
