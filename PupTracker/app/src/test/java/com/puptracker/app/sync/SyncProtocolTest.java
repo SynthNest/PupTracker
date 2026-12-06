@@ -107,6 +107,8 @@ public class SyncProtocolTest {
         @Override public void onPairingFailure() { failures.incrementAndGet(); }
         @Override public String onPaired(byte[] k, String info) { key = k.clone(); clientInfo.set(info); code = null; return "{\"deviceId\":\"d-host\"}"; }
         @Override public String onSync(String payload) { return "merged:" + payload; }
+        final java.util.Map<String, byte[]> media = new java.util.HashMap<>();
+        @Override public byte[] onMedia(String id) { return media.get(id); }
     }
 
     private interface Client<T> { T run(Socket s) throws Exception; }
@@ -177,6 +179,56 @@ public class SyncProtocolTest {
             exchange(host, s -> SyncProtocol.sync(s.getInputStream(), s.getOutputStream(), other, "{}", random));
             fail("sync should fail");
         } catch (Exception expected) { }
+    }
+
+    private static byte[] fakeJpeg(int n) { byte[] b = new byte[n]; b[0] = (byte) 0xFF; b[1] = (byte) 0xD8; b[n - 1] = 7; return b; }
+
+    @Test public void mediaIsFetchedByIdWithTheSharedKey() throws Exception {
+        TestHost host = new TestHost();
+        host.key = SyncCrypto.randomBytes(random, 32);
+        byte[] photo = fakeJpeg(200_000);
+        host.media.put("ph-abcdefgh1234", photo);
+        byte[] got = exchange(host, s -> SyncProtocol.fetchMedia(s.getInputStream(), s.getOutputStream(), host.key, "ph-abcdefgh1234", random));
+        assertArrayEquals(photo, got);
+        assertNull("a file the partner doesn't have comes back empty",
+                exchange(host, s -> SyncProtocol.fetchMedia(s.getInputStream(), s.getOutputStream(), host.key, "au-abcdefgh1234", random)));
+    }
+
+    @Test public void mediaNeedsTheKeyAndAProperId() throws Exception {
+        TestHost host = new TestHost();
+        host.key = SyncCrypto.randomBytes(random, 32);
+        host.media.put("ph-abcdefgh1234", fakeJpeg(100));
+        byte[] other = SyncCrypto.randomBytes(random, 32);
+        try {
+            exchange(host, s -> SyncProtocol.fetchMedia(s.getInputStream(), s.getOutputStream(), other, "ph-abcdefgh1234", random));
+            fail("wrong key should fail");
+        } catch (Exception expected) { }
+        try {
+            exchange(host, s -> SyncProtocol.fetchMedia(s.getInputStream(), s.getOutputStream(), host.key, "../secret", random));
+            fail("path-like ids are refused");
+        } catch (SyncProtocol.ProtocolException expected) { }
+    }
+
+    @Test public void proofFilesOnlyKeepWhatTheyClaimToBe() throws Exception {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("proof").toFile();
+        ProofFiles pf = new ProofFiles(dir);
+        String id = ProofFiles.newId("ph", random);
+        assertTrue(ProofFiles.validId(id));
+        pf.write(id, fakeJpeg(5000));
+        assertTrue(pf.has(id));
+        assertEquals(5000, pf.read(id).length);
+        try { pf.write("au-abcdefgh1234", fakeJpeg(5000)); fail("a JPEG isn't a recording"); } catch (java.io.IOException expected) { }
+        try { pf.file("../../x"); fail("bad id"); } catch (IllegalArgumentException expected) { }
+        byte[] m4a = new byte[64]; m4a[4] = 'f'; m4a[5] = 't'; m4a[6] = 'y'; m4a[7] = 'p';
+        String au = ProofFiles.newId("au", random);
+        pf.write(au, m4a);
+        assertEquals(2, pf.list().size());
+        java.util.Set<String> keep = new java.util.HashSet<>();
+        keep.add(au);
+        assertEquals("too new to prune", 0, pf.prune(keep, 60_000, System.currentTimeMillis()));
+        assertEquals(1, pf.prune(keep, 60_000, System.currentTimeMillis() + 120_000));
+        assertTrue(pf.has(au));
+        assertTrue(!pf.has(id));
     }
 
     @Test public void clientRejectsNonPupTrackerServers() throws Exception {

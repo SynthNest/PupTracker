@@ -106,6 +106,18 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] After a sync, the partner's photo or avatar shows on the owner's overview and in Check-in → How we're doing.
 - [ ] **Remove photo** goes back to the chosen avatar on both phones.
 
+**Proof (photos and a voice recording)**
+- [ ] On the owner's phone, add a task with "Proof to hand in": 2 photos and a voice recording.
+- [ ] On the pup's phone the task has a 📸 button instead of a tick box. Its reminder has only Snooze, no Done.
+- [ ] 📸 → **Take a photo** opens the camera; the photo appears in the hand-in. **Choose a photo** opens the photo picker. Nothing new appears in the phone's gallery.
+- [ ] **Record** asks for the microphone the first time, shows a timer, and **Stop** gives a recording you can play back. **Hand in** stays greyed out until everything asked for is there.
+- [ ] After **Hand in**, the task shows "Waiting for …" and **Take back**. The owner's phone chimes and shows **📸 Handed in** at the top of Tasks.
+- [ ] With the owner's app closed and Live notifications on, the owner gets a notification instead, and the photos are already there when they open it.
+- [ ] **Check it** shows the photos (tap one for full size) and plays the recording. **Send back** with a message: the pup sees "Sent back: …" and can hand it in again.
+- [ ] **Approve**: the task moves to Completed on both phones and the pup gets the points and a "approved" message.
+- [ ] Close the pup's app, then open the check screen on the owner's phone for a hand-in whose photos it doesn't have yet: it says it can't reach the pup's phone, and the photos appear by themselves shortly after the pup opens the app again.
+- [ ] With a "Missed tasks" agreement: hand in a minute before the deadline and approve later. Nothing is deducted.
+
 **Consequences**
 - [ ] Add a consequence agreement with a point cost. **Give** only appears after both of you agree to it.
 - [ ] Give it with a reason. The other phone gets a chime and a toast.

@@ -62,6 +62,8 @@ public final class ReminderScheduler {
             String task = r.optString("task", id);
             o.put("task", ID.matcher(task).matches() ? task : id);
             if ("missed".equals(r.optString("kind"))) o.put("kind", "missed");
+            // A task that needs proof (photos, a recording) can't be ticked from a notification.
+            if (r.optBoolean("proof", false)) o.put("proof", true);
             return o;
         } catch (JSONException e) { return null; }
     }
@@ -157,11 +159,12 @@ public final class ReminderScheduler {
         return am != null && am.canScheduleExactAlarms();
     }
 
-    public static synchronized void snooze(Context c, String id, String title, String text) {
+    public static synchronized void snooze(Context c, String id, String title, String text, boolean proof) {
         if (!ID.matcher(id).matches()) return;
         try {
             JSONObject r = new JSONObject();
             r.put("id", id); r.put("at", System.currentTimeMillis() + SNOOZE_MS);
+            if (proof) r.put("proof", true);
             r.put("title", trim(title, 80)); r.put("text", trim(text, 160));
             SharedPreferences p = prefs(c);
             JSONArray snoozes = readArray(p, KEY_SNOOZES), keep = new JSONArray();
@@ -221,6 +224,7 @@ public final class ReminderScheduler {
                 .putExtra("taskId", r.optString("id"))
                 .putExtra("task", r.optString("task", r.optString("id")))
                 .putExtra("reminderKind", r.optString("kind", ""))
+                .putExtra("proof", r.optBoolean("proof", false))
                 .putExtra("title", r.optString("title"))
                 .putExtra("text", r.optString("text"));
         return PendingIntent.getBroadcast(c, 0, i, PendingIntent.FLAG_IMMUTABLE | extraFlags);

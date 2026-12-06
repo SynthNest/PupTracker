@@ -35,6 +35,28 @@ final class SyncHub implements LanSync.Listener {
             LiveAlerts.markSeen(app, payloadJson); // the open app announces these itself
             return a.mergeInPage(payloadJson);
         }
-        return LiveAlerts.receiveInBackground(app, payloadJson);
+        String reply = LiveAlerts.receiveInBackground(app, payloadJson);
+        // Proof handed in while the app is closed: fetch the photos/recordings now, so they're ready to review.
+        java.util.List<String> ids = pendingProofIds(payloadJson);
+        if (!ids.isEmpty()) lanSync(app).fetchMedia(ids);
+        return reply;
+    }
+
+    /** Photo and recording ids of hand-ins still waiting for review in a sync payload. */
+    static java.util.List<String> pendingProofIds(String payloadJson) {
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        try {
+            JSONObject data = new JSONObject(payloadJson).optJSONObject("data");
+            org.json.JSONArray subs = data == null ? null : data.optJSONArray("submissions");
+            if (subs == null) return ids;
+            for (int i = 0; i < subs.length() && i < 200; i++) {
+                JSONObject s = subs.optJSONObject(i);
+                if (s == null || !"pending".equals(s.optString("status"))) continue;
+                org.json.JSONArray photos = s.optJSONArray("photos");
+                if (photos != null) for (int j = 0; j < photos.length() && j < 10; j++) ids.add(photos.optString(j, ""));
+                if (!s.optString("audio", "").isEmpty()) ids.add(s.optString("audio"));
+            }
+        } catch (org.json.JSONException ignored) { }
+        return ids;
     }
 }

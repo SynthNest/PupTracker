@@ -45,6 +45,7 @@ public class ReminderReceiver extends BroadcastReceiver {
         String task = intent.getStringExtra("task");
         if (task == null || !ReminderScheduler.ID.matcher(task).matches()) task = taskId;
         boolean missed = "missed".equals(intent.getStringExtra("reminderKind"));
+        boolean proof = intent.getBooleanExtra("proof", false);
         ReminderScheduler.markFired(context, kind, taskId, task);
         if (!canNotify(context)) return; // permission denied: the app keeps working without reminders
         ensureChannel(context);
@@ -75,10 +76,10 @@ public class ReminderReceiver extends BroadcastReceiver {
                 .setAutoCancel(true)
                 .setContentIntent(content);
         // A daily check-in can't be ticked off from the notification: it opens the app instead.
-        // A missed task is locked, so its notice has no buttons.
+        // A missed task is locked, so its notice has no buttons. A task that needs proof is handed in in the app.
         if (!missed) {
-            if (!isCheckin(task)) nb.addAction(action(context, ReminderActionReceiver.ACTION_DONE, task, title, text, R.string.action_done));
-            nb.addAction(action(context, ReminderActionReceiver.ACTION_SNOOZE, task, title, text, R.string.action_snooze));
+            if (!isCheckin(task) && !proof) nb.addAction(action(context, ReminderActionReceiver.ACTION_DONE, task, title, text, proof, R.string.action_done));
+            nb.addAction(action(context, ReminderActionReceiver.ACTION_SNOOZE, task, title, text, proof, R.string.action_snooze));
         } else nb.setCategory(Notification.CATEGORY_STATUS);
         Notification n = nb.build();
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -88,10 +89,10 @@ public class ReminderReceiver extends BroadcastReceiver {
     /** Daily check-in reminders use ids like "checkin-20261204" (see core.js checkinReminderId). */
     static boolean isCheckin(String id) { return id != null && id.startsWith("checkin-"); }
 
-    private static Notification.Action action(Context c, String act, String taskId, String title, String text, int label) {
+    private static Notification.Action action(Context c, String act, String taskId, String title, String text, boolean proof, int label) {
         Intent i = new Intent(c, ReminderActionReceiver.class).setAction(act)
                 .setData(ReminderScheduler.uri(act.endsWith("DONE") ? "done" : "snoozeaction", taskId))
-                .putExtra("taskId", taskId).putExtra("title", title).putExtra("text", text);
+                .putExtra("taskId", taskId).putExtra("title", title).putExtra("text", text).putExtra("proof", proof);
         PendingIntent pi = PendingIntent.getBroadcast(c, 0, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Action.Builder(Icon.createWithResource(c, R.drawable.ic_stat_paw), c.getString(label), pi).build();
     }

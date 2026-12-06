@@ -156,6 +156,17 @@ public class ReminderTest {
         return null;
     }
 
+    @Test public void aTaskThatNeedsProofHasNoDoneButton() throws Exception {
+        new ReminderReceiver().onReceive(c, new Intent(c, ReminderReceiver.class).setData(ReminderScheduler.uri("reminder", "t-pf"))
+                .putExtra("kind", "reminder").putExtra("taskId", "t-pf").putExtra("task", "t-pf").putExtra("proof", true)
+                .putExtra("title", "Pup Tracker").putExtra("text", "Due now"));
+        StatusBarNotification n = waitFor(ReminderScheduler.notificationId("t-pf"));
+        assertNotNull(n);
+        assertEquals("only Snooze", 1, n.getNotification().actions.length);
+        JSONObject r = ReminderScheduler.clean(new JSONObject().put("id", "t-pf").put("proof", true).put("at", System.currentTimeMillis() + 60000), System.currentTimeMillis());
+        assertTrue(r.getBoolean("proof"));
+    }
+
     @Test public void checkinReminderHasOnlyTheLaterAction() throws Exception {
         Intent fire = new Intent(c, ReminderReceiver.class).setData(ReminderScheduler.uri("reminder", "checkin-20261204"))
                 .putExtra("kind", "reminder").putExtra("taskId", "checkin-20261204").putExtra("title", "Pup Tracker").putExtra("text", "Time for a quick check-in");
@@ -222,7 +233,7 @@ public class ReminderTest {
     }
 
     @Test public void snoozeSchedulesAndIsCancelledWhenTaskCompletes() throws Exception {
-        ReminderScheduler.snooze(c, "t-s", "Pup Tracker", "later");
+        ReminderScheduler.snooze(c, "t-s", "Pup Tracker", "later", false);
         assertNotNull(existing("snooze", "t-s"));
         ReminderScheduler.replaceAll(c, new JSONArray(), new HashSet<>(Collections.singleton("t-other")));
         assertNull(existing("snooze", "t-s"));

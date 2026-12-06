@@ -52,6 +52,10 @@ public class MainActivity extends Activity {
     private static final int REQ_SAVE = 51;
     private static final int REQ_OPEN = 52;
     private static final int REQ_PHOTO = 53;
+    private static final int REQ_PROOF_CAMERA = 54;
+    private static final int REQ_PROOF_PICK = 55;
+    private static final int REQ_MIC = 42;
+    private static final int MAX_RECORDING_MS = 3 * 60 * 1000;
     private static final int MAX_FILE_BYTES = 10 * 1024 * 1024;
     private static final Pattern FILE_NAME = Pattern.compile("^[A-Za-z0-9._-]{1,80}\\.json$");
 
@@ -74,6 +78,10 @@ public class MainActivity extends Activity {
     private volatile boolean pageTrusted;
     private volatile boolean resumed;
     private String pendingSave;
+    private android.media.MediaRecorder recorder;
+    private String recordingId;
+    private long recordingStarted;
+    private final java.security.SecureRandom random = new java.security.SecureRandom();
 
     /** Lets receivers nudge the visible app (e.g. "Done" tapped on a notification). */
     static void notifyIfRunning(String event) {
@@ -127,6 +135,9 @@ public class MainActivity extends Activity {
         });
         webView.setWebChromeClient(new WebChromeClient());
         webView.addJavascriptInterface(new Bridge(), "AndroidBridge");
+        // Only our own page can ever load (see shouldOverrideUrlLoading), and its scripts may call the bridge
+        // before onPageStarted has run on this thread, so it is trusted from the start.
+        pageTrusted = true;
         webView.loadUrl(ASSET_ROOT + "index.html");
     }
 
@@ -156,6 +167,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
+        // Never keep the microphone on behind the user's back: leaving the app ends the recording.
+        if (recorder != null) finishRecording(true);
         lanSync.onBackground();
         super.onPause();
     }
@@ -183,6 +196,9 @@ public class MainActivity extends Activity {
             JSONObject d = new JSONObject();
             try { d.put("granted", grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED); } catch (JSONException ignored) { }
             sendEvent("notificationPermission", d);
+        } else if (requestCode == REQ_MIC) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) beginRecording();
+            else recordingEvent("denied", "The app needs the microphone to record. You can allow it in Android's app settings.");
         }
     }
 
@@ -218,6 +234,29 @@ public class MainActivity extends Activity {
                     } catch (JSONException ignored) { }
                     sendEvent("photoPicked", r);
                 }, "photo-crop").start();
+            } else if (requestCode == REQ_PROOF_CAMERA || requestCode == REQ_PROOF_PICK) {
+                if (resultCode != RESULT_OK) return; // cancelled
+                final Uri src = requestCode == REQ_PROOF_CAMERA ? Uri.fromFile(CaptureProvider.shotFile(this)) : uri;
+                if (src == null) return;
+                final boolean fromCamera = requestCode == REQ_PROOF_CAMERA;
+                new Thread(() -> {
+                    JSONObject r = new JSONObject();
+                    try {
+                        try {
+                            byte[] jpeg = PhotoCrop.toProofJpeg(getContentResolver(), src);
+                            String id = com.puptracker.app.sync.ProofFiles.newId("ph", random);
+                            LanSync.proofFiles(this).write(id, jpeg);
+                            r.put("ok", true);
+                            r.put("id", id);
+                        } catch (Exception | OutOfMemoryError e) {
+                            r.put("ok", false);
+                            r.put("error", "That picture couldn't be used. Try again.");
+                        } finally {
+                            if (fromCamera) CaptureProvider.shotFile(this).delete();
+                        }
+                    } catch (JSONException ignored) { }
+                    sendEvent("proofPhoto", r);
+                }, "proof-photo").start();
             } else if (requestCode == REQ_OPEN) {
                 if (resultCode != RESULT_OK || uri == null) { d.put("ok", false); sendEvent("fileOpened", d); return; }
                 try (InputStream in = getContentResolver().openInputStream(uri)) {
@@ -270,6 +309,74 @@ public class MainActivity extends Activity {
         return r;
     }
 
+    // ----------------------------------------------------------------- proof recordings
+
+    private void recordingEvent(String state, String error) {
+        JSONObject d = new JSONObject();
+        try { d.put("state", state); if (error != null) d.put("error", error); } catch (JSONException ignored) { }
+        sendEvent("recording", d);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void beginRecording() {
+        if (recorder != null) return;
+        String id = com.puptracker.app.sync.ProofFiles.newId("au", random);
+        java.io.File out = LanSync.proofFiles(this).scratch(id);
+        android.media.MediaRecorder r = Build.VERSION.SDK_INT >= 31 ? new android.media.MediaRecorder(this) : new android.media.MediaRecorder();
+        try {
+            r.setAudioSource(android.media.MediaRecorder.AudioSource.MIC);
+            r.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4);
+            r.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC);
+            r.setAudioChannels(1);
+            r.setAudioSamplingRate(44100);
+            r.setAudioEncodingBitRate(64000);
+            r.setMaxDuration(MAX_RECORDING_MS);
+            r.setOutputFile(out.getAbsolutePath());
+            r.setOnInfoListener((mr, what, extra) -> {
+                if (what == android.media.MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) runOnUiThread(() -> finishRecording(true));
+            });
+            r.prepare();
+            r.start();
+        } catch (Exception e) {
+            r.release();
+            out.delete();
+            recordingEvent("error", "Recording couldn't start. Is another app using the microphone?");
+            return;
+        }
+        recorder = r;
+        recordingId = id;
+        recordingStarted = android.os.SystemClock.elapsedRealtime();
+        JSONObject d = new JSONObject();
+        try { d.put("state", "started"); d.put("maxMs", MAX_RECORDING_MS); } catch (JSONException ignored) { }
+        sendEvent("recording", d);
+    }
+
+    /** Stop the microphone; keep the recording (reported as "proofAudio") or throw it away. */
+    private void finishRecording(boolean keep) {
+        android.media.MediaRecorder r = recorder;
+        String id = recordingId;
+        long ms = android.os.SystemClock.elapsedRealtime() - recordingStarted;
+        recorder = null;
+        recordingId = null;
+        if (r == null) return;
+        boolean ok = true;
+        try { r.stop(); } catch (RuntimeException tooShort) { ok = false; }
+        r.release();
+        com.puptracker.app.sync.ProofFiles files = LanSync.proofFiles(this);
+        JSONObject d = new JSONObject();
+        try {
+            if (keep && ok && files.adopt(id)) {
+                d.put("ok", true); d.put("id", id); d.put("ms", ms);
+            } else {
+                files.delete(id);
+                d.put("ok", false);
+                if (keep) d.put("error", "That recording was too short. Try again.");
+            }
+        } catch (JSONException ignored) { }
+        recordingEvent("stopped", null);
+        sendEvent("proofAudio", d);
+    }
+
     // ----------------------------------------------------------------- notification helpers
 
     String notificationStatus() {
@@ -290,6 +397,19 @@ public class MainActivity extends Activity {
     }
 
     // ----------------------------------------------------------------- JavaScript bridge
+
+    static java.util.List<String> idList(String json) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (json == null || json.length() > 20000) return out;
+        try {
+            JSONArray a = new JSONArray(json);
+            for (int i = 0; i < a.length() && i < 500; i++) {
+                String id = a.optString(i, "");
+                if (com.puptracker.app.sync.ProofFiles.validId(id)) out.add(id);
+            }
+        } catch (JSONException ignored) { }
+        return out;
+    }
 
     /** Every method validates its input; nothing here trusts the page beyond what the page could do itself. */
     final class Bridge {
@@ -377,6 +497,87 @@ public class MainActivity extends Activity {
                     catch (ActivityNotFoundException ignored) { }
                 }
             });
+        }
+
+        // ------------------------------------------------------------- task proof (photos, voice)
+
+        /** source "camera" or "gallery". The finished photo arrives as "proofPhoto" { ok, id }. */
+        @JavascriptInterface public void takeProofPhoto(String source) {
+            if (!trusted()) return;
+            final boolean camera = "camera".equals(source);
+            runOnUiThread(() -> {
+                if (camera) {
+                    CaptureProvider.shotFile(MainActivity.this).delete();
+                    Uri out = CaptureProvider.shotUri(MainActivity.this);
+                    Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, out)
+                            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    i.setClipData(android.content.ClipData.newRawUri("", out));
+                    try { startActivityForResult(i, REQ_PROOF_CAMERA); }
+                    catch (ActivityNotFoundException e) {
+                        JSONObject r = new JSONObject();
+                        try { r.put("ok", false); r.put("error", "No camera app found. Choose a photo instead."); } catch (JSONException ignored) { }
+                        sendEvent("proofPhoto", r);
+                    }
+                } else {
+                    Intent i = Build.VERSION.SDK_INT >= 33 ? new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*")
+                            : new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
+                    try { startActivityForResult(i, REQ_PROOF_PICK); }
+                    catch (ActivityNotFoundException e) {
+                        try { startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), REQ_PROOF_PICK); }
+                        catch (ActivityNotFoundException ignored) { }
+                    }
+                }
+            });
+        }
+
+        /** Starts recording (asking for the microphone the first time). Progress arrives as "recording" events. */
+        @JavascriptInterface public void startRecording() {
+            if (!trusted()) return;
+            runOnUiThread(() -> {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+                } else beginRecording();
+            });
+        }
+
+        /** Stops and keeps the recording ("proofAudio" { ok, id, ms }). */
+        @JavascriptInterface public void stopRecording() { if (trusted()) runOnUiThread(() -> finishRecording(true)); }
+
+        @JavascriptInterface public void cancelRecording() { if (trusted()) runOnUiThread(() -> finishRecording(false)); }
+
+        /** A stored proof file as a data: URL, or "" when this phone doesn't have it (yet). */
+        @JavascriptInterface public String mediaUrl(String id) {
+            if (!trusted() || !com.puptracker.app.sync.ProofFiles.validId(id)) return "";
+            byte[] b = LanSync.proofFiles(MainActivity.this).read(id);
+            if (b == null) return "";
+            return "data:" + com.puptracker.app.sync.ProofFiles.mime(id) + ";base64," + android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP);
+        }
+
+        /** Of these ids, the ones this phone doesn't have. */
+        @JavascriptInterface public String missingMedia(String idsJson) {
+            JSONArray out = new JSONArray();
+            if (!trusted()) return out.toString();
+            com.puptracker.app.sync.ProofFiles files = LanSync.proofFiles(MainActivity.this);
+            for (String id : idList(idsJson)) if (!files.has(id)) out.put(id);
+            return out.toString();
+        }
+
+        /** Ask the partner's phone for these files; "mediaReady" reports what arrived. */
+        @JavascriptInterface public boolean fetchMedia(String idsJson) {
+            return trusted() && lanSync.fetchMedia(idList(idsJson));
+        }
+
+        @JavascriptInterface public void deleteMedia(String idsJson) {
+            if (!trusted()) return;
+            com.puptracker.app.sync.ProofFiles files = LanSync.proofFiles(MainActivity.this);
+            for (String id : idList(idsJson)) files.delete(id);
+        }
+
+        /** Delete stored proof files that nothing refers to any more (older than a few hours, so drafts survive). */
+        @JavascriptInterface public void pruneMedia(String keepJson) {
+            if (!trusted()) return;
+            final Set<String> keep = new HashSet<>(idList(keepJson));
+            new Thread(() -> LanSync.proofFiles(MainActivity.this).prune(keep, 6L * 3600 * 1000, System.currentTimeMillis()), "proof-prune").start();
         }
 
         // ------------------------------------------------------------- Live notifications

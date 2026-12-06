@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.7.0 (`versionCode 12`)
+**Project snapshot:** v1.8.0 (`versionCode 13`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -923,3 +923,43 @@ Following the project's consent rules (§4.8b–c), the automatic part only runs
 **Tests:**
 - `npm test`: 72/72. New: countdown; miss, lock, forgive and the grace minute; the other phone's in-time completion winning; routines; the zero floor; excuses; withdrawal; equals; solo. The four old reminder tests now set `countdown: false`.
 - New device tests: `countdownStepsShareTheTasksNotificationAndMissedHasNoButtons` and `aMissedTaskLocksCostsTheAgreedPointsAndCanBeForgiven`.
+
+## 22. Feature pass: v1.8.0 proof for tasks (2026-12-05)
+
+**Asked for by the owner:** completion requirements when setting up a task, such as photos of the cleaned area, or a voice recording (daily affirmations) before the pup can hit complete. The owner is notified, sees the photos or listens to the recording, and marks the task actually complete.
+
+**Data (core.js):**
+- `task.proof`: `{ photos: 0–5, voice: bool }` or `null` (`normalizeProof`; strict validation rejects other shapes). Old tasks get `null`.
+- New synced list `submissions` (`LIMITS.submissions` 1000): `{ id "pf-…", taskId, title, at, by, photos: ["ph-…"], audio: "au-…" | "", note, status: pending | approved | returned | withdrawn, reply, reviewedAt, reviewedBy, updatedAt, updatedBy, deleted }`. Last-writer-wins merge, validated (`validateSubmissionRecord`; file ids must match `^(ph|au)-[A-Za-z0-9_-]{8,40}$`), in backups and sync payloads.
+- **Sync format `pup-tracker-sync-v5`**. v1–v4 get "older version".
+
+**Rules:**
+- `completeTask` refuses a proof task with reason `proof`, unless `ctx.proofOk` (an approval) or the caller is the owner (`canSkipProof`; the UI asks first). An owner tick also approves a pending hand-in.
+- `submitProof`: only the task's person (`canHandIn`: the pup in owner/pup mode); everything required must be there; one pending hand-in per task; not for done or missed tasks. Solo: approved and completed at once. Otherwise pending.
+- `reviewProof` (the reviewer is `proofReviewer`: the owner, or the other person as equals; never your own): approve completes the task (points to the assignee, or to the submitter as equals, via `ctx.earner`); send back keeps it open with the reply. `withdrawProof` by the submitter while pending.
+- **Missed tasks:** `handedInOnTime` (a non-withdrawn hand-in at or before deadline + 60 s) means the task is never missed, even if sent back. `settleHandIns` (run by `processMissed` and before approving) cancels a miss the other phone recorded before it heard about an on-time hand-in, with a fixed-id `excuse` `l-exc-<task>`.
+- **Reminders:** a task with a pending hand-in gets no more reminders or missed notice. Proof tasks' reminders carry `proof: true`, and the notification (also after Snooze) has no Done button.
+- **Alerts:** kinds `proof` (`pf:<id>`, to the reviewer) and `proof-answer` (`pa:<id>:<status>`, to the pup).
+
+**Native:**
+- `sync/ProofFiles`: files in `files/proof/<id>` (app-private; not in backups: `allowBackup=false`). Checks that bytes match the id (JPEG magic, or `ftyp` for M4A), size limits (photo 3 MB, audio 6 MB), atomic writes, `prune(keep, 6 h, now)`.
+- **Photos:** `takeProofPhoto("camera")` sends `ACTION_IMAGE_CAPTURE` with `EXTRA_OUTPUT` pointing at `CaptureProvider` (our own non-exported provider; it serves only `cache/capture/shot.jpg`, with a one-off URI grant), so nothing lands in the gallery and no CAMERA permission is declared. `"gallery"` uses the photo picker. `PhotoCrop.toProofJpeg`: upright (EXIF), at most 1600 px, JPEG 82→55 under 3 MB. Event `proofPhoto {ok, id}`.
+- **Voice:** `startRecording` asks for `RECORD_AUDIO` (runtime, only on first Record) and runs `MediaRecorder` (AAC in MPEG-4, mono, 44.1 kHz, 64 kbps, at most 3 minutes) into a `.part` file; `stopRecording` adopts it (`proofAudio {ok, id, ms}`), `cancelRecording` deletes it. Leaving the app (`onPause`) stops a recording. Events `recording {state: started | stopped | denied | error}`.
+- **Bridge:** `mediaUrl(id)` (a data: URL; CSP now allows `media-src data:`), `missingMedia`, `fetchMedia`, `deleteMedia`, `pruneMedia(keep)`.
+- **Transfer:** `SyncProtocol.TYPE_MEDIA 'M'`: the request is the encrypted file id, the reply is the encrypted bytes (empty when not there). `Host.onMedia` serves from `ProofFiles`. `LanSync.fetchMedia(ids)` runs on the io executor, one connection per file with an 8 s read timeout, stops at the first unreachable attempt, stores only files that check out, and reports `mediaReady {ok, got, missing}`. With the app closed (Live), `SyncHub` fetches the files of pending hand-ins as soon as the partner's sync arrives.
+
+**App:**
+- Task dialog: "Proof to hand in" (photos 0–5, voice), with a hint for the mode.
+- Task rows: a 📸 chip, then 📸 (hand in), ⏳ "Waiting for …" with Take back, ↩️ "Sent back: …", Check for the reviewer, and 📸 on completed tasks to look again.
+- Hand-in dialog: camera/picker buttons, thumbnails with remove, recorder with live timer and playback, message, **Hand in** enabled only when complete. Closing without handing in deletes the draft files.
+- **📸 Handed in** card on Tasks for the reviewer; check dialog with photos (tap for full size), audio player, message, **Send back** / **Approve (+N pts)**. Missing files: "Getting it from …", then "Couldn't reach …"; it retries every 15 s while open.
+- Toasts and chimes for incoming hand-ins and answers. `pruneProofMedia` at start keeps files of pending hand-ins and those checked in the last 30 days (`proofKeepIds`).
+
+**Fixed on the way (older bug):** after an app update the page could call `getSyncStatus` before `onPageStarted` marked it trusted, get `{}`, and drop the partner (and role lock) as "not really paired". Now the page is trusted from `loadUrl`, `status()` reports a stored pairing without unwrapping the key, and the page only unlinks on an explicit `paired: false`.
+
+**Tests:**
+- `npm test`: 77/77. New: hand-in and approval in owner/pup mode (requirements, file-id filtering, one at a time, alerts, reminders stop, points, file retention); send back, hand in again, withdraw, owner tick; solo and equals; on-time hand-in vs a miss recorded first on the other phone; validation.
+- JVM: `mediaIsFetchedByIdWithTheSharedKey`, `mediaNeedsTheKeyAndAProperId`, `proofFilesOnlyKeepWhatTheyClaimToBe` (15 total).
+- Device (37 on each of Android 13 and 15): `aTaskThatNeedsProofIsHandedInWithAPhotoAndARecording`, `theCameraCanOnlyWriteTheOneCaptureFile`, `aTaskThatNeedsProofHasNoDoneButton`.
+- Live, two emulators paired as owner (Android 13) and pup (Android 15): camera capture through the provider, the microphone prompt and a real recording (7.6 s, plays on the owner's phone), hand-in, owner notified and files fetched, send back with a message, hand in again, approve (+15 pts on both phones); with the owner's app closed and Live on: notification posted and both photos fetched in the background; pup's app closed: "Couldn't reach", then the photo arrived 17 s after the pup's app reopened; pairing kept across reinstalling both apps.
+- Lint: no issues.
