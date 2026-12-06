@@ -381,18 +381,61 @@
     const label = C.repeatLabel(t.repeat);
     const dueMs = C.toMillis(t.due);
     const earlier = !done && Number.isFinite(dueMs) && dueMs < Date.now();
+    const me = state.deviceId;
+    let lead = `<input class="task-check" type="checkbox" id="chk-${esc(t.id)}" data-id="${esc(t.id)}" ${done ? "checked" : ""} aria-label="${done ? "Mark not done" : "Mark complete"}: ${esc(t.title)}">`;
+    let proofMeta = "", proofActions = "";
+    if (done && C.needsProof(t)) {
+      const sub = C.latestSubmission(state, t.id);
+      if (sub && sub.status === "approved" && (sub.photos.length || sub.audio)) proofActions = `<button class="task-action" data-review="${esc(sub.id)}" aria-label="See what was handed in for ${esc(t.title)}">📸</button>`;
+    }
+    if (!done && C.needsProof(t)) {
+      const sub = C.latestSubmission(state, t.id);
+      const pending = sub && sub.status === "pending" ? sub : null;
+      const mayHandIn = C.canHandIn(state, t, me) && !C.canSkipProof(state, me);
+      proofMeta = `<span class="chip-proof">📸 ${esc(C.proofLabel(t.proof))}</span> `;
+      if (pending) {
+        const reviewer = C.proofReviewer(state, pending);
+        proofMeta += `<span class="chip-wait">⏳ ${reviewer === me ? "Handed in: check it" : `Waiting for ${esc(memberName(reviewer))}`}</span> `;
+        if (C.canReviewProof(state, pending, me)) proofActions = `<button class="task-action accent" data-review="${esc(pending.id)}" aria-label="Check the proof for ${esc(t.title)}">Check</button>`;
+        else if (pending.by === me) proofActions = `<button class="task-action" data-withdraw="${esc(pending.id)}" aria-label="Take back what you handed in for ${esc(t.title)}">Take back</button>`;
+        if (!C.canSkipProof(state, me)) lead = `<span class="task-lock" aria-hidden="true">⏳</span>`;
+      } else {
+        if (sub && sub.status === "returned") proofMeta += `<span class="chip-back">↩️ Sent back${sub.reply ? `: ${esc(sub.reply)}` : ""}</span> `;
+        if (mayHandIn) lead = `<button class="task-proof-btn" data-handin="${esc(t.id)}" aria-label="Hand in proof: ${esc(t.title)}">📸</button>`;
+      }
+    }
+    const titleEl = lead.startsWith("<input") ? `<label class="task-title" for="chk-${esc(t.id)}">` : `<span class="task-title"${lead.includes("data-handin") ? ` data-handin="${esc(t.id)}"` : ""}>`;
     return `<article class="task ${done ? "done" : ""}">
-      <input class="task-check" type="checkbox" id="chk-${esc(t.id)}" data-id="${esc(t.id)}" ${done ? "checked" : ""} aria-label="${done ? "Mark not done" : "Mark complete"}: ${esc(t.title)}">
+      ${lead}
       <div class="task-main">
-        <label class="task-title" for="chk-${esc(t.id)}">${esc(t.title)}${label ? `<span class="task-repeat">${esc(label)}</span>` : ""}</label>
-        <div class="task-meta">${earlier ? `<span class="chip-soft">Earlier</span> ` : ""}${esc(fmtDue(t.due))}${t.note ? " · " + esc(t.note) : ""}</div>
+        ${titleEl}${esc(t.title)}${label ? `<span class="task-repeat">${esc(label)}</span>` : ""}${titleEl.startsWith("<label") ? "</label>" : "</span>"}
+        <div class="task-meta">${proofMeta}${earlier ? `<span class="chip-soft">Earlier</span> ` : ""}${esc(fmtDue(t.due))}${t.note ? " · " + esc(t.note) : ""}</div>
       </div>
       <span class="points">+${t.points} pts</span>
-      ${canManage() ? `<div class="task-actions">
-        <button class="task-action" data-edit="${esc(t.id)}" aria-label="Edit ${esc(t.title)}">Edit</button>
-        <button class="task-action delete" data-delete="${esc(t.id)}" aria-label="Delete ${esc(t.title)}">×</button>
+      ${canManage() || proofActions ? `<div class="task-actions">
+        ${proofActions}
+        ${canManage() ? `<button class="task-action" data-edit="${esc(t.id)}" aria-label="Edit ${esc(t.title)}">Edit</button>
+        <button class="task-action delete" data-delete="${esc(t.id)}" aria-label="Delete ${esc(t.title)}">×</button>` : ""}
       </div>` : ""}
     </article>`;
+  }
+
+  /** Hand-ins waiting for this person to check, as cards above the task list. */
+  function renderProofPanel() {
+    const list = C.proofToReview(state, state.deviceId);
+    $("#proof-panel").hidden = !list.length;
+    if (!list.length) return;
+    $("#proof-panel-title").textContent = `📸 Handed in (${list.length})`;
+    $("#proof-list").innerHTML = list.map((x) => {
+      const parts = [];
+      if (x.photos.length) parts.push(x.photos.length === 1 ? "1 photo" : `${x.photos.length} photos`);
+      if (x.audio) parts.push("a recording");
+      return `<article class="agreement proof pending">
+        <div><strong>${esc(x.title)}</strong></div>
+        <p class="agreement-details">${esc(memberName(x.by))} handed in ${esc(parts.join(" and ") || "their proof")} ${esc(fmtWhen(x.at))}${x.note ? `: “${esc(x.note)}”` : ""}</p>
+        <div class="task-actions"><button class="task-action accent" data-review="${esc(x.id)}">📸 Check it</button></div>
+      </article>`;
+    }).join("");
   }
 
   function missedRow(t, folded) {
@@ -410,6 +453,7 @@
   }
 
   function renderTasks() {
+    renderProofPanel();
     const { open, done, missed, folded } = C.visibleTasks(state);
     const r = R();
     $("#add-task-open").hidden = !canManage();
@@ -504,7 +548,8 @@
     "consequence-declined": "declined the consequence", "consequence-done": "finished the consequence",
     "consequence-cancelled": "let go of the consequence",
     "request-sent": "asked for", "request-approved": "approved", "request-declined": "declined",
-    "request-withdrawn": "withdrew the request", "points-deducted": "deducted"
+    "request-withdrawn": "withdrew the request", "points-deducted": "deducted",
+    "proof-sent": "handed in", "proof-approved": "approved the proof for", "proof-returned": "sent back"
   };
 
   function renderProgress(sum) {
@@ -616,6 +661,12 @@
     $("#task-until").value = rule.until || "";
     $$("#weekday-picker input").forEach((cb) => { cb.checked = (rule.days || []).includes(Number(cb.value)); });
     $("#task-note").value = task ? task.note : "";
+    $("#task-proof-photos").value = String(task && task.proof ? task.proof.photos : 0);
+    $("#task-proof-voice").checked = !!(task && task.proof && task.proof.voice);
+    const r = R();
+    $("#task-proof-hint").textContent = r.mode === "owner-pup" ? `${personName(r.pup)} hands these in from the app; the task counts (and earns its points) once you approve them. You can also send it back.`
+      : r.mode === "equal" ? "Whoever does it hands these in, and the other person checks them before it counts."
+      : "You'll add these when you finish the task. They stay on this phone.";
     syncRepeatFields();
     openDialog($("#task-dialog"));
     $("#task-title").focus();
@@ -633,7 +684,8 @@
       days: freq === "weekly" ? $$("#weekday-picker input:checked").map((cb) => Number(cb.value)) : [],
       until: $("#task-until").value || ""
     };
-    const input = { title: $("#task-title").value, due: $("#task-due").value, points: $("#task-points").value, note: $("#task-note").value, repeat };
+    const proof = { photos: Number($("#task-proof-photos").value) || 0, voice: $("#task-proof-voice").checked };
+    const input = { title: $("#task-title").value, due: $("#task-due").value, points: $("#task-points").value, note: $("#task-note").value, repeat, proof };
     const res = editingTaskId ? C.updateTask(state, editingTaskId, input, ctx()) : C.addTask(state, input, ctx());
     if (!res.ok) {
       showErrors(res.errors, { title: ["#task-title", "#err-title"], due: ["#task-due", "#err-due"], until: ["#task-until", "#err-until"], repeat: ["#task-repeat", "#err-until"], _: ["#task-title", "#err-title"] });
@@ -647,6 +699,16 @@
   });
 
   document.addEventListener("click", async (e) => {
+    const hi = e.target.closest("[data-handin]");
+    if (hi) { openHandIn(hi.dataset.handin); return; }
+    const rv = e.target.closest("[data-review]");
+    if (rv) { openReview(rv.dataset.review); return; }
+    const wd = e.target.closest("[data-withdraw]");
+    if (wd) {
+      if (!await ask("Take it back?", "What you handed in won't be checked. You can hand it in again.", "Take back")) return;
+      if (C.withdrawProof(state, wd.dataset.withdraw, ctx()).ok) { save(); renderAll(); toast("Taken back. Hand it in again when you're ready."); }
+      return;
+    }
     const edit = e.target.closest("[data-edit]");
     if (edit) { const t = state.tasks.find((x) => x.id === edit.dataset.edit && !x.deleted); if (t) openTaskDialog(t); return; }
     const fg = e.target.closest("[data-forgive]");
@@ -669,19 +731,271 @@
     }
   });
 
-  document.addEventListener("change", (e) => {
+  document.addEventListener("change", async (e) => {
     if (!e.target.matches(".task-check")) return;
     const id = e.target.dataset.id;
+    const t = state.tasks.find((x) => x.id === id && !x.deleted);
+    if (e.target.checked && t && C.needsProof(t)) {
+      // The owner can tick it, but what was handed in should be looked at first.
+      const pend = C.pendingSubmission(state, id);
+      if (pend && C.canReviewProof(state, pend, state.deviceId)) { e.target.checked = false; openReview(pend.id); return; }
+      if (!await ask("Mark done without proof?", `This task asks for ${C.proofLabel(t.proof)}. Mark it done anyway (say you saw it yourself)?`, "Mark done")) { e.target.checked = false; return; }
+    }
     if (e.target.checked) {
       const r = C.completeTask(state, id, ctx());
       if (r.ok) { playSound(); toast(r.next ? `Good job! +${r.points} pts · next one is ready 🐾` : `Good job! +${r.points} pts 🐾`); }
       else if (r.reason === "missed") toast("That task was missed, so it's locked.");
+      else if (r.reason === "proof") { openHandIn(id); }
     } else {
       const r = C.reopenTask(state, id, ctx());
       if (r.ok) toast("Task reopened");
     }
     save(); renderAll();
   });
+
+  // ------------------------------------------------------------ proof: hand in, check
+
+  const MAX_REC_MS = 180000;
+  let draft = null;          // { taskId, photos: [ids], audio: id, submitted }
+  let recording = null;      // { started, timer } while the microphone is on
+  let reviewingId = null;
+  let mediaFetch = { busy: false, failedAt: 0, failed: false };
+
+  function mediaUrl(id) { return String(callNative("mediaUrl", id) || ""); }
+
+  function openHandIn(taskId) {
+    const t = state.tasks.find((x) => x.id === taskId && !x.deleted);
+    if (!t || !C.needsProof(t)) return;
+    if (!C.canHandIn(state, t, state.deviceId)) { toast(`Only ${personName(t.assignee || R().pup)} hands this in.`); return; }
+    if (C.pendingSubmission(state, taskId)) { toast("This is already waiting to be checked."); return; }
+    const f = C.foldLedger(state.ledger);
+    if (f.failed.has(taskId)) { toast("That task was missed, so it's locked."); return; }
+    if (!draft || draft.taskId !== taskId) { discardDraft(); draft = { taskId, photos: [], audio: "", submitted: false }; }
+    $("#handin-title").textContent = t.title;
+    $("#handin-needs").textContent = `To hand in: ${C.proofLabel(t.proof)}.` + (R().mode === "solo" ? " Handing it in completes the task." : ` ${memberName(C.proofReviewer(state, { by: state.deviceId }))} checks it, then it counts.`);
+    const last = C.latestSubmission(state, taskId);
+    const back = last && last.status === "returned";
+    $("#handin-returned").hidden = !back;
+    if (back) $("#handin-returned").textContent = `↩️ Sent back by ${memberName(last.reviewedBy)}${last.reply ? `: “${last.reply}”` : "."}`;
+    $("#handin-note").value = "";
+    $("#err-handin").textContent = "";
+    renderHandIn();
+    openDialog($("#handin-dialog"));
+  }
+
+  function renderHandIn() {
+    if (!draft) return;
+    const t = state.tasks.find((x) => x.id === draft.taskId);
+    if (!t) return;
+    const need = t.proof || { photos: 0, voice: false };
+    $("#handin-nonative").hidden = !!native;
+    $("#handin-photo-block").hidden = !need.photos;
+    $("#handin-photo-count").textContent = `${draft.photos.length} of ${need.photos}${need.photos < C.LIMITS.proofPhotosMax ? ` (up to ${C.LIMITS.proofPhotosMax})` : ""}`;
+    $("#handin-photos").innerHTML = draft.photos.map((id, i) => `<div class="proof-thumb"><img src="${esc(mediaUrl(id))}" alt="Photo ${i + 1}"><button type="button" class="remove" data-drop-photo="${esc(id)}" aria-label="Remove photo ${i + 1}">×</button></div>`).join("");
+    $("#handin-photo-buttons").hidden = !native || draft.photos.length >= C.LIMITS.proofPhotosMax;
+    $("#handin-voice-block").hidden = !need.voice;
+    const box = $("#handin-voice");
+    if (recording) {
+      const secs = Math.floor((Date.now() - recording.started) / 1000);
+      box.innerHTML = `<div class="rec-live"><span class="rec-dot" aria-hidden="true"></span><span id="rec-time">Recording ${fmtSecs(secs)} / ${fmtSecs(MAX_REC_MS / 1000)}</span></div>
+        <div class="button-row"><button type="button" class="primary" id="rec-stop">⏹ Stop</button><button type="button" class="secondary" id="rec-cancel">Cancel</button></div>`;
+    } else if (draft.audio) {
+      box.innerHTML = `<audio controls preload="metadata" src="${esc(mediaUrl(draft.audio))}" aria-label="Your recording"></audio>
+        <div class="button-row"><button type="button" class="secondary" id="rec-start">🎙️ Record again</button></div>`;
+    } else {
+      box.innerHTML = native ? `<div class="button-row"><button type="button" class="secondary" id="rec-start">🎙️ Record</button></div><p class="muted tiny">Up to 3 minutes. Only kept on your phones.</p>` : "";
+    }
+    const ready = draft.photos.length >= need.photos && (!need.voice || !!draft.audio) && !recording;
+    $("#handin-submit").disabled = !ready;
+  }
+
+  function fmtSecs(n) { return `${Math.floor(n / 60)}:${String(Math.floor(n % 60)).padStart(2, "0")}`; }
+
+  /** Throw away photos/recordings made for a hand-in that wasn't sent. */
+  function discardDraft() {
+    if (draft && !draft.submitted) {
+      const ids = draft.photos.concat(draft.audio ? [draft.audio] : []);
+      if (ids.length) callNative("deleteMedia", JSON.stringify(ids));
+    }
+    draft = null;
+  }
+
+  function stopRecordingUi() {
+    if (recording) clearInterval(recording.timer);
+    recording = null;
+  }
+
+  $("#handin-camera").addEventListener("click", () => callNative("takeProofPhoto", "camera"));
+  $("#handin-gallery").addEventListener("click", () => callNative("takeProofPhoto", "gallery"));
+  $("#handin-dialog").addEventListener("click", (e) => {
+    const drop = e.target.closest("[data-drop-photo]");
+    if (drop && draft) {
+      draft.photos = draft.photos.filter((x) => x !== drop.dataset.dropPhoto);
+      callNative("deleteMedia", JSON.stringify([drop.dataset.dropPhoto]));
+      renderHandIn(); return;
+    }
+    if (e.target.closest("#rec-start")) { callNative("startRecording"); return; }
+    if (e.target.closest("#rec-stop")) { callNative("stopRecording"); return; }
+    if (e.target.closest("#rec-cancel")) { callNative("cancelRecording"); stopRecordingUi(); renderHandIn(); }
+  });
+  $("#handin-dialog").addEventListener("close", () => {
+    if ($("#handin-dialog").open) return;
+    if (recording) { callNative("cancelRecording"); stopRecordingUi(); }
+    discardDraft();
+  });
+  $("#handin-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!draft) return;
+    const res = C.submitProof(state, draft.taskId, { photos: draft.photos, audio: draft.audio, note: $("#handin-note").value }, ctx());
+    if (!res.ok) { $("#err-handin").textContent = res.errors[0].message; return; }
+    draft.submitted = true;
+    $("#handin-dialog").close();
+    save(); renderAll();
+    if (res.completed) { playSound(); toast(`Good job! +${res.points} pts 🐾`); }
+    else toast(`📸 Handed in! ${memberName(C.proofReviewer(state, res.submission))} will check it.`);
+  });
+
+  function onProofPhoto(data) {
+    if (!data.ok) { if (data.error) toast(String(data.error).slice(0, 120)); return; }
+    const id = String(data.id || "");
+    if (!draft || draft.photos.length >= C.LIMITS.proofPhotosMax) { callNative("deleteMedia", JSON.stringify([id])); return; }
+    draft.photos.push(id);
+    renderHandIn();
+  }
+
+  function onRecording(data) {
+    if (data.state === "started") {
+      if (!draft) { callNative("cancelRecording"); return; }
+      stopRecordingUi();
+      recording = { started: Date.now(), timer: setInterval(() => {
+        const el = $("#rec-time");
+        if (el && recording) el.textContent = `Recording ${fmtSecs((Date.now() - recording.started) / 1000)} / ${fmtSecs(MAX_REC_MS / 1000)}`;
+      }, 500) };
+      renderHandIn();
+    } else if (data.state === "stopped") {
+      stopRecordingUi(); renderHandIn();
+    } else {
+      stopRecordingUi(); renderHandIn();
+      if (data.error) toast(String(data.error).slice(0, 140));
+    }
+  }
+
+  function onProofAudio(data) {
+    stopRecordingUi();
+    if (!data.ok) { if (data.error) toast(String(data.error)); renderHandIn(); return; }
+    const id = String(data.id || "");
+    if (!draft) { callNative("deleteMedia", JSON.stringify([id])); return; }
+    if (draft.audio) callNative("deleteMedia", JSON.stringify([draft.audio]));
+    draft.audio = id;
+    renderHandIn();
+  }
+
+  function openReview(subId) {
+    const x = (state.submissions || []).find((s) => s.id === subId && !s.deleted);
+    if (!x) return;
+    reviewingId = subId;
+    $("#review-reply").value = "";
+    renderReview();
+    openDialog($("#review-dialog"));
+    fetchProofMedia(true, C.proofMediaIds([x]));
+  }
+
+  function renderReview() {
+    const x = (state.submissions || []).find((s) => s.id === reviewingId);
+    if (!x) return;
+    const t = state.tasks.find((k) => k.id === x.taskId);
+    $("#review-title").textContent = x.title;
+    $("#review-meta").textContent = `Handed in by ${memberName(x.by)} ${fmtWhen(x.at)}${t ? ` · +${t.points} pts when approved` : ""}`;
+    $("#review-note").hidden = !x.note;
+    $("#review-note").textContent = x.note ? `“${x.note}”` : "";
+    const missing = [];
+    $("#review-photos").innerHTML = x.photos.map((id, i) => {
+      const url = mediaUrl(id);
+      if (!url) { missing.push(id); return `<div class="proof-missing">Photo ${i + 1}<br>not here yet</div>`; }
+      return `<button type="button" class="proof-thumb" data-view-photo="${esc(id)}" aria-label="View photo ${i + 1} full size"><img src="${esc(url)}" alt="Photo ${i + 1}"></button>`;
+    }).join("");
+    if (x.audio) {
+      const url = mediaUrl(x.audio);
+      if (!url) missing.push(x.audio);
+      $("#review-audio").innerHTML = url ? `<audio controls preload="metadata" src="${esc(url)}" aria-label="Their recording"></audio>` : `<div class="proof-missing" style="aspect-ratio:auto;padding:14px">🎙️ Recording not here yet</div>`;
+    } else $("#review-audio").innerHTML = "";
+    const canAnswer = x.status === "pending" && C.canReviewProof(state, x, state.deviceId);
+    $("#review-answer").hidden = !canAnswer;
+    let status = "";
+    if (missing.length) {
+      status = mediaFetch.busy ? `Getting it from ${memberName(x.by)}'s phone…`
+        : mediaFetch.failed ? `Couldn't reach ${memberName(x.by)}'s phone. Both phones need to be on the same Wi-Fi with the app open (or Live notifications on). It'll try again.`
+        : `Getting it from ${memberName(x.by)}'s phone…`;
+    }
+    if (!canAnswer) {
+      const label = x.status === "approved" ? "✅ Approved" : x.status === "returned" ? "↩️ Sent back" : x.status === "withdrawn" ? "Taken back" : "";
+      status = [label + (x.reply ? `: “${x.reply}”` : ""), status].filter(Boolean).join(" · ");
+    }
+    $("#review-status").textContent = status;
+    $("#review-approve").textContent = t ? `✅ Approve (+${t.points} pts)` : "✅ Approve";
+  }
+
+  /** Get the photos/recordings of hand-ins waiting for this person from the partner's phone. */
+  function fetchProofMedia(force, extra) {
+    if (!native || !state.partner || mediaFetch.busy) return;
+    if (!force && mediaFetch.failed && Date.now() - mediaFetch.failedAt < 60000) return;
+    const ids = C.proofMediaIds(C.proofToReview(state, state.deviceId)).concat(extra || []);
+    if (!ids.length) return;
+    const missing = nativeJson("missingMedia", JSON.stringify(ids)) || [];
+    if (!missing.length) return;
+    if (callNative("fetchMedia", JSON.stringify(missing))) mediaFetch.busy = true;
+    else { mediaFetch.failed = true; mediaFetch.failedAt = Date.now(); }
+    if (reviewingId) renderReview();
+  }
+
+  function reviewMediaIds() {
+    const x = (state.submissions || []).find((s) => s.id === reviewingId);
+    return x ? C.proofMediaIds([x]) : [];
+  }
+
+  function onMediaReady(data) {
+    mediaFetch.busy = false;
+    mediaFetch.failed = !data.ok || (Array.isArray(data.missing) && data.missing.length > 0);
+    if (mediaFetch.failed) mediaFetch.failedAt = Date.now();
+    if (reviewingId && $("#review-dialog").open) {
+      renderReview();
+      // Still looking at it: try again in a little while (the partner may just be opening the app).
+      if (mediaFetch.failed) setTimeout(() => { if (reviewingId && $("#review-dialog").open) fetchProofMedia(true, reviewMediaIds()); }, 15000);
+    }
+  }
+
+  function answerProof(approve) {
+    const x = (state.submissions || []).find((s) => s.id === reviewingId);
+    if (!x) return;
+    const res = C.reviewProof(state, x.id, approve, { reply: $("#review-reply").value }, ctx());
+    if (!res.ok) { toast(res.errors[0].message); return; }
+    $("#review-dialog").close();
+    save(); renderAll();
+    if (approve) { playSound(); toast(`✅ Approved: ${x.title}${res.points ? ` (+${res.points} pts for ${memberName(x.by)})` : ""}`); }
+    else toast(`↩️ Sent back to ${memberName(x.by)}`);
+  }
+
+  $("#review-form").addEventListener("submit", (e) => { e.preventDefault(); answerProof(true); });
+  $("#review-return").addEventListener("click", async () => {
+    if (!$("#review-reply").value.trim() && !await ask("Send it back?", "They can hand it in again. A short message about what to change helps.", "Send back")) return;
+    answerProof(false);
+  });
+  // "close" arrives a moment later: if the dialog was opened again meanwhile, keep what it shows.
+  $("#review-dialog").addEventListener("close", () => { if (!$("#review-dialog").open) reviewingId = null; });
+  $("#review-photos").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-view-photo]");
+    if (!b) return;
+    $("#photo-viewer-img").src = mediaUrl(b.dataset.viewPhoto);
+    openDialog($("#photo-viewer"));
+  });
+  $("#photo-viewer").addEventListener("close", () => { $("#photo-viewer-img").removeAttribute("src"); });
+
+  /** Let go of proof files nothing needs any more (kept 30 days after they were checked). */
+  function pruneProofMedia() {
+    if (!native) return;
+    const keep = C.proofKeepIds(state, Date.now()).concat(draft ? draft.photos.concat(draft.audio ? [draft.audio] : []) : []);
+    callNative("pruneMedia", JSON.stringify(keep));
+  }
 
   // ------------------------------------------------------------ rewards
 
@@ -1376,7 +1690,9 @@
   function refreshSyncStatus() {
     const s = nativeJson("getSyncStatus");
     syncStatus = s || { paired: false };
-    if (!syncStatus.paired && state.partner) { C.forgetPartner(state, Date.now()); persist(); fillSettingsForm(); }
+    // Only a clear "not paired" from Android drops the partner; an empty answer (say while the page is still
+    // starting) must never unlink anyone or unlock their roles.
+    if (s && s.paired === false && state.partner) { C.forgetPartner(state, Date.now()); persist(); fillSettingsForm(); }
     if (syncStatus.pairing && !pairing) pairing = { code: syncStatus.code, addresses: syncStatus.addresses || [], port: syncStatus.port, expiresAt: syncStatus.expiresAt };
     if (!syncStatus.pairing) pairing = null;
     renderTogether(); renderHeader(C.summary(state, Date.now()));
@@ -1513,9 +1829,12 @@
     if (!v.ok) return { ok: false, error: v.errors[0] };
     if (state.partner && v.from !== state.partner.deviceId) return { ok: false, error: "unknown-device" };
     const before = { alert: (C.partnerAlert(state, Date.now()) || {}).id, notes: new Set(state.notes.map((n) => n.id)), consequences: new Set(state.consequences.map((q) => q.id)),
-      requests: new Map(state.requests.map((q) => [q.id, q.status])), ledger: new Set(state.ledger.map((x) => x.id)) };
+      requests: new Map(state.requests.map((q) => [q.id, q.status])), ledger: new Set(state.ledger.map((x) => x.id)),
+      subs: new Map((state.submissions || []).map((x) => [x.id, x.status])) };
     C.applyMerge(state, C.mergeShared(state, v.data), Date.now());
     announceIncoming(before, opts || {});
+    fetchProofMedia(false);
+    if (reviewingId && $("#review-dialog").open) renderReview();
     const pm = state.members[v.from];
     if (pm && state.partner && (pm.name !== state.partner.name || pm.role !== state.partner.role)) { state.partner.name = pm.name; state.partner.role = pm.role; }
     save({ noSync: true }); renderAll();
@@ -1537,6 +1856,15 @@
     if (asked.length) { playSound("chime"); toast(`🙋 ${memberName(asked[asked.length - 1].by)} asked: ${C.requestLabel(asked[asked.length - 1])}`); return; }
     const answered = state.requests.filter((q) => !q.deleted && q.by === state.deviceId && before.requests.get(q.id) === "pending" && (q.status === "approved" || q.status === "declined"));
     if (answered.length) { const q = answered[answered.length - 1]; playSound("chime"); toast(`${q.status === "approved" ? "✅ Approved" : "Declined"}: ${C.requestLabel(q)}`); return; }
+    const handedIn = (state.submissions || []).filter((x) => !x.deleted && x.status === "pending" && !before.subs.has(x.id) && C.canReviewProof(state, x, state.deviceId));
+    if (handedIn.length) { const x = handedIn[handedIn.length - 1]; playSound("chime"); buzz(1); toast(`📸 ${memberName(x.by)} handed in: ${x.title}`); return; }
+    const checked = (state.submissions || []).filter((x) => !x.deleted && x.by === state.deviceId && before.subs.get(x.id) === "pending" && (x.status === "approved" || x.status === "returned"));
+    if (checked.length) {
+      const x = checked[checked.length - 1];
+      playSound("chime");
+      toast(x.status === "approved" ? `✅ ${memberName(x.reviewedBy)} approved: ${x.title}${x.reply ? ` · “${x.reply}”` : ""}` : `↩️ Sent back: ${x.title}${x.reply ? ` · “${x.reply}”` : ""}`);
+      return;
+    }
     const missedNow = state.ledger.filter((x) => x.type === "miss" && !before.ledger.has(x.id) && C.foldLedger(state.ledger).failed.get(x.taskId) === x);
     if (missedNow.length) { announceMissed(missedNow); return; }
     const taken = state.ledger.filter((x) => x.id.startsWith("l-d-") && x.for === state.deviceId && !before.ledger.has(x.id));
@@ -1559,8 +1887,9 @@
 
   /** Record tasks missed under a "missed tasks" agreement (a minute after their deadline). */
   function checkMissed() {
+    const n = state.ledger.length;
     const missed = C.processMissed(state, ctx());
-    if (!missed.length) return;
+    if (!missed.length) { if (state.ledger.length !== n) { save(); renderAll(); } return; } // an on-time hand-in cancelled a miss
     save(); renderAll();
     announceMissed(missed);
   }
@@ -1587,7 +1916,7 @@
     switch (type) {
       case "resume":
         takeInbox();
-        applyPendingActions(); checkMissed(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync();
+        applyPendingActions(); checkMissed(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync(); fetchProofMedia(false);
         break;
       case "notificationPermission":
         renderNotifStatus(); pushReminders();
@@ -1599,6 +1928,18 @@
       case "photoPicked":
         if (data.ok) setPhoto(String(data.dataUrl || ""));
         else if (data.error) toast(String(data.error).slice(0, 120));
+        break;
+      case "proofPhoto":
+        onProofPhoto(data);
+        break;
+      case "recording":
+        onRecording(data);
+        break;
+      case "proofAudio":
+        onProofAudio(data);
+        break;
+      case "mediaReady":
+        onMediaReady(data);
         break;
       case "fileOpened":
         if (data.ok) importText(String(data.content || ""));
@@ -1651,7 +1992,7 @@
     return JSON.stringify(C.syncPayload(state, Date.now()));
   }
 
-  window.PupApp = { onNative, handleBack, handleSyncRequest };
+  window.PupApp = { onNative, handleBack, handleSyncRequest, openHandIn, openReview };
 
   // ------------------------------------------------------------ start
 
@@ -1664,6 +2005,8 @@
   checkMissed();
   renderAll();
   save({ noSync: true });
+  pruneProofMedia();
+  fetchProofMedia(false);
   if (native && state.settings.notifications && !storageGet("pup_asked_notifications")) {
     storageSet("pup_asked_notifications", "1");
     callNative("requestNotifications");

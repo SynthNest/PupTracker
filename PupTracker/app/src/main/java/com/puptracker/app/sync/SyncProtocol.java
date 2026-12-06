@@ -16,18 +16,20 @@ import java.util.Arrays;
  *
  * <pre>
  * host  → client : HELLO   = "PUP1" | nonce(16)
- * client → host  : REQUEST = type('P' pair | 'S' sync) | AES-GCM(key, body, aad = "PUP1" | type | nonce)
+ * client → host  : REQUEST = type('P' pair | 'S' sync | 'M' media) | AES-GCM(key, body, aad = "PUP1" | type | nonce)
  * host  → client : REPLY   = type | AES-GCM(key, body, aad = "PUP1R" | type | nonce)
  * </pre>
  *
  * For pairing the key is derived from the one-time code and the host's fresh nonce; the reply carries
- * a new random 256-bit shared key. For sync the shared key is used. Every frame is length-prefixed
+ * a new random 256-bit shared key. For sync the shared key is used. A media request asks for one proof
+ * file by id; the reply is its bytes, or empty when this phone doesn't have it. Every frame is length-prefixed
  * and size-limited. Any failure simply closes the connection without revealing why.
  */
 public final class SyncProtocol {
     public static final byte[] MAGIC = "PUP1".getBytes(StandardCharsets.US_ASCII);
     public static final byte TYPE_PAIR = 'P';
     public static final byte TYPE_SYNC = 'S';
+    public static final byte TYPE_MEDIA = 'M';
     public static final int MAX_FRAME = 16 * 1024 * 1024;
 
     private SyncProtocol() {}
@@ -44,6 +46,8 @@ public final class SyncProtocol {
         String onPaired(byte[] key, String clientInfoJson) throws Exception;
         /** The partner sent its data: merge and return our merged payload JSON. */
         String onSync(String payloadJson) throws Exception;
+        /** The partner asks for a proof photo or recording: its bytes, or null when we don't have it. */
+        byte[] onMedia(String id);
     }
 
     public static final class PairResult {
@@ -124,6 +128,14 @@ public final class SyncProtocol {
             byte[] payload = SyncCrypto.decrypt(key, blob, requestAad(type, nonce));
             String reply = host.onSync(new String(payload, StandardCharsets.UTF_8));
             writeFrame(out, typed(type, SyncCrypto.encrypt(key, reply.getBytes(StandardCharsets.UTF_8), replyAad(type, nonce), random)));
+        } else if (type == TYPE_MEDIA) {
+            byte[] key = host.sharedKey();
+            if (key == null) throw new ProtocolException("not paired");
+            String id = new String(SyncCrypto.decrypt(key, blob, requestAad(type, nonce)), StandardCharsets.UTF_8);
+            if (!ProofFiles.validId(id)) throw new ProtocolException("bad media id");
+            byte[] data = host.onMedia(id);
+            if (data == null || data.length > MAX_FRAME - 64) data = new byte[0];
+            writeFrame(out, typed(type, SyncCrypto.encrypt(key, data, replyAad(type, nonce), random)));
         } else {
             throw new ProtocolException("unknown request");
         }
@@ -166,5 +178,15 @@ public final class SyncProtocol {
         byte[] blob = SyncCrypto.encrypt(key, payloadJson.getBytes(StandardCharsets.UTF_8), requestAad(TYPE_SYNC, nonce), random);
         writeFrame(out, typed(TYPE_SYNC, blob));
         return new String(readReply(in, TYPE_SYNC, key, nonce), StandardCharsets.UTF_8);
+    }
+
+    /** Ask the partner for one proof file. Returns its bytes, or null when the partner doesn't have it. */
+    public static byte[] fetchMedia(InputStream in, OutputStream out, byte[] key, String id, SecureRandom random) throws IOException, GeneralSecurityException {
+        if (!ProofFiles.validId(id)) throw new ProtocolException("bad media id");
+        byte[] nonce = readHello(in);
+        byte[] blob = SyncCrypto.encrypt(key, id.getBytes(StandardCharsets.UTF_8), requestAad(TYPE_MEDIA, nonce), random);
+        writeFrame(out, typed(TYPE_MEDIA, blob));
+        byte[] data = readReply(in, TYPE_MEDIA, key, nonce);
+        return data.length == 0 ? null : data;
     }
 }

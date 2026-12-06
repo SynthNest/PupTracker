@@ -1181,13 +1181,13 @@ test("live alerts: what this phone did for the partner in the last day, once eac
   assert.equal(walks.length, 1);
 });
 
-test("sync format v4: older and newer partners get a clear message", () => {
+test("sync format v5: older and newer partners get a clear message", () => {
   const { a } = linked();
   const p = JSON.parse(JSON.stringify(C.syncPayload(a, 1)));
   p.from = "d-b";
   assert.ok(C.validateSyncPayload(p).ok);
-  assert.match(C.validateSyncPayload({ ...p, format: "pup-tracker-sync-v3" }).errors[0], /older version/);
-  assert.match(C.validateSyncPayload({ ...p, format: "pup-tracker-sync-v5" }).errors[0], /newer version/);
+  assert.match(C.validateSyncPayload({ ...p, format: "pup-tracker-sync-v4" }).errors[0], /older version/);
+  assert.match(C.validateSyncPayload({ ...p, format: "pup-tracker-sync-v6" }).errors[0], /newer version/);
 });
 
 // ------------------------------------------------------------ countdown reminders and missed tasks (v1.7)
@@ -1318,4 +1318,139 @@ test("missed tasks: excused while paused or after a yellow/red check-in; withdra
   C.saveAgreement(solo, null, { kind: "missed", title: "Keep me honest", points: 2 }, ctx("2026-03-01T09:01"));
   addT(solo, { title: "Stretch", due: "2026-03-01T12:00", points: 4 }, "2026-03-01T09:02");
   assert.equal(C.processMissed(solo, ctx("2026-03-01T12:01")).length, 1);
+});
+
+// ------------------------------------------------------------ proof: photos and voice recordings (v1.8)
+
+const PH = (n) => "ph-photo" + String(n).padStart(6, "0");
+const AU = "au-voice000001";
+
+test("proof: the pup hands in photos and a recording; the owner approves and the points arrive", () => {
+  const { owner, pup } = ownerPup();
+  const t = C.addTask(owner, { ...task("Tidy the room"), proof: { photos: 2, voice: true } }, O("2026-03-01T10:00")).task;
+  assert.deepEqual(t.proof, { photos: 2, voice: true });
+  assert.equal(C.proofLabel(t.proof), "2 photos + a voice recording");
+  syncBoth(owner, pup, at("2026-03-01T10:01"));
+  // The pup can't just tick it, and the reminders have no "Done" button.
+  assert.equal(C.completeTask(pup, t.id, P("2026-03-01T11:00")).reason, "proof");
+  assert.ok(C.computeReminders(pup, at("2026-03-01T12:00")).filter((x) => x.task === t.id).every((x) => x.proof));
+  // Everything asked for has to be there.
+  assert.match(C.submitProof(pup, t.id, { photos: [PH(1)] }, P("2026-03-01T11:00")).errors[0].message, /one more photo/);
+  assert.match(C.submitProof(pup, t.id, { photos: [PH(1), PH(2)] }, P("2026-03-01T11:00")).errors[0].message, /voice/);
+  assert.equal(C.submitProof(owner, t.id, { photos: [PH(1), PH(2)], audio: AU }, O("2026-03-01T11:00")).ok, false, "the owner doesn't hand in");
+  const r = C.submitProof(pup, t.id, { photos: [PH(1), PH(2), "../etc"], audio: AU, note: "All done!" }, P("2026-03-01T11:00"));
+  assert.ok(r.ok);
+  assert.equal(r.completed, false);
+  assert.deepEqual(r.submission.photos, [PH(1), PH(2)], "only proper file ids");
+  assert.equal(C.submitProof(pup, t.id, { photos: [PH(3), PH(4)], audio: AU }, P("2026-03-01T11:01")).ok, false, "one at a time");
+  // Handed in: no more nudges, and the owner is told.
+  assert.equal(C.computeReminders(pup, at("2026-03-01T11:02")).filter((x) => x.task === t.id).length, 0);
+  const alert = C.alertsFor(pup, "d-a", at("2026-03-01T11:02")).find((x) => x.kind === "proof");
+  assert.match(alert.title, /handed in a task/);
+  syncBoth(owner, pup, at("2026-03-01T11:03"));
+  const waiting = C.proofToReview(owner, "d-a");
+  assert.equal(waiting.length, 1);
+  assert.deepEqual(C.proofMediaIds(waiting), [PH(1), PH(2), AU]);
+  assert.equal(C.proofToReview(pup, "d-b").length, 0, "the pup can't approve their own");
+  assert.equal(C.reviewProof(pup, waiting[0].id, true, {}, P("2026-03-01T11:04")).ok, false);
+  const ok = C.reviewProof(owner, waiting[0].id, true, { reply: "Good pup" }, O("2026-03-01T11:05"));
+  assert.ok(ok.ok);
+  assert.equal(ok.points, 10);
+  syncBoth(owner, pup, at("2026-03-01T11:06"));
+  assert.equal(C.foldLedger(pup.ledger, "d-b").balance, 10);
+  assert.ok(C.isDone(pup, t.id));
+  assert.equal(C.latestSubmission(pup, t.id).status, "approved");
+  const back = C.alertsFor(owner, "d-b", at("2026-03-01T11:07")).find((x) => x.kind === "proof-answer");
+  assert.match(back.title, /approved your proof/);
+  assert.match(back.text, /Good pup/);
+  // Files are kept while recent, then let go.
+  assert.ok(C.proofKeepIds(pup, at("2026-03-02T00:00")).includes(AU));
+  assert.equal(C.proofKeepIds(pup, at("2026-04-15T00:00")).length, 0);
+  assert.ok(C.validateData(JSON.parse(C.serializeState(pup))).ok);
+});
+
+test("proof: sent back with a reason, handed in again; withdrawing; the owner may tick it directly", () => {
+  const { owner, pup } = ownerPup();
+  const t = C.addTask(owner, { ...task("Affirmations"), proof: { photos: 0, voice: true } }, O("2026-03-01T10:00")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:01"));
+  const s1 = C.submitProof(pup, t.id, { audio: AU }, P("2026-03-01T10:02")).submission;
+  syncBoth(owner, pup, at("2026-03-01T10:03"));
+  assert.ok(C.reviewProof(owner, s1.id, false, { reply: "Say all three, slowly" }, O("2026-03-01T10:04")).ok);
+  syncBoth(owner, pup, at("2026-03-01T10:05"));
+  assert.equal(C.latestSubmission(pup, t.id).status, "returned");
+  assert.equal(C.latestSubmission(pup, t.id).reply, "Say all three, slowly");
+  assert.ok(!C.isDone(pup, t.id));
+  assert.match(C.alertsFor(owner, "d-b", at("2026-03-01T10:06")).find((x) => x.kind === "proof-answer").title, /sent a task back/);
+  const s2 = C.submitProof(pup, t.id, { audio: "au-voice000002" }, P("2026-03-01T10:07")).submission;
+  assert.ok(C.withdrawProof(pup, s2.id, P("2026-03-01T10:08")).ok);
+  assert.equal(C.withdrawProof(owner, s2.id, O("2026-03-01T10:08")).ok, false);
+  const s3 = C.submitProof(pup, t.id, { audio: "au-voice000003" }, P("2026-03-01T10:09")).submission;
+  syncBoth(owner, pup, at("2026-03-01T10:10"));
+  // The owner saw it in person: ticking it approves what was handed in.
+  assert.ok(C.completeTask(owner, t.id, O("2026-03-01T10:11")).ok);
+  assert.equal(owner.submissions.find((x) => x.id === s3.id).status, "approved");
+  syncBoth(owner, pup, at("2026-03-01T10:12"));
+  assert.equal(C.foldLedger(pup.ledger, "d-b").balance, 10);
+  assert.equal(C.reviewProof(owner, s3.id, true, {}, O("2026-03-01T10:13")).ok, false, "already checked");
+});
+
+test("proof: on your own, handing in completes the task; as equals the other person checks", () => {
+  const solo = emptyState();
+  const t = addT(solo, { title: "Clean desk", due: "2026-03-01T20:00", points: 5, proof: { photos: 1, voice: false } });
+  assert.equal(C.completeTask(solo, t.id, ctx("2026-03-01T10:00")).reason, "proof");
+  const r = C.submitProof(solo, t.id, { photos: [PH(1)] }, ctx("2026-03-01T10:00"));
+  assert.ok(r.ok && r.completed);
+  assert.equal(C.foldLedger(solo.ledger).balance, 5);
+
+  const { a, b } = linked();
+  const e = C.addTask(a, { ...task("Water plants"), proof: { photos: 1, voice: false } }, as("d-a", "2026-03-01T10:00")).task;
+  syncBoth(a, b, at("2026-03-01T10:01"));
+  const sub = C.submitProof(b, e.id, { photos: [PH(1)] }, as("d-b", "2026-03-01T10:02")).submission;
+  assert.equal(C.reviewProof(b, sub.id, true, {}, as("d-b", "2026-03-01T10:03")).ok, false, "not your own");
+  syncBoth(a, b, at("2026-03-01T10:04"));
+  assert.ok(C.reviewProof(a, sub.id, true, {}, as("d-a", "2026-03-01T10:05")).ok);
+  syncBoth(a, b, at("2026-03-01T10:06"));
+  assert.equal(C.foldLedger(b.ledger, "d-b").balance, 10, "the points are for whoever did it");
+});
+
+test("proof: handed in by the deadline is never missed, even if the other phone recorded a miss first", () => {
+  const { owner, pup } = missedSetup();
+  const t = C.addTask(owner, { ...task("Make the bed"), proof: { photos: 1, voice: false } }, O("2026-03-01T10:05")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:06"));
+  C.submitProof(pup, t.id, { photos: [PH(1)] }, P("2026-03-01T19:59"));
+  assert.equal(C.computeReminders(pup, at("2026-03-01T19:59")).filter((x) => x.task === t.id).length, 0, "no missed notice either");
+  // The owner's phone hasn't heard yet and records the miss.
+  assert.equal(C.processMissed(owner, O("2026-03-01T20:02")).length, 1);
+  assert.deepEqual(C.processMissed(pup, P("2026-03-01T20:02")), []);
+  syncBoth(owner, pup, at("2026-03-01T20:05"));
+  C.processMissed(owner, O("2026-03-01T20:06"));
+  C.processMissed(pup, P("2026-03-01T20:06"));
+  syncBoth(owner, pup, at("2026-03-01T20:07"));
+  for (const s of [owner, pup]) {
+    assert.ok(!C.foldLedger(s.ledger).failed.has(t.id), "the miss is cancelled");
+    assert.equal(C.foldLedger(s.ledger, "d-b").balance, 12, "no points lost");
+  }
+  const sub = C.proofToReview(owner, "d-a")[0];
+  assert.ok(C.reviewProof(owner, sub.id, true, {}, O("2026-03-01T21:00")).ok, "checked late, still fine");
+  assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 22);
+  // A task with nothing handed in is still missed as before.
+  const u = C.addTask(owner, { ...task("Fold laundry"), due: "2026-03-02T09:00", proof: { photos: 1, voice: false } }, O("2026-03-01T21:01")).task;
+  syncBoth(owner, pup, at("2026-03-01T21:02"));
+  assert.equal(C.processMissed(pup, P("2026-03-02T09:01")).length, 1);
+  assert.equal(C.submitProof(pup, u.id, { photos: [PH(9)] }, P("2026-03-02T09:02")).ok, false, "locked after a miss");
+});
+
+test("proof: settings and hand-ins are validated", () => {
+  const s = emptyState();
+  assert.equal(C.validateTaskInput({ title: "x", due: "2026-03-01T10:00", proof: { photos: 9, voice: "yes" } }).value.proof.photos, 5, "clamped from the form");
+  assert.equal(C.validateTaskInput({ title: "x", due: "2026-03-01T10:00", proof: { photos: 0, voice: false } }).value.proof, null);
+  const t = addT(s, { title: "x", due: "2026-03-01T20:00", proof: { photos: 1, voice: false } });
+  const data = JSON.parse(C.serializeState(s));
+  data.tasks.find((x) => x.id === t.id).proof = { photos: 7, voice: false };
+  assert.equal(C.validateData(data).ok, false);
+  const d2 = JSON.parse(C.serializeState(s));
+  d2.submissions = [{ id: "pf-1", taskId: t.id, title: "x", at: 1, by: DEV, photos: ["../../secret"], audio: "", note: "", status: "pending", reply: "", reviewedAt: 0, reviewedBy: "", updatedAt: 1, updatedBy: DEV, deleted: false }];
+  assert.equal(C.validateData(d2).ok, false);
+  d2.submissions[0].photos = [PH(1)];
+  assert.ok(C.validateData(d2).ok);
 });

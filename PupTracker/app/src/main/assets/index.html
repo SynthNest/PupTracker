@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; media-src 'self' file:; connect-src 'none'; base-uri 'none'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; media-src 'self' file: data:; connect-src 'none'; base-uri 'none'; object-src 'none'">
   <meta name="theme-color" content="#17111f">
   <title>Pup Tracker</title>
   <link rel="stylesheet" href="styles.css">
@@ -61,6 +61,10 @@
       <div class="panel card" id="request-panel" hidden>
         <div class="card-head"><h3 id="request-title">Requests</h3><button class="secondary small" id="request-open">🙋 Ask</button></div>
         <div class="agreement-list" id="request-list"></div>
+      </div>
+      <div class="panel card" id="proof-panel" hidden>
+        <div class="card-head"><h3 id="proof-panel-title">📸 Handed in</h3></div>
+        <div class="agreement-list" id="proof-list"></div>
       </div>
       <div class="section-head"><div><p class="eyebrow" id="tasks-eyebrow">YOUR ROUTINE</p><h2 id="tasks-title">Open tasks</h2></div><button class="primary" id="add-task-open">＋ Add task</button></div>
       <div id="task-list" class="task-list"></div>
@@ -332,10 +336,63 @@
         <p class="field-error" id="err-until" role="alert"></p>
         <fieldset id="weekday-field" hidden><legend>On these days</legend><div class="weekday-picker" id="weekday-picker"></div></fieldset>
       </div>
+      <fieldset class="proof-field">
+        <legend>Proof to hand in</legend>
+        <label for="task-proof-photos">Photos</label>
+        <select id="task-proof-photos"><option value="0">None</option><option value="1">1 photo</option><option value="2">2 photos</option><option value="3">3 photos</option><option value="4">4 photos</option><option value="5">5 photos</option></select>
+        <label class="check proof-voice" for="task-proof-voice"><input type="checkbox" id="task-proof-voice"> 🎙️ A voice recording</label>
+        <p class="muted tiny" id="task-proof-hint"></p>
+      </fieldset>
       <label for="task-note">Optional note</label>
       <textarea id="task-note" maxlength="180" placeholder="Helpful details or encouragement"></textarea>
       <div class="dialog-actions"><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="save-task">Add task</button></div>
     </form>
+  </dialog>
+
+  <!-- Hand in proof for a task -->
+  <dialog id="handin-dialog" aria-labelledby="handin-title">
+    <form method="dialog" id="handin-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">HAND IN</p><h2 id="handin-title">Task</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <p class="muted" id="handin-needs"></p>
+      <p class="returned-note" id="handin-returned" hidden></p>
+      <div id="handin-photo-block">
+        <h3 class="mini-head">Photos <span id="handin-photo-count" class="muted tiny"></span></h3>
+        <div class="proof-photos" id="handin-photos"></div>
+        <div class="button-row" id="handin-photo-buttons"><button type="button" class="secondary" id="handin-camera">📷 Take a photo</button><button type="button" class="secondary" id="handin-gallery">🖼️ Choose a photo</button></div>
+      </div>
+      <div id="handin-voice-block">
+        <h3 class="mini-head">Voice recording</h3>
+        <div id="handin-voice" class="voice-box"></div>
+      </div>
+      <p class="muted tiny" id="handin-nonative" hidden>Photos and recordings need the Pup Tracker app on Android.</p>
+      <label for="handin-note">Message (optional)</label>
+      <textarea id="handin-note" maxlength="200" placeholder="Anything you'd like to add"></textarea>
+      <p class="field-error" id="err-handin" role="alert"></p>
+      <div class="dialog-actions"><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="handin-submit">Hand in</button></div>
+    </form>
+  </dialog>
+
+  <!-- Check what was handed in -->
+  <dialog id="review-dialog" aria-labelledby="review-title">
+    <form method="dialog" id="review-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">CHECK THE PROOF</p><h2 id="review-title">Task</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <p class="muted" id="review-meta"></p>
+      <p class="proof-note" id="review-note" hidden></p>
+      <div class="proof-photos big" id="review-photos"></div>
+      <div id="review-audio" class="voice-box"></div>
+      <p class="muted tiny" id="review-status" role="status"></p>
+      <div id="review-answer">
+        <label for="review-reply">Message (optional)</label>
+        <textarea id="review-reply" maxlength="200" placeholder="e.g. Good pup! Or what to redo"></textarea>
+        <div class="dialog-actions"><button type="button" class="secondary" id="review-return">↩️ Send back</button><span class="spacer"></span><button type="submit" class="primary" id="review-approve">✅ Approve</button></div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Full-size proof photo -->
+  <dialog id="photo-viewer" class="photo-viewer" aria-label="Photo">
+    <button type="button" class="icon-button" data-close aria-label="Close">✕</button>
+    <img id="photo-viewer-img" alt="Proof photo">
   </dialog>
 
   <!-- Reward dialog -->

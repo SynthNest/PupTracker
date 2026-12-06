@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v1.7.0)
+# Pup Tracker — Android (v1.8.0)
 
 A puppy-themed routine tracker for one person or two partners. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Two phones can pair and sync directly
@@ -15,7 +15,7 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
   - The pup's phone plays the clicker, buzzes and shows who clicked. With Live notifications on, this works even while the app is closed or the phone is locked.
   - The pup can **click themselves** for a price both agreed in Agreements ("Self-click price", 0–50 points per click). On your own, self-clicks are free.
   - Nobody can be clicked while they're paused.
-- **Live notifications** (optional, in Settings): your partner's clicks, notes, requests, answers, consequences, deductions, new tasks, proposed agreements and yellow/red check-ins arrive as phone notifications, even with the app closed.
+- **Live notifications** (optional, in Settings): your partner's clicks, notes, requests, answers, consequences, deductions, new tasks, hand-ins and their answers, proposed agreements and yellow/red check-ins arrive as phone notifications, even with the app closed.
   - The phone keeps listening for the partner on the local Wi-Fi, so Android shows a small permanent "Live notifications are on" notification and it uses a little battery.
   - Works only on the same Wi-Fi. The notification text follows your privacy setting, and quiet hours make them silent (except yellow and red).
 - **Navigation:** a bar at the bottom with Tasks, Rewards, Check-in, Agreements, and More (Progress, Profile, Settings).
@@ -53,10 +53,18 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
   - Never while the pup is paused, or within a day of their yellow or red check-in: those tasks are excused and stay open.
   - The owner can **Forgive** a missed task: the points come back, and it can still be done late. Either of you can withdraw the agreement at any time. On your own, you can agree with yourself.
   - A tick made in time on one phone wins over a "missed" recorded on the other before they synced.
+- **Proof for tasks** (optional, per task): when setting up a task, ask for up to 5 **photos** and/or a **voice recording**, e.g. photos of the tidied room, or saying daily affirmations.
+  - The pup can't just tick such a task. They tap 📸 to **hand it in**: take photos with the camera (or choose them), record their voice (up to 3 minutes, with playback), add a message. **Hand in** only works once everything asked for is there.
+  - The owner is notified (also with the app closed, with Live notifications on), sees a **📸 Handed in** card on Tasks, looks at the photos full size and plays the recording, then **Approves** (the task is done and the pup gets the points) or **Sends it back** with a message, and the pup hands it in again. The pup can also take back a hand-in before it's checked.
+  - The owner can still tick a proof task directly (say they saw it done), after a confirmation.
+  - Handed in by the deadline counts as on time: it's never counted as missed, however long the check takes.
+  - On your own, handing in completes the task. As equals, the other person checks it.
+  - Photos never go to the gallery and the app never uploads anything: the files stay in the app's private storage on the pup's phone and are copied to the owner's phone directly over your Wi-Fi, encrypted. They're deleted 30 days after being checked; backups contain only the record, not the files.
+  - The microphone is only used while you're recording, and Android asks first. Leaving the app stops a recording.
 - **Reminders:**
   - Remind at the due time or up to 1 day before, with optional quiet hours.
   - Notification text can be generic (the default) or show the task title.
-  - Notifications have **Done** and **Snooze 15 min** buttons.
+  - Notifications have **Done** and **Snooze 15 min** buttons (a task that needs proof has only Snooze: it's handed in in the app).
   - Reminders are restored after a reboot or an app update.
   - Completing, editing or deleting a task cancels its old reminder.
 - **Pairing two phones (optional, in Settings):**
@@ -127,7 +135,8 @@ Some networks block devices from talking to each other, such as guest Wi-Fi with
 - Live notifications can be delayed while a phone is in deep sleep. Some phones (Samsung especially) stop background apps unless the app's Battery setting is "Unrestricted".
 - Due times follow the phone's local time. If the time zone changes, reminders move to the same local time automatically, even while the app is closed.
 - Only English is available; the UI strings are not yet set up for translation.
-- Both paired phones must run the same version. The sync format changed in 1.4, 1.6 and 1.7: a 1.7 phone refuses to sync with 1.6 or older and says so.
+- Both paired phones must run the same version. The sync format changed in 1.4, 1.6, 1.7 and 1.8: a 1.8 phone refuses to sync with 1.7 or older and says so.
+- Proof photos and recordings travel only when both phones are on the same Wi-Fi with the pup's app open (or Live notifications on). If the pup's phone can't be reached, the owner sees what was handed in as soon as it can, and the check screen keeps trying.
 - A missed task is recorded when the app runs (a minute after the deadline if it's open, otherwise the next time it opens), dated at the deadline. The "missed" notification comes on time either way.
 
 See `PHONE_TESTING.md` for installing on real phones and a test checklist, and `CLAUDE_HANDOFF_AND_TEST_PLAN.md` for the architecture, data model, security model and test results.

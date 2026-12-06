@@ -17,6 +17,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <!-- Task proof (optional): a voice recording the pup makes for a task, e.g. saying affirmations.
+         Asked only when they tap Record. Photos use the camera app or the photo picker, so no
+         camera or storage permission is needed. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-feature android:name="android.hardware.microphone" android:required="false"/>
 
     <application
         android:allowBackup="false"
@@ -40,6 +45,9 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- The camera app writes a proof photo here (app-private cache), not to the gallery. -->
+        <provider android:name=".CaptureProvider" android:authorities="${applicationId}.capture"
+            android:exported="false" android:grantUriPermissions="true"/>
         <service android:name=".LiveService" android:exported="false" android:foregroundServiceType="connectedDevice"/>
         <receiver android:name=".ReminderReceiver" android:exported="false"/>
         <receiver android:name=".ReminderActionReceiver" android:exported="false"/>

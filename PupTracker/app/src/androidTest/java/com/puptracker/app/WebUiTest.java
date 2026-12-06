@@ -444,6 +444,65 @@ public class WebUiTest {
         js("return document.querySelector('#lead-select').value === 'countdown';");
     }
 
+    @Test public void aTaskThatNeedsProofIsHandedInWithAPhotoAndARecording() throws Exception {
+        // Real files in the app's private proof folder, as the camera and the recorder would leave them.
+        Context c = ApplicationProvider.getApplicationContext();
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(40, 30, android.graphics.Bitmap.Config.ARGB_8888);
+        bmp.eraseColor(0xFF88CC99);
+        java.io.ByteArrayOutputStream jpeg = new java.io.ByteArrayOutputStream();
+        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, jpeg);
+        com.puptracker.app.sync.ProofFiles files = com.puptracker.app.sync.LanSync.proofFiles(c);
+        files.write("ph-uitest000001", jpeg.toByteArray());
+        byte[] m4a = new byte[64]; m4a[4] = 'f'; m4a[5] = 't'; m4a[6] = 'y'; m4a[7] = 'p';
+        files.write("au-uitest000001", m4a);
+        // The bridge hands photos to the page as data: URLs and says what's missing.
+        js("return AndroidBridge.mediaUrl('ph-uitest000001').startsWith('data:image/jpeg;base64,') && AndroidBridge.mediaUrl('../x') === '';");
+        js("return AndroidBridge.missingMedia(JSON.stringify(['ph-uitest000001', 'ph-notherexxx01'])) === '[\"ph-notherexxx01\"]';");
+
+        eval("(function(){ const s = JSON.parse(localStorage.getItem('pup_state_v2')); const me = s.deviceId, now = Date.now();" +
+             "PupCore.addTask(s, {title: 'Tidy the desk', due: PupCore.formatLocal(new Date(now + 3600000)), points: 6, repeat: {freq: 'none'}, proof: {photos: 1, voice: true}}, {now: now - 1000, by: me});" +
+             "localStorage.setItem('pup_state_v2', JSON.stringify(s)); location.reload(); return true; })()");
+        SystemClock.sleep(800);
+        waitForApp();
+        expectText("#task-list", "a photo + a voice recording");
+        js("return !!document.querySelector('#task-list [data-handin]') ;");
+        // Ticking isn't possible; the 📸 button opens the hand-in, which waits for everything asked for.
+        click("#task-list button[data-handin]");
+        SystemClock.sleep(300);
+        js("return document.querySelector('#handin-dialog').open && document.querySelector('#handin-submit').disabled;");
+        expectText("#handin-needs", "a photo + a voice recording");
+        eval("PupApp.onNative('proofPhoto', {ok: true, id: 'ph-uitest000001'}); true");
+        SystemClock.sleep(200);
+        js("const i = document.querySelector('#handin-photos img'); return !!i && i.src.startsWith('data:image/jpeg') && document.querySelector('#handin-submit').disabled;");
+        eval("PupApp.onNative('proofAudio', {ok: true, id: 'au-uitest000001', ms: 4000}); true");
+        SystemClock.sleep(200);
+        js("return !!document.querySelector('#handin-voice audio') && !document.querySelector('#handin-submit').disabled;");
+        type("#handin-note", "Done!");
+        click("#handin-submit");
+        SystemClock.sleep(400);
+        // On your own, handing it in completes the task.
+        js("return !document.querySelector('#handin-dialog').open;");
+        expectText("#done-list", "Tidy the desk");
+        js("const s = JSON.parse(localStorage.getItem('pup_state_v2')); const x = s.submissions[0];" +
+           "return s.submissions.length === 1 && x.status === 'approved' && x.photos[0] === 'ph-uitest000001' && x.audio === 'au-uitest000001' && x.note === 'Done!';");
+        // The files stay (they're referenced); a stray old one would be pruned.
+        assertTrue(files.has("ph-uitest000001"));
+        assertTrue(files.has("au-uitest000001"));
+    }
+
+    @Test public void theCameraCanOnlyWriteTheOneCaptureFile() throws Exception {
+        Context c = ApplicationProvider.getApplicationContext();
+        android.content.ContentResolver cr = c.getContentResolver();
+        try (android.os.ParcelFileDescriptor fd = cr.openFileDescriptor(CaptureProvider.shotUri(c), "w")) {
+            assertTrue(fd != null);
+        }
+        boolean refused = false;
+        try { cr.openFileDescriptor(android.net.Uri.parse("content://" + c.getPackageName() + ".capture/../shared_prefs/x.xml"), "r"); }
+        catch (java.io.FileNotFoundException | SecurityException e) { refused = true; }
+        assertTrue("only shot.jpg is served", refused);
+        CaptureProvider.shotFile(c).delete();
+    }
+
     @Test public void aPhoneThatIsNotReallyPairedGoesBackToJustMe() {
         // Saved data says this phone is a locked pup, but Android has no pairing: the app drops the
         // partner and the lock on load, and the role picker is back to "Just me" and usable.

@@ -65,6 +65,7 @@ public final class LanSync {
     private static final long PAIRING_TTL_MS = 10 * 60 * 1000;
     private static final int MAX_PAIRING_FAILURES = 5;
     private static final int TIMEOUT_MS = 30_000;
+    private static final int MEDIA_TIMEOUT_MS = 8_000;
     private static final Pattern ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
     private static final Pattern IPV4 = Pattern.compile("^(25[0-5]|2[0-4]\\d|1?\\d?\\d)(\\.(25[0-5]|2[0-4]\\d|1?\\d?\\d)){3}$");
 
@@ -96,6 +97,9 @@ public final class LanSync {
         this.allowLoopback = allowLoopback;
     }
 
+    /** Where proof photos and recordings live (app-private storage). */
+    public static ProofFiles proofFiles(Context c) { return new ProofFiles(new java.io.File(c.getFilesDir(), "proof")); }
+
     private SharedPreferences prefs() { return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
 
     // ----------------------------------------------------------------- status
@@ -106,7 +110,8 @@ public final class LanSync {
         JSONObject o = new JSONObject();
         try {
             SharedPreferences p = prefs();
-            boolean paired = isPaired();
+            // Whether a pairing is stored. Not isPaired(): a moment's Keystore hiccup must not look like an unlink.
+            boolean paired = p.contains("key") && p.contains("peerDeviceId");
             o.put("paired", paired);
             if (paired) {
                 o.put("peerDeviceId", p.getString("peerDeviceId", ""));
@@ -259,6 +264,55 @@ public final class LanSync {
         return true;
     }
 
+    /**
+     * Fetch proof files from the partner, one connection each, and keep the ones that check out.
+     * Reports "mediaReady" { got: [ids], missing: [ids], ok }.
+     */
+    public boolean fetchMedia(final List<String> wanted) {
+        final ProofFiles files = proofFiles(ctx);
+        final List<String> ids = new ArrayList<>();
+        for (String id : wanted) if (ProofFiles.validId(id) && !files.has(id) && !ids.contains(id) && ids.size() < 30) ids.add(id);
+        if (ids.isEmpty()) return false;
+        final byte[] key;
+        final InetAddress addr;
+        final int port;
+        synchronized (this) {
+            key = loadKey();
+            SharedPreferences p = prefs();
+            addr = parseAllowedHost(p.getString("peerHost", ""));
+            port = p.getInt("peerPort", DEFAULT_PORT);
+        }
+        if (key == null || addr == null) { if (key != null) SyncCrypto.wipe(key); return false; }
+        io.execute(() -> {
+            JSONArray got = new JSONArray(), missing = new JSONArray();
+            boolean reached = false;
+            try {
+                for (String id : ids) {
+                    if (files.has(id)) { got.put(id); continue; }
+                    // The partner answers a file request straight away (no merge), so don't wait as long as for a sync.
+                    try (Socket s = connect(addr, port, MEDIA_TIMEOUT_MS)) {
+                        byte[] data = SyncProtocol.fetchMedia(s.getInputStream(), s.getOutputStream(), key, id, random);
+                        reached = true;
+                        if (data != null && ProofFiles.looksRight(id, data)) { files.write(id, data); got.put(id); }
+                        else missing.put(id);
+                    } catch (Exception e) {
+                        Log.w(TAG, "media fetch failed: " + e.getClass().getSimpleName());
+                        missing.put(id);
+                        if (!reached) break; // the partner isn't there: don't try the rest now
+                    }
+                }
+            } finally {
+                SyncCrypto.wipe(key);
+            }
+            try {
+                JSONObject d = new JSONObject();
+                d.put("ok", reached); d.put("got", got); d.put("missing", missing);
+                listener.onSyncEvent("mediaReady", d);
+            } catch (JSONException ignored) { }
+        });
+        return true;
+    }
+
     public synchronized void unpair() {
         prefs().edit().clear().apply();
         try {
@@ -343,6 +397,7 @@ public final class LanSync {
                     prefs().edit().putLong("lastSync", System.currentTimeMillis()).putString("peerHost", remoteHost).apply();
                     return reply;
                 }
+                @Override public byte[] onMedia(String id) { return proofFiles(ctx).read(id); }
             }, random, SyncCrypto.PBKDF2_ITERATIONS);
         } catch (Exception e) {
             // Wrong code, wrong key or a stray connection: close without explanation.
@@ -424,10 +479,12 @@ public final class LanSync {
 
     // ----------------------------------------------------------------- helpers
 
-    private Socket connect(InetAddress addr, int port) throws IOException {
+    private Socket connect(InetAddress addr, int port) throws IOException { return connect(addr, port, TIMEOUT_MS); }
+
+    private Socket connect(InetAddress addr, int port, int readTimeoutMs) throws IOException {
         Socket s = new Socket();
         s.connect(new InetSocketAddress(addr, port), 6000);
-        s.setSoTimeout(TIMEOUT_MS);
+        s.setSoTimeout(readTimeoutMs);
         return s;
     }
 

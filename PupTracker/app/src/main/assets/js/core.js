@@ -24,8 +24,9 @@
   const LEGACY_BACKUP_FORMAT = "pup-tracker-backup-v1";
   // v2 (app 1.4): points belong to a person and owner/pup roles apply, so 1.3 and older can't sync with it.
   // v4 (app 1.7): missed tasks add the ledger types "miss", "excuse" and "forgive", which 1.6 rejects.
-  const SYNC_FORMAT = "pup-tracker-sync-v4";
-  const OLD_SYNC_FORMATS = ["pup-tracker-sync-v1", "pup-tracker-sync-v2", "pup-tracker-sync-v3"];
+  // v5 (app 1.8): tasks can need proof (photos, a voice recording), handed in as "submissions".
+  const SYNC_FORMAT = "pup-tracker-sync-v5";
+  const OLD_SYNC_FORMATS = ["pup-tracker-sync-v1", "pup-tracker-sync-v2", "pup-tracker-sync-v3", "pup-tracker-sync-v4"];
 
   const LIMITS = Object.freeze({
     title: 70, note: 180, name: 32, pointsMax: 100,
@@ -36,8 +37,14 @@
     agreementTitle: 70, agreementDetails: 400, agreements: 200,
     penaltyMax: 50, consequenceReason: 200, consequences: 500, openConsequences: 3,
     requestText: 200, requests: 500, openRequests: 10, deductionsPerDay: 3,
-    photo: 60000, clicks: 20, alerts: 40, alertText: 160
+    photo: 60000, clicks: 20, alerts: 40, alertText: 160,
+    proofPhotosMax: 5, proofNote: 200, submissions: 1000
   });
+  // Proof files are kept on the phones for this long after they were checked (then only the record stays).
+  const PROOF_KEEP_MS = 30 * 86400000;
+  const PROOF_STATUS = ["pending", "approved", "returned", "withdrawn"];
+  const PHOTO_ID_RE = /^ph-[A-Za-z0-9_-]{8,40}$/;
+  const AUDIO_ID_RE = /^au-[A-Za-z0-9_-]{8,40}$/;
 
   const REPEAT_FREQS = ["none", "daily", "weekdays", "weekly", "monthly"];
   const LEDGER_TYPES = ["complete", "reopen", "redeem", "adjust", "miss", "excuse", "forgive"];
@@ -304,7 +311,7 @@
     const today = dateKey(new Date(now));
     const mk = (key, title, time, points, note, freq) => {
       const due = `${today}T${time}`;
-      return { id: "t-starter-" + key, title, due, points, note, repeat: defaultRepeat(freq, due), seriesId: "s-starter-" + key, createdAt: now, updatedAt: now, updatedBy: by, deleted: false };
+      return { id: "t-starter-" + key, title, due, points, note, repeat: defaultRepeat(freq, due), proof: null, seriesId: "s-starter-" + key, createdAt: now, updatedAt: now, updatedBy: by, deleted: false };
     };
     return [
       mk("morning", "Morning routine", "08:00", 10, "Start the day gently.", "daily"),
@@ -332,6 +339,7 @@
       agreements: [],
       consequences: [],
       requests: [],
+      submissions: [],
       members: { [deviceId]: memberFromProfile(profile, defaultSettings(), now) },
       partner: null
     };
@@ -511,7 +519,19 @@
     const repeat = normalizeRepeat(input && input.repeat, due);
     if (!repeat) errors.push({ field: "repeat", message: "Repeat settings are not valid." });
     if (repeat && repeat.until && parseLocal(due) && repeat.until < due.slice(0, 10)) errors.push({ field: "until", message: "End date must be on or after the due date." });
-    return { ok: errors.length === 0, errors, value: { title, due, points, note, repeat } };
+    const rawProof = input && input.proof;
+    const proof = normalizeProof(rawProof);
+    if (strict && rawProof !== undefined && rawProof !== null && (!isObj(rawProof) || !Number.isInteger(rawProof.photos) || rawProof.photos < 0 || rawProof.photos > LIMITS.proofPhotosMax || typeof rawProof.voice !== "boolean")) {
+      errors.push({ field: "proof", message: "Proof settings are not valid." });
+    }
+    return { ok: errors.length === 0, errors, value: { title, due, points, note, repeat, proof } };
+  }
+
+  /** What a task needs handed in before it counts: { photos: how many, voice: a recording }, or null. */
+  function normalizeProof(p) {
+    if (!isObj(p)) return null;
+    const photos = clampInt(p.photos, 0, LIMITS.proofPhotosMax, 0), voice = p.voice === true;
+    return photos || voice ? { photos, voice } : null;
   }
 
   function findTask(state, id) { return state.tasks.find((t) => t.id === id && !t.deleted) || null; }
@@ -562,8 +582,12 @@
     if (folded.done.has(id)) return { ok: false, reason: "already-done" };
     // Locked once missed, unless this completion happened before the deadline (a "Done" tapped on a notification).
     if (folded.failed.has(id) && ctx.now >= folded.failed.get(id).at) return { ok: false, reason: "missed" };
+    // A task that needs proof is done when its proof is approved; only an owner can tick it straight away.
+    if (needsProof(task) && !ctx.proofOk && !canSkipProof(state, ctx.by)) return { ok: false, reason: "proof" };
+    const pend = pendingSubmission(state, id);
+    if (pend && !ctx.proofOk) closeSubmission(pend, "approved", "", ctx);
     // The points go to the pup the task is for, even when the owner ticks it on their behalf.
-    state.ledger.push({ id: newId("l"), type: "complete", taskId: id, title: task.title, points: task.points, at: ctx.now, by: ctx.by, for: task.assignee || earnerFor(state, ctx.by), due: task.due });
+    state.ledger.push({ id: newId("l"), type: "complete", taskId: id, title: task.title, points: task.points, at: ctx.now, by: ctx.by, for: task.assignee || ctx.earner || earnerFor(state, ctx.by), due: task.due });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-completed", ref: id, text: task.title });
     const next = addNextOccurrence(state, task, ctx);
     return { ok: true, next, points: task.points };
@@ -615,6 +639,7 @@
    * ledger ids are fixed per task, so both phones end up with the same result. Returns the missed entries.
    */
   function processMissed(state, ctx) {
+    settleHandIns(state, ctx);
     const a = missedAgreement(state, ctx.now);
     if (!a) return [];
     const since = agreedSince(state, a);
@@ -624,7 +649,7 @@
       .sort((x, y) => toMillis(x.due) - toMillis(y.due));
     for (const t of due) {
       const folded = foldLedger(state.ledger);
-      if (folded.done.has(t.id) || folded.handled.has(t.id)) continue;
+      if (folded.done.has(t.id) || folded.handled.has(t.id) || handedInOnTime(state, t)) continue;
       const who = missTarget(state, t);
       if (!who) continue;
       const at = toMillis(t.due) + MISS_GRACE_MS;
@@ -658,6 +683,175 @@
     state.ledger.push({ id: newId("l-fg"), type: "forgive", taskId, title: cleanText(`Forgiven: ${task.title}`, 140), points: f.points ? -f.points : 0, at: Math.max(ctx.now, f.at), by: ctx.by, for: forOf(f) });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-forgiven", ref: taskId, text: task.title });
     return { ok: true, points: -f.points };
+  }
+
+  // ------------------------------------------------------------ proof: photos / a voice recording
+
+  function needsProof(task) { return !!(task && task.proof && (task.proof.photos > 0 || task.proof.voice)); }
+
+  function proofLabel(p) {
+    if (!p) return "";
+    const parts = [];
+    if (p.photos) parts.push(p.photos === 1 ? "a photo" : `${p.photos} photos`);
+    if (p.voice) parts.push("a voice recording");
+    return parts.join(" + ");
+  }
+
+  /** Who checks a hand-in: the owner in owner/pup mode, the other person as equals, nobody on your own. */
+  function proofReviewer(state, sub) {
+    const r = roles(state);
+    if (r.mode === "owner-pup") return r.owner;
+    if (r.mode === "equal") return consentMembers(state).find((id) => id !== sub.by) || null;
+    return null;
+  }
+
+  function canReviewProof(state, sub, by) {
+    const rv = proofReviewer(state, sub);
+    return !!rv && rv === by && sub.by !== by;
+  }
+
+  /** The newest hand-in for a task (any status), or null. */
+  function latestSubmission(state, taskId) {
+    let best = null;
+    for (const x of state.submissions || []) {
+      if (x.deleted || x.taskId !== taskId) continue;
+      if (!best || x.at > best.at || (x.at === best.at && x.id > best.id)) best = x;
+    }
+    return best;
+  }
+
+  function pendingSubmission(state, taskId) {
+    const x = latestSubmission(state, taskId);
+    return x && x.status === "pending" ? x : null;
+  }
+
+  /** Handed in by the deadline (and not taken back): such a task is never counted as missed, even if it's sent back. */
+  function handedInOnTime(state, task) {
+    const limit = toMillis(task.due) + MISS_GRACE_MS;
+    return (state.submissions || []).some((x) => !x.deleted && x.taskId === task.id && x.status !== "withdrawn" && x.at <= limit);
+  }
+
+  /** Who hands in proof: the pup in owner/pup mode; otherwise anyone. */
+  function canHandIn(state, task, by) {
+    const r = roles(state);
+    return r.mode !== "owner-pup" || (task.assignee || r.pup) === by;
+  }
+
+  /** Only an owner may tick a proof task without a hand-in (say they saw it done). */
+  function canSkipProof(state, by) {
+    const r = roles(state);
+    return r.mode === "owner-pup" && r.owner === by;
+  }
+
+  function closeSubmission(sub, status, reply, ctx) {
+    sub.status = status;
+    sub.reply = cleanText(reply, LIMITS.proofNote);
+    sub.reviewedAt = ctx.now; sub.reviewedBy = ctx.by;
+    sub.updatedAt = Math.max(ctx.now, sub.updatedAt + 1); sub.updatedBy = ctx.by;
+  }
+
+  /**
+   * Hand in proof for a task: photo ids and/or a recording id (the files stay on this phone and are fetched
+   * by the partner's phone over the paired Wi-Fi link). It then waits for the owner (or, as equals, the
+   * other person) to approve it. On your own, handing it in completes the task.
+   */
+  function submitProof(state, taskId, input, ctx) {
+    const no = (message) => ({ ok: false, errors: [{ field: "_", message }] });
+    const task = findTask(state, taskId);
+    if (!task) return no("That task is gone.");
+    if (!needsProof(task)) return no("This task doesn't need proof.");
+    if (!canHandIn(state, task, ctx.by)) return no("The pup hands in proof for their own tasks.");
+    const folded = foldLedger(state.ledger);
+    if (folded.done.has(taskId)) return no("This task is already done.");
+    if (folded.failed.has(taskId)) return no("This task was missed, so it's locked.");
+    if (pendingSubmission(state, taskId)) return no("This is already waiting to be checked.");
+    const i = input || {};
+    const photos = Array.from(new Set((Array.isArray(i.photos) ? i.photos : []).filter((x) => typeof x === "string" && PHOTO_ID_RE.test(x))));
+    if (photos.length > LIMITS.proofPhotosMax) return no(`Up to ${LIMITS.proofPhotosMax} photos.`);
+    const audio = typeof i.audio === "string" && AUDIO_ID_RE.test(i.audio) ? i.audio : "";
+    const short = task.proof.photos - photos.length;
+    if (short > 0) return no(short === 1 ? "Add one more photo." : `Add ${short} more photos.`);
+    if (task.proof.voice && !audio) return no("Record your voice message first.");
+    const sub = {
+      id: newId("pf"), taskId, title: task.title, at: ctx.now, by: ctx.by, photos, audio, note: cleanText(i.note, LIMITS.proofNote),
+      status: "pending", reply: "", reviewedAt: 0, reviewedBy: "", updatedAt: ctx.now, updatedBy: ctx.by, deleted: false
+    };
+    state.submissions = trimNewest((state.submissions || []).concat([sub]), LIMITS.submissions);
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "proof-sent", ref: taskId, text: task.title });
+    if (!proofReviewer(state, sub)) {
+      closeSubmission(sub, "approved", "", ctx);
+      const c = completeTask(state, taskId, { ...ctx, proofOk: true });
+      return { ok: true, submission: sub, completed: c.ok, points: c.points, next: c.next };
+    }
+    return { ok: true, submission: sub, completed: false };
+  }
+
+  /** The owner (or other person) approves a hand-in, which completes the task and gives the points, or sends it back. */
+  function reviewProof(state, subId, approve, input, ctx) {
+    const no = (message) => ({ ok: false, errors: [{ field: "_", message }] });
+    const sub = (state.submissions || []).find((x) => x.id === subId && !x.deleted);
+    if (!sub || sub.status !== "pending") return no("This has already been checked.");
+    if (!canReviewProof(state, sub, ctx.by)) return no(roles(state).mode === "owner-pup" ? "Only the owner checks proof." : "The other person checks your proof.");
+    let points = 0, next = null;
+    if (approve) {
+      const task = findTask(state, sub.taskId);
+      if (!task) return no("That task was deleted.");
+      settleHandIns(state, ctx);
+      if (!foldLedger(state.ledger).done.has(task.id)) {
+        // As equals the points go to whoever did the task, not the person checking it.
+        const c = completeTask(state, task.id, { ...ctx, proofOk: true, earner: roles(state).mode === "owner-pup" ? undefined : sub.by });
+        if (!c.ok) return no(c.reason === "missed" ? "This task was missed, so it's locked. Forgive it first." : "This task can't be completed right now.");
+        points = c.points; next = c.next;
+      }
+    }
+    closeSubmission(sub, approve ? "approved" : "returned", (input || {}).reply, ctx);
+    addActivity(state, { at: ctx.now, by: ctx.by, type: approve ? "proof-approved" : "proof-returned", ref: sub.taskId, text: sub.title });
+    return { ok: true, submission: sub, points, next };
+  }
+
+  /** Take back a hand-in that hasn't been checked yet (to redo it). */
+  function withdrawProof(state, subId, ctx) {
+    const sub = (state.submissions || []).find((x) => x.id === subId && !x.deleted);
+    if (!sub || sub.by !== ctx.by || sub.status !== "pending") return { ok: false };
+    closeSubmission(sub, "withdrawn", "", ctx);
+    sub.reviewedAt = 0; sub.reviewedBy = "";
+    return { ok: true, submission: sub };
+  }
+
+  /** Hand-ins waiting for this person to check, oldest first. */
+  function proofToReview(state, by) {
+    return (state.submissions || []).filter((x) => !x.deleted && x.status === "pending" && canReviewProof(state, x, by) && findTask(state, x.taskId))
+      .sort((a, b) => a.at - b.at);
+  }
+
+  /** Photo and recording ids worth keeping: hand-ins still waiting, or checked within the last 30 days. */
+  function proofKeepIds(state, now) {
+    const out = [];
+    for (const x of state.submissions || []) {
+      if (x.deleted || (x.status !== "pending" && (x.reviewedAt || x.updatedAt) < now - PROOF_KEEP_MS)) continue;
+      out.push(...x.photos); if (x.audio) out.push(x.audio);
+    }
+    return out;
+  }
+
+  /** Ids of the files a set of hand-ins refers to. */
+  function proofMediaIds(subs) {
+    const out = [];
+    for (const x of subs) { out.push(...x.photos); if (x.audio) out.push(x.audio); }
+    return out;
+  }
+
+  /**
+   * A miss recorded on one phone before it heard about an on-time hand-in from the other is cancelled with an
+   * excuse (fixed id, so both phones agree): the points come back and the hand-in can be checked as normal.
+   */
+  function settleHandIns(state, ctx) {
+    const folded = foldLedger(state.ledger);
+    for (const [taskId, miss] of folded.failed) {
+      const t = state.tasks.find((x) => x.id === taskId);
+      if (!t || !handedInOnTime(state, t) || state.ledger.some((e) => e.id === "l-exc-" + taskId)) continue;
+      state.ledger.push({ id: "l-exc-" + taskId, type: "excuse", taskId, title: cleanText(`Handed in on time: ${t.title}`, 140), points: 0, at: miss.at, by: ctx.by, for: forOf(miss), due: t.due });
+    }
   }
 
   /** Undo a completion. The next occurrence of a routine (if any) is kept. */
@@ -781,6 +975,9 @@
     for (const t of open) {
       const dueMs = toMillis(t.due);
       if (!Number.isFinite(dueMs) || dueMs + MISS_GRACE_MS <= now) continue;
+      // Handed in and waiting to be checked: no more nudges for it.
+      if (pendingSubmission(state, t.id)) continue;
+      const proof = needsProof(t);
       const who = missTarget(state, t);
       // The person doing the task gets the countdown; an owner gets a single reminder when the pup's task is due.
       const forOther = r.mode === "owner-pup" && who !== state.deviceId;
@@ -797,6 +994,8 @@
         const who2 = forOther ? memberNameOf(state, who) : "";
         out.push({
           id: off === 0 || !s.countdown ? t.id : `${t.id}_${off}`, task: t.id,
+          // A "Done" button can't hand in proof, so such reminders don't get one.
+          ...(proof ? { proof: true } : {}),
           at,
           title: detailed ? t.title : "Pup Tracker",
           text: detailed
@@ -805,7 +1004,7 @@
         });
       }
       // With a missed-task agreement: say so a minute after the deadline (the app records it when it next runs).
-      if (missed && who && dueMs >= since && !missExcused(state, who, dueMs + MISS_GRACE_MS, now)) {
+      if (missed && who && dueMs >= since && !missExcused(state, who, dueMs + MISS_GRACE_MS, now) && !handedInOnTime(state, t)) {
         const pts = missed.points;
         out.push({
           id: `${t.id}_miss`, task: t.id, kind: "missed", at: dueMs + MISS_GRACE_MS,
@@ -1140,6 +1339,13 @@
         else if (forOf(e) === me) add("x:" + e.id, e.at, "missed", `⏰ ${name} missed a task`, title + pts);
       }
       if (e.id.startsWith("l-d-") && e.by === me && forOf(e) === toId) add("d:" + e.id, e.at, "deduction", `➖ ${name} took ${Math.abs(e.points)} pts`, String(e.title || "").replace(/^➖\s*/, ""));
+    }
+    for (const x of state.submissions || []) {
+      if (x.deleted) continue;
+      if (x.by === me && x.status === "pending" && proofReviewer(state, x) === toId) add("pf:" + x.id, x.at, "proof", `📸 ${name} handed in a task`, `${x.title} — tap to check it`);
+      if (x.by === toId && x.reviewedBy === me && (x.status === "approved" || x.status === "returned")) {
+        add(`pa:${x.id}:${x.status}`, x.reviewedAt, "proof-answer", x.status === "approved" ? `✅ ${name} approved your proof` : `↩️ ${name} sent a task back`, x.title + (x.reply ? `: ${x.reply}` : ""));
+      }
     }
     for (const c of state.checkins || []) {
       if (c.deleted || c.private || c.by !== me || c.color === "green") continue;
@@ -1516,6 +1722,28 @@
     return v.value;
   }
 
+  function validateSubmissionRecord(x, path, errors) {
+    if (!isObj(x)) return fail(errors, path, "must be an object");
+    validateMeta(x, path, errors, ["at", "updatedAt", "reviewedAt"]);
+    if (typeof x.taskId !== "string" || !ID_RE.test(x.taskId)) fail(errors, `${path}.taskId`, "invalid");
+    if (typeof x.by !== "string" || !ID_RE.test(x.by)) fail(errors, `${path}.by`, "invalid");
+    if (typeof x.reviewedBy !== "string" || (x.reviewedBy && !ID_RE.test(x.reviewedBy))) fail(errors, `${path}.reviewedBy`, "invalid");
+    if (!PROOF_STATUS.includes(x.status)) fail(errors, `${path}.status`, "unsupported value");
+    if (!Array.isArray(x.photos) || x.photos.length > LIMITS.proofPhotosMax || !x.photos.every((p) => typeof p === "string" && PHOTO_ID_RE.test(p))) fail(errors, `${path}.photos`, "invalid");
+    if (typeof x.audio !== "string" || (x.audio && !AUDIO_ID_RE.test(x.audio))) fail(errors, `${path}.audio`, "invalid");
+    for (const [k, max] of [["title", LIMITS.title], ["note", LIMITS.proofNote], ["reply", LIMITS.proofNote]]) {
+      if (typeof x[k] !== "string" || x[k].length > max) fail(errors, `${path}.${k}`, "invalid");
+    }
+  }
+
+  function cleanSubmission(x) {
+    return {
+      id: x.id, taskId: x.taskId, title: cleanText(x.title, LIMITS.title), at: x.at, by: x.by, photos: x.photos.slice(), audio: x.audio,
+      note: cleanText(x.note, LIMITS.proofNote), status: x.status, reply: cleanText(x.reply, LIMITS.proofNote),
+      reviewedAt: x.reviewedAt, reviewedBy: x.reviewedBy, updatedAt: x.updatedAt, updatedBy: String(x.updatedBy || x.by), deleted: x.deleted
+    };
+  }
+
   function cleanTask(t) {
     const v = validateTaskInput(t, { strict: true }).value;
     return { id: t.id, ...v, ...(t.assignee ? { assignee: t.assignee } : {}), seriesId: t.seriesId, createdAt: t.createdAt, updatedAt: t.updatedAt, updatedBy: t.updatedBy, deleted: t.deleted };
@@ -1705,9 +1933,11 @@
     if (!isObj(d)) return { ok: false, errors: ["data: must be an object"] };
     for (const k of ["tasks", "ledger", "rewards"]) if (!Array.isArray(d[k])) fail(errors, k, "must be a list");
     // activity, checkins, notes and agreements are optional so older backups and partners still work.
-    for (const k of ["activity", "checkins", "notes", "agreements", "consequences", "requests"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
+    for (const k of ["activity", "checkins", "notes", "agreements", "consequences", "requests", "submissions"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
     if (errors.length) return { ok: false, errors };
     const checkins = d.checkins || [], notes = d.notes || [], agreements = d.agreements || [], consequences = d.consequences || [], requests = d.requests || [];
+    const submissions = d.submissions || [];
+    if (submissions.length > LIMITS.submissions * 2) fail(errors, "submissions", "too many entries");
     if (checkins.length > LIMITS.checkins * 2) fail(errors, "checkins", "too many entries");
     if (notes.length > LIMITS.notes * 2) fail(errors, "notes", "too many entries");
     if (agreements.length > LIMITS.agreements * 5) fail(errors, "agreements", "too many entries");
@@ -1721,6 +1951,8 @@
     checkUnique(consequences, "consequences", errors);
     requests.forEach((q, i) => validateRequestRecord(q, `requests[${i}]`, errors));
     checkUnique(requests, "requests", errors);
+    submissions.forEach((x, i) => validateSubmissionRecord(x, `submissions[${i}]`, errors));
+    checkUnique(submissions, "submissions", errors);
     checkUnique(checkins, "checkins", errors); checkUnique(notes, "notes", errors); checkUnique(agreements, "agreements", errors);
     if (d.tasks.length > LIMITS.tasks) fail(errors, "tasks", "too many tasks");
     if (d.ledger.length > LIMITS.ledger) fail(errors, "ledger", "too many entries");
@@ -1744,7 +1976,8 @@
         notes: trimNewest(notes.map(cleanNote), LIMITS.notes),
         agreements: agreements.map(cleanAgreement),
         consequences: trimNewest(consequences.map(cleanConsequence), LIMITS.consequences),
-        requests: trimNewest(requests.map(cleanRequest), LIMITS.requests)
+        requests: trimNewest(requests.map(cleanRequest), LIMITS.requests),
+        submissions: trimNewest(submissions.map(cleanSubmission), LIMITS.submissions)
       }
     };
   }
@@ -1807,7 +2040,7 @@
         profile: state.profile, settings: state.settings,
         tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity,
         checkins: state.checkins, notes: state.notes, agreements: state.agreements, consequences: state.consequences,
-        requests: state.requests
+        requests: state.requests, submissions: state.submissions || []
       }
     };
   }
@@ -1819,6 +2052,7 @@
     state.checkins = data.checkins || []; state.notes = data.notes || []; state.agreements = data.agreements || [];
     state.consequences = data.consequences || [];
     state.requests = data.requests || [];
+    state.submissions = data.submissions || [];
     assignLedgerOwners(state);
     touchMember(state, now);
     settleRoles(state, now); // a restored backup can't change a locked role
@@ -1902,7 +2136,7 @@
         tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity, members: state.members,
         // Private check-ins never leave this phone.
         checkins: (state.checkins || []).filter((c) => !c.private), notes: state.notes || [], agreements: state.agreements || [],
-        consequences: state.consequences || [], requests: state.requests || []
+        consequences: state.consequences || [], requests: state.requests || [], submissions: state.submissions || []
       }
     };
   }
@@ -1949,7 +2183,8 @@
     const agreements = mergeById(local.agreements || [], remote.agreements || [], mergeAgreement).sort(byCreation);
     const consequences = trimNewest(mergeById(local.consequences || [], remote.consequences || [], newer), LIMITS.consequences);
     const requests = trimNewest(mergeById(local.requests || [], remote.requests || [], newer), LIMITS.requests);
-    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests };
+    const submissions = trimNewest(mergeById(local.submissions || [], remote.submissions || [], newer), LIMITS.submissions);
+    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests, submissions };
   }
 
   /** Validate a partner's sync payload before merging. */
@@ -1984,6 +2219,7 @@
     });
     state.consequences = (merged.consequences || []).map((q) => ({ ...q }));
     state.requests = (merged.requests || []).map((q) => ({ ...q }));
+    state.submissions = (merged.submissions || []).map((x) => ({ ...x, photos: x.photos.slice() }));
     assignLedgerOwners(state);
     // If one phone accepted while the other let it go, make sure the points come back.
     reconcileConsequencePoints(state);
@@ -2013,6 +2249,8 @@
     validPhoto, avatarLook,
     CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, SHARED_KINDS, CONSEQUENCE_STATUS, ROLE_NAMES, REQUEST_KINDS, REQUEST_STATUS,
     roles, roleOf, roleLock, settleRoles, roleChangeBlocked, forgetPartner, earnerFor, pointsPerson, canManage, forOf,
+    PROOF_KEEP_MS, needsProof, normalizeProof, proofLabel, proofReviewer, canReviewProof, latestSubmission, pendingSubmission, handedInOnTime,
+    canHandIn, canSkipProof, submitProof, reviewProof, withdrawProof, proofToReview, proofKeepIds, proofMediaIds, settleHandIns,
     COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,
     canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
