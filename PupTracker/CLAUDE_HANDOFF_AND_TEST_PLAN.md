@@ -2,12 +2,12 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.10.0 (`versionCode 15`)
+**Project snapshot:** v2.0.0 (`versionCode 18`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
 **Build status:** builds from the command line with the included Gradle wrapper. Debug and release (R8-minified) APKs are produced. Lint is clean. Tested on API 35 and API 33 emulators.
-**Data model:** local-first. State lives in WebView `localStorage` (`pup_state_v2`). Optional direct phone-to-phone sync runs over the local Wi-Fi network, or (opt-in, v1.10) straight over the internet between the two phones. There is no server.
+**Data model:** local-first. State lives in WebView `localStorage` (`pup_state_v2`): one relationship as a single state, several (v2.0, up to 8 partners) as a book of private relationships (§27). Optional direct phone-to-phone sync runs over the local Wi-Fi network, or (opt-in, v1.10) straight over the internet between the phones. There is no server.
 **Design direction:** dark purple/pink puppy-themed routine tracker with playful, accessible, positive reinforcement.
 
 ---
@@ -1132,3 +1132,83 @@ they asked whether switching to another app stops the app. It does. Four causes 
 
 **Battery:** in the background with internet sync and Live on, the phone wakes 10–30 times an hour for up to ~15 s
 (radio on while punching). Not measured on real phones yet; PHONE_TESTING asks for it.
+
+## 27. Feature pass: v2.0.0 several partners (2026-12-05)
+
+User request: pair with more than one partner. Subs can have several Doms and the other way round; switches manage
+each other. Items are labelled by who made them; a Dom picks which sub an item is for. Same pages, not a page per
+person. User decisions: each relationship is **private** (a partner sees only what's between the two of you);
+**points per relationship** (each Dom has their own balance and reward shop); **roles per pairing** (I lead / they
+lead / we both lead), so a person can lead one partner and follow another.
+
+**Data model: one relationship = one classic state.** core.js keeps a *book*:
+`{ format: "pup-book-v1", deviceId, order: [partnerIds], rels: { [partnerId]: state }, solo: state|null }`.
+- Each `rels[id]` is exactly a pre-2.0 single-partner state. Every core.js rule (roles, role lock, ledger, proof,
+  routines, merge) works per relationship, unchanged. Sync with partner P sends `syncPayload(rels[P])` and merges
+  into `rels[P]` only: privacy by construction. The sync format stays v6, so 2.0 syncs with 1.9–1.12 phones.
+- `solo` is "Just me" while there are no partners. The first pairing adopts it (existing tasks become shared with
+  the first partner, as before). Later pairings start with an empty state carrying your profile and settings
+  (`addRel`). Unlinking the last partner turns it back into `solo`; unlinking one of several deletes that
+  relationship from this phone (`removeRel`; the dialog says so, the partner keeps their copy).
+- Profile (name, look) and phone settings are copied into every relationship by `shareProfile` on each save; it
+  returns the partners whose copy changed so they get synced. `profile.role` stays per relationship.
+- **Storage:** one relationship (or none) is still saved as a single state under `pup_state_v2`, so downgrades and
+  the device tests keep reading `JSON.parse(localStorage.pup_state_v2).ledger`. Only 2+ partners save a book.
+  `loadBook` reads either. Backups: one partner = old format; several = `pup-tracker-book-backup-v1`, whose import
+  matches relationships by partner id.
+- Check-ins to "Everyone" are one copy per relationship sharing the same id, so the merged list shows one entry
+  "to Alex & Sam". Red always goes to everyone. Pause applies to every relationship.
+
+**Page (app.js).** The global `state` is "the relationship being worked on".
+- `withRel(st, fn)` swaps it for a call; `eachRel(fn)` maps over all. Renders loop and merge, so every existing
+  helper (taskRow, permissions, roles, points) stays right for its relationship.
+- `tagRel(html)` adds `data-rel` to an item's first tag; `relChip()` adds "from Alex" (they lead), "for Sam" (you lead)
+  or "with Kit" (equals), only with 2+ partners. Capture-phase click/change/input/submit listeners set `state` from
+  the nearest `[data-rel]`, or from a form's `.rel-pick select` on submit, so existing handlers need no changes.
+- `relPicker(form, filter, opts)` injects a **With** select after the form's heading, listing relationships where
+  `filter()` holds (e.g. `canManage`). Hidden when editing, or with one choice. `opts.all` adds "Everyone"
+  (`relTargets` then loops). `relPickHooks[id]` re-fill dependent fields (proof hint, request rewards, goal list…).
+- Header shows per-partner balances; Rewards shows one shop per relationship (`.rel-shop`); the clicker has one
+  button per partner you may click.
+- Settings: partner cards (`.partner-card`, ids `#sync-now/#peer-host/#unpair/#sync-msg` only with one partner),
+  "not linked any more" cards with Remove, and **➕ Pair with someone else** (`#add-partner`) with `#pair-role`
+  (stored as `pup_pair_role` and sent in `deviceInfo`). The role card (`#role-card`) gets its own With picker.
+- Sync: `dirty` (Set of partner ids) collects changes; `startSync(quiet, ids)` sends per partner;
+  `syncBusy`/`syncMsg` are per partner; `queueAutoSync(true)` syncs everyone (resume, network change).
+  `mergeIncoming(text, opts, peer)` requires `payload.from === peer` and merges only into that relationship.
+  `refreshSyncStatus` adopts a peer Android has but the page lacks (pairing finished while the page was away) and
+  drops a single relationship Android no longer has (back to solo, as before).
+
+**Native.**
+- `LanSync`: per-partner prefs `pup_peer_<id>` (key, name, role, host, port, lastSync, peer info, knownByPartner);
+  `peers` list in the main prefs; `MAX_PEERS = 8`; `migrateSinglePeer()` moves pre-2.0 fields on first start.
+  Bridge calls take the partner id: `syncNow`, `fetchMedia`, `unpair`, `setPeerAddress`, `remoteCode`, `testRemote`,
+  `setSnapshot`. `useRemoteCode` returns `{peer}` or `{error}`. Events carry `peer`. Status has `peers[]` (each with
+  its own `remote` block) and phone-wide `remote`.
+- `SyncProtocol.open()` tries each partner's key (`Host.sharedKeys()`), then `usePeer(i)` tells the host who is
+  talking. Knocks are checked against each key the same way. NSD registers one service per partner.
+- Pairing (LAN code and remote invite) is allowed while paired, up to 8.
+- `LiveAlerts`: snapshot and inbox per partner (`live-snapshot-<id>.json`, `live-inbox-<id>.json`); a background
+  payload must come `from` that partner; notifications use the sender's name. A pre-2.0 inbox goes to the only
+  partner.
+
+**Tests run (2026-12-05):**
+- Node: 89 pass (6 new book tests: migrate and round-trip, first/later partners, per-relationship sync payloads,
+  shared profile vs per-pairing role, unlinking, a damaged relationship).
+- JVM unit tests pass, including `severalPartnersEachSyncWithTheirOwnKey`. Lint clean. Instrumentation:
+  41/41 on API 33.
+- Browser (desktop, no bridge): a fake book with Alex (leads Kit) and Sam (led by Kit): pickers appear only where
+  allowed; a task picked for Sam lands only in Sam's relationship; the reply to Alex carries nothing of Sam's;
+  a payload from Alex presented as Sam's is refused.
+- Three emulators (API 33, 35, 33), Wi-Fi: Kit pairs with Alex (stored as the old single format), then pairs with Sam
+  as the lead (book). Kit's task for Sam reaches Sam only; Alex's tasks reach Kit; Alex's and Sam's stored data
+  contain nothing of the other. "Everyone" yellow check-in reaches both with one id. With Kit's app in the
+  background and Live on, notes from Alex and Sam each produce "Something new from …", sit in separate inboxes, and
+  merge into the right relationship on reopening. Unlinking Sam returns Kit to the single format with Sam's data and
+  snapshot gone. Internet sync (test mode, public endpoints) between Kit and Alex works with per-partner codes.
+- Emulator note: through adb port forwards a partner's address is learned as 127.0.0.1, so the test re-enters
+  `10.0.2.2:<port>`. Real Wi-Fi learns the real address.
+
+**Open:** real-phone test with three people. Each new relationship starts with the default reward set (seen in the
+browser test); worth checking how that looks on the partner who doesn't lead. No per-partner pause (pause is about
+you, so it applies with everyone).

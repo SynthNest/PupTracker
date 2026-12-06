@@ -157,6 +157,16 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] Leave both locked for an hour, then send a note: note the time it takes. Check battery use under Android's battery settings for Pup Tracker.
 - [ ] Move phone B from Wi-Fi to mobile data. If syncing stops, B's panel says it's on a different network. Send the connection code from B; on A, long-press the message → Share → Pup Tracker. It says it got the code and syncs.
 
+**Several partners (2.0)** (needs a third phone, or pair one phone with two others)
+- [ ] Phone A, already paired with B: Settings → **➕ Pair with someone else**, pick your role with them, and pair with C. Settings now lists both partners, each with its own Sync now and Unlink.
+- [ ] In Profile → Your role, a **With** picker chooses which partner the role is for. You can lead one partner and follow the other.
+- [ ] Add a task on A: if A leads both partners, a **With** picker asks who it's for. It shows up only on that partner's phone, never on the other's.
+- [ ] Each item on A has a small label ("from B", "for C"). On B and C nothing looks different.
+- [ ] Rewards on A show a separate shop and balance per partner who leads A.
+- [ ] Check in **Everyone** on A: both partners get it. A red check-in always goes to both.
+- [ ] With Live notifications on A and the app closed, notes from B and C each arrive as "Something new from B/C", and each lands with the right partner when A is opened.
+- [ ] Unlink C on A: the dialog says what's removed from this phone; B keeps working as before.
+
 **Consequences**
 - [ ] Add a consequence agreement with a point cost. **Give** only appears after both of you agree to it.
 - [ ] Give it with a reason. The other phone gets a chime and a toast.

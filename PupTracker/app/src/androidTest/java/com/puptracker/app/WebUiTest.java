@@ -44,7 +44,7 @@ public class WebUiTest {
         // Fresh demo data for each test, and skip the first-run permission prompt.
         // Also drop any pairing left on the device (e.g. from manual testing) so every test starts unpaired.
         LiveAlerts.configure(ApplicationProvider.getApplicationContext(), "{\"on\":false}");
-        eval("AndroidBridge.unpair(); localStorage.clear(); localStorage.setItem('pup_asked_notifications','1'); location.reload(); true");
+        eval("JSON.parse(AndroidBridge.getSyncStatus()).peers.forEach(p => AndroidBridge.unpair(p.deviceId)); localStorage.clear(); localStorage.setItem('pup_asked_notifications','1'); location.reload(); true");
         SystemClock.sleep(800);
         waitForApp();
     }
@@ -155,12 +155,15 @@ public class WebUiTest {
         nm.cancelAll();
         ctx.getSharedPreferences("pup_live_seen", Context.MODE_PRIVATE).edit().clear().commit();
         LiveAlerts.configure(ctx, "{\"on\":true,\"privacy\":\"detailed\",\"partnerName\":\"Alex\"}");
-        LiveAlerts.setSnapshot(ctx, "{\"format\":\"pup-tracker-sync-v3\",\"mine\":true}");
+        LiveAlerts.setSnapshot(ctx, "d-partner", "{\"format\":\"pup-tracker-sync-v3\",\"mine\":true}");
         String payload = "{\"format\":\"pup-tracker-sync-v3\",\"from\":\"d-partner\",\"alerts\":[" +
                 "{\"id\":\"n:n-1\",\"at\":1,\"kind\":\"click\",\"title\":\"🔔 Alex clicked you ×2\",\"text\":\"Good pup\"}," +
                 "{\"id\":\"rq:q-1\",\"at\":1,\"kind\":\"note\",\"title\":\"💖 Note from Alex\",\"text\":\"Proud of you\"}]}";
         // While the app is closed, the partner gets our snapshot back and their data waits in the inbox.
-        assertEquals("{\"format\":\"pup-tracker-sync-v3\",\"mine\":true}", LiveAlerts.receiveInBackground(ctx, payload));
+        assertEquals("{\"format\":\"pup-tracker-sync-v3\",\"mine\":true}", LiveAlerts.receiveInBackground(ctx, "d-partner", payload));
+        // Data claiming to be from someone else is refused: it could otherwise land in another relationship.
+        try { LiveAlerts.receiveInBackground(ctx, "d-other", payload); throw new AssertionError("accepted from the wrong partner"); }
+        catch (java.io.IOException expected) { /* refused */ }
         // Posting is asynchronous: give the system a moment to list both.
         for (int i = 0; i < 30 && partnerNotifications(nm) < 2; i++) SystemClock.sleep(100);
         assertEquals(2, partnerNotifications(nm));
@@ -172,14 +175,17 @@ public class WebUiTest {
         assertTrue(sawClick);
         // The same alerts again are not shown twice.
         nm.cancelAll();
-        LiveAlerts.receiveInBackground(ctx, payload);
+        LiveAlerts.receiveInBackground(ctx, "d-partner", payload);
         SystemClock.sleep(1000);
         assertEquals(0, partnerNotifications(nm));
-        assertEquals(payload, LiveAlerts.takeInbox(ctx));
-        assertEquals("", LiveAlerts.takeInbox(ctx));
+        org.json.JSONArray inbox = new org.json.JSONArray(LiveAlerts.takeInbox(ctx, null));
+        assertEquals(1, inbox.length());
+        assertEquals("d-partner", inbox.getJSONObject(0).getString("peer"));
+        assertEquals(payload, inbox.getJSONObject(0).getString("payload"));
+        assertEquals("[]", LiveAlerts.takeInbox(ctx, null));
         // Turned off: nothing is accepted in the background.
         LiveAlerts.configure(ctx, "{\"on\":false}");
-        try { LiveAlerts.receiveInBackground(ctx, payload); throw new AssertionError("accepted while off"); }
+        try { LiveAlerts.receiveInBackground(ctx, "d-partner", payload); throw new AssertionError("accepted while off"); }
         catch (java.io.IOException expected) { /* refused */ }
     }
 
@@ -584,6 +590,6 @@ public class WebUiTest {
 
     @Test public void syncStatusIsAvailableAndUnpaired() {
         js("const s = JSON.parse(AndroidBridge.getSyncStatus()); return s.paired === false && Array.isArray(s.addresses);");
-        js("return AndroidBridge.syncNow('{}') === false;"); // not paired: nothing is sent
+        js("return AndroidBridge.syncNow('nobody', '{}') === false;"); // not paired: nothing is sent
     }
 }

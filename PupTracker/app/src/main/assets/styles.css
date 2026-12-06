@@ -346,3 +346,17 @@ button.proof-thumb{padding:0;width:100%;min-height:0;display:block;font:inherit;
 .remote-status{line-height:1.5;margin:0}
 .remote-how{padding-left:18px;margin:4px 0 0;display:grid;gap:6px}
 .remote-warn{margin:8px 0 6px;padding:8px 10px;border-radius:10px;background:rgba(230,164,239,.10);font-size:13px;line-height:1.4}
+
+/* Several partners: who an item is with, and who a new one is for */
+.rel-chip{display:inline-block;white-space:nowrap;font-size:11px;font-weight:700;padding:1px 8px;margin-right:4px;border-radius:99px;background:rgba(230,164,239,.16);color:var(--accent);vertical-align:1px}
+.rel-pick{display:grid;gap:4px;margin:2px 0 8px}
+.rel-pick label{font-size:13px;font-weight:700;color:var(--muted)}
+.rel-pick[hidden]{display:none}
+.clicker-rel{display:contents}
+.overview-rel+.overview-rel{margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
+.rel-shop{grid-column:1/-1}
+.rel-shop-title{margin:6px 0 8px;font-size:15px}
+.partner-card{display:grid;gap:6px;padding:10px 0;border-bottom:1px solid var(--line)}
+.partner-card p{margin:0}
+.remote-peer{display:inline}
+.remote-peer-actions{display:inline-flex;gap:6px;margin:4px 0;vertical-align:middle}

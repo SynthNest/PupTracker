@@ -46,6 +46,10 @@ public final class SyncProtocol {
         String pairingCode();
         /** Shared key with the paired partner, or null when not paired. */
         byte[] sharedKey();
+        /** Every paired partner's key (null entries are skipped); a request is opened with whichever fits. */
+        default byte[][] sharedKeys() { byte[] k = sharedKey(); return k == null ? new byte[0][] : new byte[][]{k}; }
+        /** The key at this index in sharedKeys() opened the request: this connection is with that partner. */
+        default void usePeer(int index) { }
         /** A wrong code was tried (used to limit guesses). */
         void onPairingFailure();
         /** Pairing succeeded: persist the key and peer; return this phone's public info JSON. */
@@ -138,23 +142,22 @@ public final class SyncProtocol {
             SyncCrypto.wipe(shared);
             SyncCrypto.wipe(pairKey);
         } else if (type == TYPE_SYNC) {
-            byte[] key = host.sharedKey();
-            if (key == null) throw new ProtocolException("not paired");
-            byte[] payload = SyncCrypto.decrypt(key, blob, requestAad(type, nonce));
+            byte[][] opened = open(host, blob, requestAad(type, nonce));
+            byte[] key = opened[0], payload = opened[1];
             String reply = host.onSync(new String(payload, StandardCharsets.UTF_8));
             writeFrame(out, typed(type, SyncCrypto.encrypt(key, reply.getBytes(StandardCharsets.UTF_8), replyAad(type, nonce), random)));
         } else if (type == TYPE_MEDIA) {
-            byte[] key = host.sharedKey();
-            if (key == null) throw new ProtocolException("not paired");
-            String id = new String(SyncCrypto.decrypt(key, blob, requestAad(type, nonce)), StandardCharsets.UTF_8);
+            byte[][] opened = open(host, blob, requestAad(type, nonce));
+            byte[] key = opened[0];
+            String id = new String(opened[1], StandardCharsets.UTF_8);
             if (!ProofFiles.validId(id)) throw new ProtocolException("bad media id");
             byte[] data = host.onMedia(id);
             if (data == null || data.length > MAX_FRAME - 64) data = new byte[0];
             writeFrame(out, typed(type, SyncCrypto.encrypt(key, data, replyAad(type, nonce), random)));
         } else if (type == TYPE_ADDR) {
-            byte[] key = host.sharedKey();
-            if (key == null) throw new ProtocolException("not paired");
-            String info = new String(SyncCrypto.decrypt(key, blob, requestAad(type, nonce)), StandardCharsets.UTF_8);
+            byte[][] opened = open(host, blob, requestAad(type, nonce));
+            byte[] key = opened[0];
+            String info = new String(opened[1], StandardCharsets.UTF_8);
             String mine = host.onAddresses(info);
             writeFrame(out, typed(type, SyncCrypto.encrypt(key, (mine == null ? "" : mine).getBytes(StandardCharsets.UTF_8), replyAad(type, nonce), random)));
         } else if (type == TYPE_KNOCK) {
@@ -167,6 +170,26 @@ public final class SyncProtocol {
             throw new ProtocolException("unknown request");
         }
         return false;
+    }
+
+    /** Decrypt a request with whichever partner's key fits; tell the host which. Returns { key, plaintext }. */
+    private static byte[][] open(Host host, byte[] blob, byte[] aad) throws ProtocolException {
+        byte[][] keys = host.sharedKeys();
+        if (keys == null || keys.length == 0) throw new ProtocolException("not paired");
+        byte[][] found = null;
+        for (int i = 0; i < keys.length; i++) {
+            if (keys[i] == null) continue;
+            if (found == null) {
+                try {
+                    byte[] plain = SyncCrypto.decrypt(keys[i], blob, aad);
+                    found = new byte[][]{keys[i], plain};
+                    host.usePeer(i);
+                    continue;
+                } catch (GeneralSecurityException e) { /* not this partner */ }
+            }
+        }
+        if (found == null) throw new ProtocolException("not from a partner");
+        return found;
     }
 
     // ----------------------------------------------------------------- client side

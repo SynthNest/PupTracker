@@ -1621,3 +1621,106 @@ test("agreement reviews: due every few months; keeping one doesn't need anyone t
   assert.ok(back.ok, back.errors && back.errors.join("; "));
   assert.deepEqual(back.data.agreements[0].reviews, a.agreements[0].reviews);
 });
+
+// ------------------------------------------------------------ several partners (the book)
+
+test("an old single-partner save becomes a book, and a book round-trips", () => {
+  const now = at("2026-12-05T10:00");
+  const st = C.createState({ now, deviceId: "d-me" });
+  st.partner = { deviceId: "d-alex", name: "Alex", role: "organizer", pairedAt: 1 };
+  const res = C.loadBook(C.serializeState(st), null, { now });
+  assert.equal(res.source, "v2");
+  assert.deepEqual(res.book.order, ["d-alex"]);
+  assert.equal(res.book.solo, null);
+  const again = C.loadBook(C.serializeBook(res.book), null, { now });
+  assert.equal(again.source, "book");
+  assert.equal(C.bookStates(again.book)[0].tasks.length, st.tasks.length);
+  // No partner: "Just me".
+  const solo = C.loadBook(C.serializeState(C.createState({ now, deviceId: "d-me" })), null, { now });
+  assert.deepEqual(solo.book.order, []);
+  assert.ok(solo.book.solo);
+  assert.equal(C.bookStates(solo.book)[0], solo.book.solo);
+});
+
+test("the first partner takes over Just me; later ones start empty with your profile and their own role", () => {
+  const now = at("2026-12-05T10:00");
+  const me = C.createState({ now, deviceId: "d-me" });
+  me.profile.name = "Rex";
+  const book = C.newBook(me);
+  const alex = C.addRel(book, "d-alex", "participant", now);
+  assert.equal(alex, me);
+  assert.equal(alex.profile.role, "participant");
+  assert.equal(book.solo, null);
+  const sam = C.addRel(book, "d-sam", "organizer", now);
+  assert.notEqual(sam, alex);
+  assert.equal(sam.tasks.length, 0);
+  assert.equal(sam.profile.name, "Rex");
+  assert.equal(sam.profile.role, "organizer");
+  assert.equal(alex.profile.role, "participant"); // roles stay per relationship
+  assert.deepEqual(book.order, ["d-alex", "d-sam"]);
+  assert.equal(C.addRel(book, "d-alex", "solo", now), alex); // pairing again keeps what you had
+  assert.equal(C.addRel(book, "d-me", "solo", now), null);   // never yourself
+  for (let i = 0; i < 10; i++) C.addRel(book, "d-p" + i, "solo", now);
+  assert.equal(book.order.length, C.MAX_PARTNERS);
+});
+
+test("each relationship syncs only its own data", () => {
+  const now = at("2026-12-05T10:00");
+  const book = C.newBook(C.createState({ now, deviceId: "d-me" }));
+  const alex = C.addRel(book, "d-alex", "participant", now);
+  const sam = C.addRel(book, "d-sam", "organizer", now);
+  alex.partner = { deviceId: "d-alex", name: "Alex", role: "organizer", pairedAt: 1 };
+  sam.partner = { deviceId: "d-sam", name: "Sam", role: "participant", pairedAt: 1 };
+  assert.ok(C.addTask(sam, { title: "Only for Sam", due: "2026-12-05T18:00", points: 5 }, { now, by: "d-me" }).ok);
+  const toAlex = JSON.stringify(C.syncPayload(alex, now));
+  assert.ok(!toAlex.includes("Only for Sam"));
+  assert.ok(JSON.stringify(C.syncPayload(sam, now)).includes("Only for Sam"));
+});
+
+test("name and settings are shared across relationships, the role is not", () => {
+  const now = at("2026-12-05T10:00");
+  const book = C.newBook(C.createState({ now, deviceId: "d-me" }));
+  const alex = C.addRel(book, "d-alex", "participant", now);
+  const sam = C.addRel(book, "d-sam", "organizer", now);
+  sam.partner = { deviceId: "d-sam", name: "Sam", role: "participant", pairedAt: 1 };
+  alex.partner = { deviceId: "d-alex", name: "Alex", role: "organizer", pairedAt: 1 };
+  alex.profile.name = "Biscuit"; alex.settings.paused = true;
+  const changed = C.shareProfile(book, alex, now + 1);
+  assert.deepEqual(changed, ["d-sam"]);
+  assert.equal(sam.profile.name, "Biscuit");
+  assert.equal(sam.settings.paused, true);
+  assert.equal(sam.profile.role, "organizer");
+  assert.equal(sam.members["d-me"].name, "Biscuit");
+  assert.deepEqual(C.shareProfile(book, alex, now + 2), []); // nothing new: nobody to tell
+});
+
+test("unlinking one of several removes that relationship; the last one becomes Just me", () => {
+  const now = at("2026-12-05T10:00");
+  const book = C.newBook(C.createState({ now, deviceId: "d-me" }));
+  const alex = C.addRel(book, "d-alex", "participant", now);
+  C.addRel(book, "d-sam", "participant", now);
+  alex.partner = { deviceId: "d-alex", name: "Alex", role: "organizer", pairedAt: 1 };
+  C.removeRel(book, "d-sam", now);
+  assert.deepEqual(book.order, ["d-alex"]);
+  assert.equal(book.rels["d-sam"], undefined);
+  assert.equal(book.solo, null);
+  C.removeRel(book, "d-alex", now);
+  assert.equal(book.solo, alex);
+  assert.equal(alex.partner, null);
+  assert.equal(alex.profile.role, "solo");
+  assert.ok(alex.tasks.length > 0); // kept, as before
+});
+
+test("a saved book with a damaged relationship keeps the others", () => {
+  const now = at("2026-12-05T10:00");
+  const book = C.newBook(C.createState({ now, deviceId: "d-me" }));
+  const alex = C.addRel(book, "d-alex", "solo", now);
+  alex.partner = { deviceId: "d-alex", name: "Alex", role: "solo", pairedAt: 1 };
+  const sam = C.addRel(book, "d-sam", "solo", now);
+  sam.partner = { deviceId: "d-sam", name: "Sam", role: "solo", pairedAt: 1 };
+  const obj = JSON.parse(C.serializeBook(book));
+  obj.rels["d-sam"].partner.deviceId = "d-someone-else"; // doesn't match its slot
+  const res = C.loadBook(JSON.stringify(obj), null, { now });
+  assert.equal(res.source, "partial");
+  assert.deepEqual(res.book.order, ["d-alex"]);
+});

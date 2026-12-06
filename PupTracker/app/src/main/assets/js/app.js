@@ -36,33 +36,142 @@
     } catch (e) { return { tasks: "corrupt" }; }
   }
 
-  let state;
+  let book;   // every relationship on this phone, one per partner (see C.loadBook)
+  let state;  // the relationship being worked on right now (see withRel)
   let startupNotice = "";
   (function load() {
     const raw = storageGet(STORAGE_KEY);
-    const res = C.loadState(raw, raw ? null : readLegacy(), { now: Date.now() });
-    if (res.state) {
-      state = res.state;
+    const res = C.loadBook(raw, raw ? null : readLegacy(), { now: Date.now() });
+    if (res.book) {
+      book = res.book;
       if (res.source === "v1") startupNotice = "Your tasks were upgraded to the new format 🐾";
+      if (res.source === "partial") { storageSet(`pup_state_corrupt_${Date.now()}`, raw); startupNotice = "Part of the saved data couldn't be read, so it was kept aside."; }
     } else {
       if (raw) storageSet(`pup_state_corrupt_${Date.now()}`, raw);
-      state = C.createState({ now: Date.now() });
+      book = C.newBook(C.createState({ now: Date.now() }));
       startupNotice = "Saved data couldn't be read, so a fresh start was made. The old data was kept aside.";
     }
+    state = C.bookStates(book)[0];
   })();
 
   const ctx = () => ({ now: Date.now(), by: state.deviceId });
 
-  function persist() {
-    if (!storageSet(STORAGE_KEY, C.serializeState(state))) toast("Couldn't save. Storage may be full.");
+  // ------------------------------------------------------------ relationships (one per partner, each private)
+
+  function allRels() { return C.bookStates(book); }
+  function relOf(st) { return C.relKey(st); }
+  function relById(id) { return id ? book.rels[id] || null : book.solo; }
+  function paired() { return book.order.length > 0; }
+  function many() { return book.order.length > 1; }
+  /** Run fn with `state` set to one relationship, so every helper works on that one. */
+  function withRel(st, fn) { const prev = state; if (st) state = st; try { return fn(st); } finally { state = prev; } }
+  function eachRel(fn) { return allRels().map((st) => withRel(st, fn)); }
+  /** The relationship (current one first) where pred(state) holds. */
+  function relWhere(pred) { return pred(state) ? state : allRels().find((st) => pred(st)) || null; }
+  function partnerNameOf(st) {
+    if (!st || !st.partner) return "";
+    const m = st.members && st.members[st.partner.deviceId];
+    return (m && m.name) || st.partner.name || "Partner";
+  }
+  function andList(list) { return list.length < 2 ? (list[0] || "") : `${list.slice(0, -1).join(", ")} & ${list[list.length - 1]}`; }
+  function partnerNames() { return andList(book.order.map((id) => partnerNameOf(book.rels[id]))); }
+  /** With several partners, who an item is with: "for Sam" (you lead), "from Alex" (they lead), "with Kit". */
+  function relChip() {
+    if (!many() || !state.partner) return "";
+    const r = R();
+    const word = r.mode === "owner-pup" ? (r.owner === state.deviceId ? "for" : "from") : "with";
+    return `<span class="rel-chip">${word} ${esc(partnerNameOf(state))}</span> `;
+  }
+  /** Mark a rendered item with its relationship, so a tap on it acts there. */
+  function tagRel(html) { return html.replace(/^(\s*<[a-zA-Z0-9]+)/, `$1 data-rel="${esc(relOf(state))}"`); }
+  function relLabel(st) {
+    return withRel(st, () => {
+      const r = R(), n = partnerNameOf(st);
+      if (r.mode !== "owner-pup") return n;
+      return iAmOwner() ? `${n} (your ${pupWord().toLowerCase()})` : `${n} (your ${ownerWord().toLowerCase()})`;
+    });
   }
 
+  // A tap acts in the relationship of the item it's on (data-rel); a form in the one picked in it.
+  const relPickHooks = {};
+  function pickedRel(sel) { return sel.value === "*" ? allRels().find((st) => st.partner) || null : relById(sel.value); }
+  ["click", "change", "input", "submit"].forEach((type) => document.addEventListener(type, (e) => {
+    const t = e.target;
+    if (!t || !t.closest) return;
+    if (type === "change" && t.matches(".rel-pick select")) {
+      const st = pickedRel(t);
+      if (!st) return;
+      state = st;
+      const d = t.closest("dialog"); if (d) d.dataset.rel = relOf(st);
+      const f = t.closest(".rel-pick").parentElement; if (f && relPickHooks[f.id]) relPickHooks[f.id]();
+      return;
+    }
+    if (type === "submit" && t.querySelector) {
+      const sel = t.querySelector(".rel-pick:not([hidden]) select");
+      const st = sel && pickedRel(sel);
+      if (st) { state = st; return; }
+    }
+    const host = t.closest("[data-rel]");
+    const st = host && relById(host.dataset.rel);
+    if (st) state = st;
+  }, true));
+
+  /**
+   * With several partners, a "With" picker at the top of a form, listing the relationships where filter() holds.
+   * opts.all: label of an "everyone" choice. Hidden when editing an item (it stays where it is) or with one choice.
+   * opts.keep: an always-visible form: keep what was picked.
+   */
+  function relPicker(form, filter, opts) {
+    const o = opts || {};
+    let box = form.querySelector(".rel-pick");
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "rel-pick";
+      box.innerHTML = `<label for="relpick-${form.id}">With</label><select id="relpick-${form.id}"></select>`;
+      const head = Array.from(form.children).find((x) => /^H[1-4]$/.test(x.tagName) || x.classList.contains("dialog-head"));
+      if (head) head.after(box); else form.prepend(box);
+    }
+    const list = allRels().filter((st) => st.partner && withRel(st, () => !filter || !!filter()));
+    if (!o.editing && !o.keep && list.length && !list.includes(state)) state = list[0];
+    const show = many() && !o.editing && list.length > 1;
+    box.hidden = !show;
+    if (show) {
+      const sel = box.querySelector("select");
+      const prev = sel.value;
+      sel.innerHTML = (o.all ? `<option value="*">${esc(o.all)}</option>` : "") + list.map((st) => `<option value="${esc(relOf(st))}">${esc(relLabel(st))}</option>`).join("");
+      const valid = (v) => (v === "*" && o.all) || list.some((st) => relOf(st) === v);
+      sel.value = o.keep && prev && valid(prev) ? prev : o.all && o.allFirst ? "*" : list.includes(state) ? relOf(state) : relOf(list[0]);
+    }
+    return list;
+  }
+  /** The relationship a form is about right now (its picker, or the current one). */
+  function formRel(form) {
+    const sel = form.querySelector(".rel-pick:not([hidden]) select");
+    return (sel && pickedRel(sel)) || state;
+  }
+  /** The relationships a submitted form is for: everyone picked, or just the current one. */
+  function relTargets(form) {
+    const sel = form.querySelector(".rel-pick:not([hidden]) select");
+    return sel && sel.value === "*" ? allRels().filter((st) => st.partner) : [state];
+  }
+  function dialogRel(sel) { return relById($(sel).dataset.rel) || state; }
+
+  function persist() {
+    // One relationship (or none) is saved as before 2.0, so older versions still read it.
+    const text = book.order.length > 1 ? C.serializeBook(book) : C.serializeState(allRels()[0]);
+    if (!storageSet(STORAGE_KEY, text)) toast("Couldn't save. Storage may be full.");
+  }
+
+  const dirty = new Set(); // partners with changes to send
   /** Persist, refresh reminders and (if paired) queue a background sync. */
   function save(opts) {
+    const noSync = !!(opts && opts.noSync);
+    C.shareProfile(book, state, Date.now()).forEach((id) => dirty.add(id)); // name, look, settings: the same everywhere
+    if (state.partner && !noSync) dirty.add(state.partner.deviceId);
     persist();
     pushReminders();
     pushSnapshot();
-    if (!(opts && opts.noSync)) queueAutoSync();
+    if (dirty.size) queueAutoSync();
   }
 
   // ------------------------------------------------------------ live notifications (see LiveService)
@@ -72,34 +181,44 @@
     if (!native) return;
     const s = state.settings;
     callNative("setLive", JSON.stringify({
-      on: !!(s.live && state.partner), privacy: s.notificationPrivacy, sound: s.sound,
-      quietEnabled: s.quietEnabled, quietStart: s.quietStart, quietEnd: s.quietEnd, partnerName: state.partner ? state.partner.name : ""
+      on: !!(s.live && paired()), privacy: s.notificationPrivacy, sound: s.sound,
+      quietEnabled: s.quietEnabled, quietStart: s.quietStart, quietEnd: s.quietEnd, partnerName: partnerNames()
     }));
     pushSnapshot();
   }
   let snapshotTimer = null;
-  /** While the app is closed, the partner's syncs are answered with this copy of our shared data. */
+  /** While the app is closed, each partner's syncs are answered with this copy of what we share with them. */
   function pushSnapshot() {
-    if (!native || !state.settings.live || !state.partner) return;
+    if (!native || !state.settings.live || !paired()) return;
     clearTimeout(snapshotTimer);
-    snapshotTimer = setTimeout(() => callNative("setSnapshot", JSON.stringify(C.syncPayload(state, Date.now()))), 1500);
+    snapshotTimer = setTimeout(() => {
+      for (const st of allRels()) if (st.partner) callNative("setSnapshot", st.partner.deviceId, JSON.stringify(C.syncPayload(st, Date.now())));
+    }, 1500);
   }
-  /** What the partner sent while the app was closed: merge it now. */
+  /** What partners sent while the app was closed: merge it now, each into its own relationship. */
   function takeInbox() {
-    const text = callNative("takeInbox");
-    if (typeof text === "string" && text) mergeIncoming(text, { away: true });
+    const list = nativeJson("takeInbox");
+    if (!Array.isArray(list)) return;
+    for (const x of list) if (x && typeof x.payload === "string") mergeIncoming(x.payload, { away: true }, String(x.peer || ""));
   }
 
   function pushReminders() {
     if (!native) return;
     const now = Date.now();
-    const reminders = C.computeReminders(state, now);
-    const activeTaskIds = C.activeNoticeIds(state, now);
-    // A shown or snoozed check-in reminder stays until today's check-in is done.
     const today = C.dateKey(new Date(now));
-    if (!C.hasCheckinOn(state, state.deviceId, today)) activeTaskIds.push(C.checkinReminderId(today));
-    reminders.forEach((r) => { if (r.id.startsWith("checkin-")) activeTaskIds.push(r.id); });
-    callNative("setReminders", JSON.stringify({ reminders, activeTaskIds }));
+    const reminders = [], ids = new Set(), active = new Set();
+    let checkedIn = false;
+    eachRel(() => {
+      for (const r of C.computeReminders(state, now)) {
+        if (!ids.has(r.id)) { ids.add(r.id); reminders.push(r); }
+        // A shown or snoozed check-in reminder stays until today's check-in is done.
+        if (r.id.startsWith("checkin-")) active.add(r.id);
+      }
+      C.activeNoticeIds(state, now).forEach((id) => active.add(id));
+      if (C.hasCheckinOn(state, state.deviceId, today)) checkedIn = true;
+    });
+    if (!checkedIn) active.add(C.checkinReminderId(today));
+    callNative("setReminders", JSON.stringify({ reminders, activeTaskIds: Array.from(active) }));
   }
 
   // ------------------------------------------------------------ formatting
@@ -131,7 +250,7 @@
   }
   function roleLabel(role) {
     const names = C.ROLE_NAMES[state.settings.roleNames] || C.ROLE_NAMES.organizer;
-    return role === "organizer" ? names[0] : role === "participant" ? names[1] : "Just me";
+    return role === "organizer" ? names[0] : role === "participant" ? names[1] : state.partner ? "We both lead" : "Just me";
   }
   function personName(id) {
     if (id === state.deviceId) return state.profile.name || "You";
@@ -252,32 +371,52 @@
     paintAvatar($("#hero-avatar"), state.profile, state.profile.role);
   }
 
-  function renderHeader(sum) {
+  function latestOwnCheckin() {
+    let best = null;
+    for (const st of allRels()) { const c = C.latestCheckin(st, st.deviceId); if (c && (!best || c.at > best.at)) best = c; }
+    return best;
+  }
+
+  function renderHeader() {
+    const now = Date.now();
+    const sums = eachRel(() => C.summary(state, now));
     applyLook();
     $("#greeting").textContent = `Welcome, ${state.profile.name || "pup"}!`;
-    $("#done-count").textContent = sum.today.done;
-    $("#total-count").textContent = sum.today.due;
-    const pct = sum.today.due ? Math.round((sum.today.done / sum.today.due) * 100) : 0;
+    const done = sums.reduce((n, x) => n + x.today.done, 0), due = sums.reduce((n, x) => n + x.today.due, 0);
+    $("#done-count").textContent = done;
+    $("#total-count").textContent = due;
+    const pct = due ? Math.round((done / due) * 100) : 0;
     $("#progress-bar").style.width = pct + "%";
     $("#progress-track").setAttribute("aria-valuenow", String(pct));
-    $("#progress-label").textContent = !sum.today.due ? "Nothing due today. Enjoy the day!"
-      : sum.today.done === sum.today.due ? "Everything for today is done. Well done!"
-      : `${sum.today.due - sum.today.done} left for today`;
-    const r = R();
-    const pupName = r.mode === "owner-pup" ? personName(r.pup) : "";
-    $("#balance-chip").textContent = iAmOwner() ? `${pupName}: ${sum.balance} pts` : `${sum.balance} pts`;
-    $("#hero-sub").textContent = iAmOwner() ? `You're overseeing ${pupName}, your ${pupWord().toLowerCase()}.`
-      : iAmPup() ? `Your ${ownerWord().toLowerCase()} ${personName(r.owner)} sets your tasks. Small steps count.`
-      : state.profile.role === "organizer" && !state.partner ? `Pair with your ${pupWord().toLowerCase()} in Settings to start overseeing.`
-      : "Small steps count. Celebrate what gets done.";
-    renderOverview(r);
-    renderClicker(r);
-    const paired = !!(state.partner && syncStatus.paired);
-    $("#status-text").textContent = state.settings.paused ? "PAUSED" : paired ? `PAIRED WITH ${state.partner.name.toUpperCase()}` : "ON THIS DEVICE";
+    $("#progress-label").textContent = !due ? "Nothing due today. Enjoy the day!"
+      : done === due ? "Everything for today is done. Well done!"
+      : `${due - done} left for today`;
+    if (many()) {
+      // Points are kept per relationship: one balance each.
+      $("#balance-chip").textContent = allRels().map((st, i) => `${partnerNameOf(st)}: ${sums[i].balance} pts`).join(" · ");
+      const lead = allRels().filter((st) => withRel(st, iAmOwner)).map(partnerNameOf);
+      const follow = allRels().filter((st) => withRel(st, iAmPup)).map(partnerNameOf);
+      const bits = [];
+      if (follow.length) bits.push(`${andList(follow)} set${follow.length === 1 ? "s" : ""} your tasks.`);
+      if (lead.length) bits.push(`You're overseeing ${andList(lead)}.`);
+      $("#hero-sub").textContent = bits.join(" ") || "Small steps count. Celebrate what gets done.";
+    } else {
+      const sum = sums[0], r = R();
+      const pupName = r.mode === "owner-pup" ? personName(r.pup) : "";
+      $("#balance-chip").textContent = iAmOwner() ? `${pupName}: ${sum.balance} pts` : `${sum.balance} pts`;
+      $("#hero-sub").textContent = iAmOwner() ? `You're overseeing ${pupName}, your ${pupWord().toLowerCase()}.`
+        : iAmPup() ? `Your ${ownerWord().toLowerCase()} ${personName(r.owner)} sets your tasks. Small steps count.`
+        : state.profile.role === "organizer" && !state.partner ? `Pair with your ${pupWord().toLowerCase()} in Settings to start overseeing.`
+        : "Small steps count. Celebrate what gets done.";
+    }
+    renderOverview();
+    renderClicker();
+    const with_ = allRels().filter(linked).map(partnerNameOf);
+    $("#status-text").textContent = state.settings.paused ? "PAUSED" : with_.length ? `PAIRED WITH ${andList(with_).toUpperCase()}` : "ON THIS DEVICE";
     $("#status-pill").classList.toggle("paused", !!state.settings.paused);
     $("#pause-banner").hidden = !state.settings.paused;
     renderPartnerAlert();
-    const mine = C.latestCheckin(state, state.deviceId);
+    const mine = latestOwnCheckin();
     $("#quick-checkin-label").textContent = mine
       ? `How are you right now? Last check-in: ${COLOR_LABEL[mine.color].toLowerCase()}, ${fmtWhen(mine.at)}.`
       : "How are you right now?";
@@ -289,62 +428,79 @@
     });
   }
 
-  /** On the owner's phone: how the pup is doing and what is waiting, at a glance. */
-  function renderOverview(r) {
+  /** On the owner's phone: how each pup is doing and what is waiting, at a glance. */
+  function renderOverview() {
     const box = $("#pup-overview");
-    if (!iAmOwner()) { box.hidden = true; return; }
-    const pup = r.pup, m = state.members[pup] || {};
-    const last = C.latestCheckin(state, pup);
-    const waiting = (state.requests || []).filter((q) => !q.deleted && q.to === state.deviceId && q.status === "pending").length;
-    const open = (state.consequences || []).filter((q) => !q.deleted && q.to === pup && (q.status === "pending" || q.status === "accepted")).length;
-    box.hidden = false;
-    box.innerHTML = `<div class="overview-row"><span class="overview-who">${miniAvatar(pup)} <strong>${esc(personName(pup))}</strong>${m.paused ? ` <span class="chip-soft">Taking a break</span>` : ""}</span>
+    const parts = eachRel(() => {
+      if (!iAmOwner()) return "";
+      const pup = R().pup, m = state.members[pup] || {};
+      const last = C.latestCheckin(state, pup);
+      const waiting = (state.requests || []).filter((q) => !q.deleted && q.to === state.deviceId && q.status === "pending").length;
+      const open = (state.consequences || []).filter((q) => !q.deleted && q.to === pup && (q.status === "pending" || q.status === "accepted")).length;
+      return `<div class="overview-rel" data-rel="${esc(relOf(state))}"><div class="overview-row"><span class="overview-who">${miniAvatar(pup)} <strong>${esc(personName(pup))}</strong>${m.paused ? ` <span class="chip-soft">Taking a break</span>` : ""}</span>
       <span>${last ? `<span class="light-dot ${last.color}" aria-hidden="true"></span> ${esc(COLOR_LABEL[last.color])} <span class="muted tiny">${esc(fmtWhen(last.at))}</span>` : `<span class="muted">No check-in yet</span>`}</span></div>
-      <div class="row wrap">${waiting ? `<button class="primary small" id="overview-requests">🙋 ${waiting} request${waiting > 1 ? "s" : ""} waiting</button>` : `<span class="muted tiny">No requests waiting.</span>`}${open ? ` <span class="chip-soft">${open} open consequence${open > 1 ? "s" : ""}</span>` : ""}</div>`;
+      <div class="row wrap">${waiting ? `<button class="primary small" data-overview-requests>🙋 ${waiting} request${waiting > 1 ? "s" : ""} waiting</button>` : `<span class="muted tiny">No requests waiting.</span>`}${open ? ` <span class="chip-soft">${open} open consequence${open > 1 ? "s" : ""}</span>` : ""}</div></div>`;
+    }).filter(Boolean);
+    box.hidden = !parts.length;
+    box.innerHTML = parts.join("");
   }
 
   // ------------------------------------------------------------ clicker
 
-  function renderClicker(r) {
+  function renderClicker() {
     const row = $("#clicker-row");
-    const paired = !!state.partner;
+    const html = eachRel(clickerHtml).join("");
+    row.hidden = !html;
+    row.innerHTML = html;
+  }
+
+  function clickerHtml() {
+    const r = R();
+    const isPaired = !!state.partner;
     // Someone who picked the owner role sees their Click button even before pairing (greyed out, with the reason).
-    const ownerAlone = !paired && C.roleOf(state, state.deviceId) === "organizer";
-    const showSend = (paired || ownerAlone) && !(r.mode === "owner-pup" && !iAmOwner());
+    const ownerAlone = !isPaired && C.roleOf(state, state.deviceId) === "organizer";
+    const showSend = (isPaired || ownerAlone) && !(r.mode === "owner-pup" && !iAmOwner());
     const sendWhy = showSend ? (ownerAlone ? pairFirstForClicks() : C.canClick(state)) : "";
     const showSelf = !iAmOwner() && !ownerAlone;
-    if (!showSend && !showSelf) { row.hidden = true; return; }
+    if (!showSend && !showSelf) return "";
     const self = C.canSelfClick(state, Date.now());
-    row.hidden = false;
-    row.innerHTML = (showSend ? `<button class="primary clicker-btn" id="click-send"${sendWhy ? ` aria-disabled="true"` : ""}>${clickBurst ? `🔔 ×${clickBurst}` : `🔔 Click ${paired ? esc(personName(state.partner.deviceId)) : `your ${esc(pupWord().toLowerCase())}`}`}</button>` : "")
+    const one = !many(), burst = clickRel === state ? clickBurst : 0;
+    return `<div class="clicker-rel" data-rel="${esc(relOf(state))}">`
+      + (showSend ? `<button class="primary clicker-btn"${one ? ` id="click-send"` : ""} data-click="send"${sendWhy ? ` aria-disabled="true"` : ""}>${burst ? `🔔 ×${burst}` : `🔔 Click ${isPaired ? esc(personName(state.partner.deviceId)) : `your ${esc(pupWord().toLowerCase())}`}`}</button>` : "")
       + (showSend && sendWhy ? `<p class="muted tiny">${esc(sendWhy)}</p>` : "")
-      + (showSelf ? `<button class="secondary clicker-btn" id="click-self"${self.ok ? "" : ` aria-disabled="true"`}>🔔 Click myself${self.cost ? ` · ${self.cost} pts` : ""}</button>` : "")
-      + (showSelf && !self.ok ? `<p class="muted tiny">${esc(self.reason)}</p>` : "");
+      + (showSelf ? `<button class="secondary clicker-btn"${one ? ` id="click-self"` : ""} data-click="self"${self.ok ? "" : ` aria-disabled="true"`}>🔔 Click myself${one ? "" : ` (${esc(partnerNameOf(state))})`}${self.cost ? ` · ${self.cost} pts` : ""}</button>` : "")
+      + (showSelf && !self.ok ? `<p class="muted tiny">${esc(self.reason)}</p>` : "")
+      + `</div>`;
   }
 
   function pairFirstForClicks() {
     return `Pair with your ${C.roleOf(state, state.deviceId) === "organizer" ? pupWord().toLowerCase() : "partner"} in Settings first to send clicks.`;
   }
 
-  let clickBurst = 0, clickTimer = null;
+  let clickBurst = 0, clickTimer = null, clickRel = null;
   /** Quick taps add up (×2, ×3…) and go out together a moment after the last tap. */
   function tapClick() {
     const why = C.canClick(state);
     if (why) { toast(why); return; }
+    if (clickBurst && clickRel !== state) { clearTimeout(clickTimer); sendClicks(); }
+    clickRel = state;
     clickBurst = Math.min(C.LIMITS.clicks, clickBurst + 1);
     if (state.settings.sound !== "off") playSound("clicker");
-    const b = $("#click-send"); if (b) b.textContent = `🔔 ×${clickBurst}`;
+    const b = $(`.clicker-rel[data-rel="${relOf(state)}"] [data-click="send"]`); if (b) b.textContent = `🔔 ×${clickBurst}`;
     clearTimeout(clickTimer);
     clickTimer = setTimeout(sendClicks, 1200);
   }
   function sendClicks() {
-    const n = clickBurst; clickBurst = 0;
-    if (!n) return;
-    const res = C.sendNote(state, { clicks: n, text: "", emoji: "🐾" }, ctx());
-    if (!res.ok) { toast(res.errors[0].message); renderAll(); return; }
-    persist(); pushReminders(); pushSnapshot(); renderAll();
-    toast(`🔔 Clicked ${personName(state.partner.deviceId)}${n > 1 ? ` ×${n}` : ""}`);
-    syncSoon();
+    const n = clickBurst, st = clickRel;
+    clickBurst = 0; clickRel = null;
+    if (!n || !st) return;
+    withRel(st, () => {
+      const res = C.sendNote(state, { clicks: n, text: "", emoji: "🐾" }, ctx());
+      if (!res.ok) { toast(res.errors[0].message); renderAll(); return; }
+      persist(); pushReminders(); pushSnapshot(); renderAll();
+      toast(`🔔 Clicked ${personName(state.partner.deviceId)}${n > 1 ? ` ×${n}` : ""}`);
+      syncSoon([state.partner.deviceId]);
+    });
   }
   function selfClick() {
     const res = C.selfClick(state, ctx());
@@ -359,22 +515,28 @@
     for (let i = 0; i < Math.min(n, 10); i++) setTimeout(() => playSound("clicker"), i * 380);
   }
   $("#clicker-row").addEventListener("click", (e) => {
-    if (e.target.closest("#click-send")) tapClick();
-    else if (e.target.closest("#click-self")) selfClick();
+    if (e.target.closest('[data-click="send"]')) tapClick();
+    else if (e.target.closest('[data-click="self"]')) selfClick();
   });
 
+  let alertRel = null;
+  /** The newest yellow or red from any partner. */
   function renderPartnerAlert() {
-    const alert = C.partnerAlert(state, Date.now());
+    let alert = null;
+    alertRel = null;
+    eachRel((st) => { const a = C.partnerAlert(state, Date.now()); if (a && (!alert || a.at > alert.at)) { alert = a; alertRel = st; } });
     const show = !!alert && storageGet("pup_alert_seen") !== alert.id;
     $("#partner-alert").hidden = !show;
     if (!show) return;
-    const who = memberName(alert.by);
-    $("#partner-alert-dot").className = "light-dot " + alert.color;
-    const needs = alert.needs.length ? ` They'd like: ${alert.needs.map((n) => NEED_LABEL[n].toLowerCase()).join(", ")}.` : "";
-    const note = alert.note ? ` “${alert.note}”` : "";
-    $("#partner-alert-text").textContent = alert.color === "red"
-      ? `${who} called red ${fmtWhen(alert.at)}. Please stop and check in with them gently.${needs}${note}`
-      : `${who} checked in yellow ${fmtWhen(alert.at)}: time to slow down and check in.${needs}${note}`;
+    withRel(alertRel, () => {
+      const who = memberName(alert.by);
+      $("#partner-alert-dot").className = "light-dot " + alert.color;
+      const needs = alert.needs.length ? ` They'd like: ${alert.needs.map((n) => NEED_LABEL[n].toLowerCase()).join(", ")}.` : "";
+      const note = alert.note ? ` “${alert.note}”` : "";
+      $("#partner-alert-text").textContent = alert.color === "red"
+        ? `${who} called red ${fmtWhen(alert.at)}. Please stop and check in with them gently.${needs}${note}`
+        : `${who} checked in yellow ${fmtWhen(alert.at)}: time to slow down and check in.${needs}${note}`;
+    });
   }
 
   function taskRow(t, done) {
@@ -408,11 +570,12 @@
     // A routine step: its time and routine are shown on the routine card, and it's changed through the routine.
     const step = !!t.routineId;
     const when = step ? (earlier ? `<span class="chip-soft">Late</span>` : "") : `${earlier ? `<span class="chip-soft">Earlier</span> ` : ""}${esc(fmtDue(t.due))}${t.note ? " · " + esc(t.note) : ""}`;
-    return `<article class="task ${done ? "done" : ""}${t.routineId ? " step" : ""}">
+    const chip = step ? "" : relChip();
+    return tagRel(`<article class="task ${done ? "done" : ""}${t.routineId ? " step" : ""}">
       ${lead}
       <div class="task-main">
         ${titleEl}${esc(t.title)}${label ? `<span class="task-repeat">${esc(label)}</span>` : ""}${titleEl.startsWith("<label") ? "</label>" : "</span>"}
-        ${proofMeta || when ? `<div class="task-meta">${proofMeta}${when}</div>` : ""}
+        ${chip || proofMeta || when ? `<div class="task-meta">${chip}${proofMeta}${when}</div>` : ""}
       </div>
       <span class="points">+${t.points} pts</span>
       ${(canManage() && !step) || proofActions ? `<div class="task-actions">
@@ -420,63 +583,85 @@
         ${canManage() && !step ? `<button class="task-action" data-edit="${esc(t.id)}" aria-label="Edit ${esc(t.title)}">Edit</button>
         <button class="task-action delete" data-delete="${esc(t.id)}" aria-label="Delete ${esc(t.title)}">×</button>` : ""}
       </div>` : ""}
-    </article>`;
+    </article>`);
   }
 
   /** Hand-ins waiting for this person to check, as cards above the task list. */
   function renderProofPanel() {
-    const list = C.proofToReview(state, state.deviceId);
-    $("#proof-panel").hidden = !list.length;
-    if (!list.length) return;
-    $("#proof-panel-title").textContent = `📸 Handed in (${list.length})`;
-    $("#proof-list").innerHTML = list.map((x) => {
+    const list = eachRel(() => C.proofToReview(state, state.deviceId).map((x) => {
       const parts = [];
       if (x.photos.length) parts.push(x.photos.length === 1 ? "1 photo" : `${x.photos.length} photos`);
       if (x.audio) parts.push("a recording");
-      return `<article class="agreement proof pending">
+      return { at: x.at, html: tagRel(`<article class="agreement proof pending">
         <div><strong>${esc(x.title)}</strong></div>
         <p class="agreement-details">${esc(memberName(x.by))} handed in ${esc(parts.join(" and ") || "their proof")} ${esc(fmtWhen(x.at))}${x.note ? `: “${esc(x.note)}”` : ""}</p>
         <div class="task-actions"><button class="task-action accent" data-review="${esc(x.id)}">📸 Check it</button></div>
-      </article>`;
-    }).join("");
+      </article>`) };
+    })).flat();
+    $("#proof-panel").hidden = !list.length;
+    if (!list.length) return;
+    $("#proof-panel-title").textContent = `📸 Handed in (${list.length})`;
+    $("#proof-list").innerHTML = list.map((x) => x.html).join("");
   }
 
   function missedRow(t, folded) {
     const e = folded.failed.get(t.id);
     const pts = e && e.points ? `−${Math.abs(e.points)} pts` : "0 pts";
-    return `<article class="task missed">
+    return tagRel(`<article class="task missed">
       <span class="task-lock" aria-hidden="true">⏰</span>
       <div class="task-main">
         <span class="task-title">${esc(t.title)}</span>
-        <div class="task-meta"><span class="chip-soft">Missed</span> was ${esc(fmtDue(t.due))}</div>
+        <div class="task-meta">${t.routineId ? "" : relChip()}<span class="chip-soft">Missed</span> was ${esc(fmtDue(t.due))}</div>
       </div>
       <span class="points minus">${pts}</span>
       ${C.canForgive(state, state.deviceId) ? `<div class="task-actions"><button class="task-action" data-forgive="${esc(t.id)}" aria-label="Forgive ${esc(t.title)}">Forgive</button></div>` : ""}
-    </article>`;
+    </article>`);
+  }
+
+  /** Lists from every relationship, merged: by due time (open ones soonest first, the rest newest first). */
+  function mergedTasks() {
+    const lists = eachRel(() => {
+      const v = C.visibleTasks(state);
+      const row = (t, html) => ({ at: C.toMillis(t.due) || 0, html });
+      return {
+        open: v.open.map((t) => row(t, taskRow(t, false))),
+        done: v.done.map((t) => row(t, taskRow(t, true))),
+        missed: v.missed.map((t) => row(t, missedRow(t, v.folded)))
+      };
+    });
+    const pick = (key, desc) => (lists.length === 1 ? lists[0][key] : lists.flatMap((l) => l[key]).sort((a, b) => (desc ? b.at - a.at : a.at - b.at)));
+    return { open: pick("open"), done: pick("done", true), missed: pick("missed", true) };
   }
 
   function renderTasks() {
     renderProofPanel();
     renderRoutines();
-    const { open, done, missed, folded } = C.visibleTasks(state);
-    const r = R();
-    $("#add-task-open").hidden = !canManage();
-    $("#tasks-eyebrow").textContent = iAmOwner() ? `OVERSEEING ${personName(r.pup).toUpperCase()}` : iAmPup() ? `FROM ${personName(r.owner).toUpperCase()}` : "YOUR ROUTINE";
-    $("#tasks-title").textContent = iAmOwner() ? `${personName(r.pup)}'s tasks` : iAmPup() ? "Your tasks" : "Open tasks";
-    $("#tasks-foot").textContent = iAmPup() ? `Tasks come from your ${ownerWord().toLowerCase()}. Ask for changes with a request. You can always pause or call red.`
-      : iAmOwner() ? `Tasks are agreements, not punishments. ${personName(r.pup)} can always pause, call red, or ask for a change.`
-      : "Tasks are reminders and agreements, not punishments. Either person can pause, reschedule or remove an item at any time.";
-    $("#task-list").innerHTML = open.length ? open.map((t) => taskRow(t, false)).join("")
-      : `<div class="empty">🐾 ${iAmPup() ? "No open tasks right now. Good pup!" : "No open tasks. Add a small goal when you're ready."}</div>`;
+    const { open, done, missed } = mergedTasks();
+    $("#add-task-open").hidden = !allRels().some((st) => withRel(st, canManage));
+    if (many()) {
+      $("#tasks-eyebrow").textContent = `WITH ${partnerNames().toUpperCase()}`;
+      $("#tasks-title").textContent = "Open tasks";
+      $("#tasks-foot").textContent = "Each task shows who it's with. Tasks are agreements, not punishments: anyone can always pause, call red, or ask for a change.";
+    } else {
+      const r = R();
+      $("#tasks-eyebrow").textContent = iAmOwner() ? `OVERSEEING ${personName(r.pup).toUpperCase()}` : iAmPup() ? `FROM ${personName(r.owner).toUpperCase()}` : "YOUR ROUTINE";
+      $("#tasks-title").textContent = iAmOwner() ? `${personName(r.pup)}'s tasks` : iAmPup() ? "Your tasks" : "Open tasks";
+      $("#tasks-foot").textContent = iAmPup() ? `Tasks come from your ${ownerWord().toLowerCase()}. Ask for changes with a request. You can always pause or call red.`
+        : iAmOwner() ? `Tasks are agreements, not punishments. ${personName(r.pup)} can always pause, call red, or ask for a change.`
+        : "Tasks are reminders and agreements, not punishments. Either person can pause, reschedule or remove an item at any time.";
+      const ma = C.missedAgreement(state, Date.now());
+      if (ma && (iAmPup() || iAmOwner() || R().mode === "solo")) {
+        $("#tasks-foot").textContent = `Agreed: a task not done a minute after it's due is missed and locked${ma.points ? `, and costs ${ma.points} pts` : ""}. Never while paused or after a yellow or red check-in. ${C.canForgive(state, state.deviceId) ? "You can forgive a missed task." : `Only your ${ownerWord().toLowerCase()} can forgive one.`}`;
+      }
+    }
+    const pupOnly = allRels().every((st) => withRel(st, iAmPup));
+    $("#task-list").innerHTML = open.length ? open.map((x) => x.html).join("")
+      : `<div class="empty">🐾 ${pupOnly ? "No open tasks right now. Good pup!" : "No open tasks. Add a small goal when you're ready."}</div>`;
     $("#missed-section").hidden = !missed.length;
     $("#missed-total").textContent = `(${missed.length})`;
-    $("#missed-list").innerHTML = missed.slice(0, 30).map((t) => missedRow(t, folded)).join("");
-    const ma = C.missedAgreement(state, Date.now());
-    if (ma && (iAmPup() || iAmOwner() || R().mode === "solo")) {
-      $("#tasks-foot").textContent = `Agreed: a task not done a minute after it's due is missed and locked${ma.points ? `, and costs ${ma.points} pts` : ""}. Never while paused or after a yellow or red check-in. ${C.canForgive(state, state.deviceId) ? "You can forgive a missed task." : `Only your ${ownerWord().toLowerCase()} can forgive one.`}`;
-    }
+    $("#missed-list").innerHTML = missed.slice(0, 30).map((x) => x.html).join("");
     $("#done-total").textContent = `(${done.length})`;
-    $("#done-list").innerHTML = done.slice(0, 30).map((t) => taskRow(t, true)).join("") || `<div class="empty small">Completed tasks show up here.</div>`;
+    $("#done-list").innerHTML = done.slice(0, 30).map((x) => x.html).join("") || `<div class="empty small">Completed tasks show up here.</div>`;
   }
 
   const REQ_ICON = { reward: "🎁", permission: "🙋", task: "📝", attention: "💞" };
@@ -502,27 +687,34 @@
   function renderRequests() {
     const panel = $("#request-panel");
     const now = Date.now();
-    const list = (state.requests || []).filter((q) => !q.deleted && (q.to === state.deviceId || q.by === state.deviceId));
-    const open = list.filter((q) => q.status === "pending").sort((a, b) => a.at - b.at);
-    const recent = list.filter((q) => q.status !== "pending" && now - q.updatedAt < 7 * 86400000).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 6);
-    panel.hidden = !state.partner;
+    const rows = eachRel(() => {
+      const list = (state.requests || []).filter((q) => !q.deleted && (q.to === state.deviceId || q.by === state.deviceId));
+      return {
+        open: list.filter((q) => q.status === "pending").map((q) => ({ at: q.at, html: tagRel(requestCard(q)) })),
+        recent: list.filter((q) => q.status !== "pending" && now - q.updatedAt < 7 * 86400000).map((q) => ({ at: q.updatedAt, html: tagRel(requestCard(q)) }))
+      };
+    });
+    panel.hidden = !paired();
     if (panel.hidden) return;
-    $("#request-open").hidden = !canSendRequest();
-    $("#request-open").textContent = iAmPup() ? `🙋 Ask ${personName(R().owner)}` : "🙋 Ask";
-    $("#request-title").textContent = iAmOwner() ? `Requests from ${personName(R().pup)}` : "Requests";
+    $("#request-open").hidden = !allRels().some((st) => withRel(st, canSendRequest));
+    if (many()) {
+      $("#request-open").textContent = "🙋 Ask";
+      $("#request-title").textContent = "Requests";
+    } else {
+      $("#request-open").textContent = iAmPup() ? `🙋 Ask ${personName(R().owner)}` : "🙋 Ask";
+      $("#request-title").textContent = iAmOwner() ? `Requests from ${personName(R().pup)}` : "Requests";
+    }
+    const open = rows.flatMap((r) => r.open).sort((a, b) => a.at - b.at);
+    const recent = rows.flatMap((r) => r.recent).sort((a, b) => b.at - a.at).slice(0, 6);
     const shown = open.concat(recent);
-    $("#request-list").innerHTML = shown.length ? shown.map(requestCard).join("")
-      : `<p class="muted tiny">${iAmOwner() ? "Nothing to answer right now." : "Ask for a reward, permission, attention or a change to your tasks."}</p>`;
+    const ownerOnly = allRels().every((st) => withRel(st, iAmOwner));
+    $("#request-list").innerHTML = shown.length ? shown.map((x) => x.html).join("")
+      : `<p class="muted tiny">${ownerOnly ? "Nothing to answer right now." : "Ask for a reward, permission, attention or a change to your tasks."}</p>`;
   }
 
-  function renderRewards(sum) {
-    const r0 = R();
-    $("#add-reward-open").hidden = !canManage();
-    $("#balance-line").innerHTML = iAmOwner() ? `${esc(personName(r0.pup))} has <strong id="reward-balance">${sum.balance}</strong> points. Rewards are spent when you approve a request.`
-      : iAmPup() ? `You have <strong id="reward-balance">${sum.balance}</strong> points. Ask ${esc(personName(r0.owner))} for a reward when you're ready.`
-      : `You have <strong id="reward-balance">${sum.balance}</strong> points to spend.`;
+  function rewardCards(sum) {
     const rewards = state.rewards.filter((r) => !r.deleted).sort((a, b) => a.cost - b.cost);
-    $("#reward-grid").innerHTML = rewards.length ? rewards.map((r) => {
+    return rewards.length ? rewards.map((r) => {
       const short = r.cost - sum.balance;
       const action = iAmOwner() ? ""
         : iAmPup() ? `<button class="${short > 0 ? "secondary" : "primary"} small" data-ask-reward="${esc(r.id)}" ${short > 0 ? "disabled" : ""} aria-label="Ask for ${esc(r.title)} (${r.cost} points)">${short > 0 ? `${short} to go` : "Ask for it"}</button>`
@@ -533,11 +725,34 @@
         <div class="reward-foot"><span class="tag">${r.cost} points</span>${action}</div>
       </article>`;
     }).join("") : `<div class="empty">No rewards yet.${canManage() ? " Add one you both agree on." : ""}</div>`;
+  }
+
+  function redeemedRows() {
     const person = C.pointsPerson(state);
-    const redeemed = state.ledger.filter((e) => e.type === "redeem" && C.forOf(e) === person).sort((a, b) => b.at - a.at).slice(0, 20);
-    $("#redeem-history").innerHTML = redeemed.length
-      ? redeemed.map((e) => `<li><span>🎁 ${esc(e.title)}</span><span class="muted">${-e.points} pts · ${e.for && e.for !== e.by ? "approved by " : ""}${esc(memberName(e.by))} · ${esc(fmtWhen(e.at))}</span></li>`).join("")
-      : `<li class="muted">Nothing redeemed yet.</li>`;
+    return state.ledger.filter((e) => e.type === "redeem" && C.forOf(e) === person).map((e) => ({ at: e.at,
+      html: `<li><span>🎁 ${esc(e.title)}</span><span class="muted">${relChip()}${-e.points} pts · ${e.for && e.for !== e.by ? "approved by " : ""}${esc(memberName(e.by))} · ${esc(fmtWhen(e.at))}</span></li>` }));
+  }
+
+  /** Each relationship has its own points and its own reward shelf. */
+  function renderRewards() {
+    const now = Date.now();
+    $("#add-reward-open").hidden = !allRels().some((st) => withRel(st, canManage));
+    if (many()) {
+      $("#balance-line").textContent = "Each of you keeps your own points and rewards.";
+      $("#reward-grid").innerHTML = eachRel(() => {
+        const sum = C.summary(state, now), name = esc(partnerNameOf(state));
+        const title = iAmOwner() ? `${name} has ${sum.balance} points` : `With ${name}: ${sum.balance} points`;
+        return `<section class="rel-shop" data-rel="${esc(relOf(state))}"><h3 class="rel-shop-title">${title}</h3><div class="reward-grid">${rewardCards(sum)}</div></section>`;
+      }).join("");
+    } else {
+      const sum = C.summary(state, now), r0 = R();
+      $("#balance-line").innerHTML = iAmOwner() ? `${esc(personName(r0.pup))} has <strong id="reward-balance">${sum.balance}</strong> points. Rewards are spent when you approve a request.`
+        : iAmPup() ? `You have <strong id="reward-balance">${sum.balance}</strong> points. Ask ${esc(personName(r0.owner))} for a reward when you're ready.`
+        : `You have <strong id="reward-balance">${sum.balance}</strong> points to spend.`;
+      $("#reward-grid").innerHTML = rewardCards(sum);
+    }
+    const redeemed = eachRel(redeemedRows).flat().sort((a, b) => b.at - a.at).slice(0, 20);
+    $("#redeem-history").innerHTML = redeemed.length ? redeemed.map((x) => x.html).join("") : `<li class="muted">Nothing redeemed yet.</li>`;
   }
 
   const ACTIVITY_VERBS = {
@@ -560,33 +775,41 @@
     "letter-sealed": "sealed a letter", "letter-edited": "changed a sealed letter", "letter-opened": "opened a letter", "agreement-kept": "kept, after a review,"
   };
 
-  function renderProgress(sum) {
-    $("#progress-title").textContent = iAmOwner() ? `${personName(R().pup)}'s progress` : "Progress snapshot";
-    $("#stat-done").textContent = sum.completedTotal;
-    $("#stat-points").textContent = sum.balance;
-    $("#stat-open").textContent = sum.open;
-    $("#stat-streak").textContent = sum.streak.current;
-    $("#stat-best").textContent = sum.streak.best ? `Best: ${sum.streak.best}` : "";
+  function renderProgress() {
+    const now = Date.now();
+    const sums = eachRel(() => C.summary(state, now));
+    const add = (f) => sums.reduce((n, x) => n + f(x), 0);
+    $("#progress-title").textContent = many() ? "Progress snapshot" : iAmOwner() ? `${personName(R().pup)}'s progress` : "Progress snapshot";
+    $("#stat-done").textContent = add((x) => x.completedTotal);
+    $("#stat-points").textContent = many() ? allRels().map((st, i) => `${sums[i].balance}`).join(" · ") : sums[0].balance;
+    $("#stat-open").textContent = add((x) => x.open);
+    const streak = Math.max(...sums.map((x) => x.streak.current)), best = Math.max(...sums.map((x) => x.streak.best));
+    $("#stat-streak").textContent = streak;
+    $("#stat-best").textContent = best ? `Best: ${best}` : "";
     renderGoals();
-    const max = Math.max(1, ...sum.week.days.map((d) => d.count));
-    $("#week-chart").innerHTML = sum.week.days.map((d) => {
+    const days = sums[0].week.days.map((d, i) => ({ date: d.date, count: sums.reduce((n, x) => n + ((x.week.days[i] || {}).count || 0), 0) }));
+    const max = Math.max(1, ...days.map((d) => d.count));
+    $("#week-chart").innerHTML = days.map((d) => {
       const label = d.date.toLocaleDateString([], { weekday: "short" });
       return `<div class="bar-col" title="${d.count} on ${esc(label)}"><span class="bar-count">${d.count || ""}</span><div class="bar" style="height:${Math.round((d.count / max) * 100)}%"></div><span class="bar-label">${esc(label)}</span></div>`;
     }).join("");
-    $("#week-chart").setAttribute("aria-label", "Tasks completed per day: " + sum.week.days.map((d) => `${d.date.toLocaleDateString([], { weekday: "long" })} ${d.count}`).join(", "));
-    $("#week-compare").textContent = `${sum.week.count} completed and ${sum.week.points} points in the last 7 days (the week before: ${sum.lastWeek.count}).`;
-    $("#month-summary").textContent = `This month so far: ${sum.month.count} completed, ${sum.month.points} points.`;
-    $("#badge-grid").innerHTML = C.badges(state, Date.now(), C.pointsPerson(state)).map((b) =>
+    $("#week-chart").setAttribute("aria-label", "Tasks completed per day: " + days.map((d) => `${d.date.toLocaleDateString([], { weekday: "long" })} ${d.count}`).join(", "));
+    $("#week-compare").textContent = `${add((x) => x.week.count)} completed and ${add((x) => x.week.points)} points in the last 7 days (the week before: ${add((x) => x.lastWeek.count)}).`;
+    $("#month-summary").textContent = `This month so far: ${add((x) => x.month.count)} completed, ${add((x) => x.month.points)} points.`;
+    // A badge counts when it was earned with anyone.
+    const sets = eachRel(() => C.badges(state, now, C.pointsPerson(state)));
+    const badges = sets[0].map((b, i) => ({ ...b, earned: sets.some((list) => list[i] && list[i].earned) }));
+    $("#badge-grid").innerHTML = badges.map((b) =>
       `<div class="badge ${b.earned ? "earned" : ""}${b.goal ? " trophy" : ""}" aria-label="${esc(b.name)}: ${b.earned ? "earned" : "not yet"}. ${esc(b.hint)}"><span aria-hidden="true">${b.emoji}</span><strong>${esc(b.name)}</strong><small>${esc(b.hint)}</small></div>`).join("");
-    const acts = state.activity.slice(-30).reverse();
-    $("#activity-list").innerHTML = acts.length ? acts.map((a) =>
-      `<li><span><strong>${esc(memberName(a.by))}</strong> ${esc(ACTIVITY_VERBS[a.type] || a.type)} ${a.text ? `“${esc(a.text)}”` : ""}</span><span class="muted">${esc(fmtWhen(a.at))}</span></li>`).join("")
+    const acts = eachRel(() => state.activity.slice(-30).map((a) => ({ at: a.at,
+      html: `<li><span>${relChip()}<strong>${esc(memberName(a.by))}</strong> ${esc(ACTIVITY_VERBS[a.type] || a.type)} ${a.text ? `“${esc(a.text)}”` : ""}</span><span class="muted">${esc(fmtWhen(a.at))}</span></li>` }))).flat();
+    acts.sort((a, b) => b.at - a.at);
+    $("#activity-list").innerHTML = acts.length ? acts.slice(0, 30).map((x) => x.html).join("")
       : `<li class="muted">Activity shows up here.</li>`;
   }
 
   function renderAll() {
-    const sum = C.summary(state, Date.now());
-    renderHeader(sum); renderRequests(); renderTasks(); renderRewards(sum); renderConnect(); renderAgreements(); renderProgress(sum); renderTogether();
+    renderHeader(); renderRequests(); renderTasks(); renderRewards(); renderConnect(); renderAgreements(); renderProgress(); renderTogether();
   }
 
   // ------------------------------------------------------------ tabs (WAI-ARIA tabs pattern)
@@ -658,9 +881,10 @@
     if (first) first.focus();
   }
 
-  function openTaskDialog(task) {
+  function openTaskDialog(task, opts) {
     editingTaskId = task ? task.id : null;
     const form = $("#task-form"); clearErrors(form);
+    relPicker(form, canManage, { editing: !!task || !!(opts && opts.fixed) });
     $("#task-dialog-title").textContent = task ? "Edit task" : "Add a task";
     $("#save-task").textContent = task ? "Save changes" : "Add task";
     $("#task-title").value = task ? task.title : "";
@@ -674,14 +898,19 @@
     $("#task-note").value = task ? task.note : "";
     $("#task-proof-photos").value = String(task && task.proof ? task.proof.photos : 0);
     $("#task-proof-voice").checked = !!(task && task.proof && task.proof.voice);
-    const r = R();
-    $("#task-proof-hint").textContent = r.mode === "owner-pup" ? `${personName(r.pup)} hands these in from the app; the task counts (and earns its points) once you approve them. You can also send it back.`
-      : r.mode === "equal" ? "Whoever does it hands these in, and the other person checks them before it counts."
-      : "You'll add these when you finish the task. They stay on this phone.";
+    taskProofHint();
     syncRepeatFields();
     openDialog($("#task-dialog"));
     $("#task-title").focus();
   }
+
+  function taskProofHint() {
+    const r = R();
+    $("#task-proof-hint").textContent = r.mode === "owner-pup" ? `${personName(r.pup)} hands these in from the app; the task counts (and earns its points) once you approve them. You can also send it back.`
+      : r.mode === "equal" ? "Whoever does it hands these in, and the other person checks them before it counts."
+      : "You'll add these when you finish the task. They stay on this phone.";
+  }
+  relPickHooks["task-form"] = taskProofHint;
 
   $("#add-task-open").addEventListener("click", () => openTaskDialog(null));
 
@@ -775,6 +1004,8 @@
   function mediaUrl(id) { return String(callNative("mediaUrl", id) || ""); }
 
   function openHandIn(taskId) {
+    const home = relWhere((st) => st.tasks.some((x) => x.id === taskId && !x.deleted));
+    if (home) state = home;
     const t = state.tasks.find((x) => x.id === taskId && !x.deleted);
     if (!t || !C.needsProof(t)) return;
     if (!C.canHandIn(state, t, state.deviceId)) { toast(`Only ${personName(t.assignee || R().pup)} hands this in.`); return; }
@@ -790,11 +1021,13 @@
     if (back) $("#handin-returned").textContent = `↩️ Sent back by ${memberName(last.reviewedBy)}${last.reply ? `: “${last.reply}”` : "."}`;
     $("#handin-note").value = "";
     $("#err-handin").textContent = "";
-    renderHandIn();
+    renderHandInNow();
     openDialog($("#handin-dialog"));
   }
 
-  function renderHandIn() {
+  /** Native events (photo taken, recording done) redraw the hand-in for the relationship it was opened in. */
+  function renderHandIn() { withRel(dialogRel("#handin-dialog"), renderHandInNow); }
+  function renderHandInNow() {
     if (!draft) return;
     const t = state.tasks.find((x) => x.id === draft.taskId);
     if (!t) return;
@@ -902,16 +1135,19 @@
   }
 
   function openReview(subId) {
+    const home = relWhere((st) => (st.submissions || []).some((x) => x.id === subId && !x.deleted));
+    if (home) state = home;
     const x = (state.submissions || []).find((s) => s.id === subId && !s.deleted);
     if (!x) return;
     reviewingId = subId;
     $("#review-reply").value = "";
-    renderReview();
+    renderReviewNow();
     openDialog($("#review-dialog"));
     fetchProofMedia(true, C.proofMediaIds([x]));
   }
 
-  function renderReview() {
+  function renderReview() { withRel(dialogRel("#review-dialog"), renderReviewNow); }
+  function renderReviewNow() {
     const x = (state.submissions || []).find((s) => s.id === reviewingId);
     if (!x) return;
     const t = state.tasks.find((k) => k.id === x.taskId);
@@ -946,22 +1182,29 @@
     $("#review-approve").textContent = t ? `✅ Approve (+${t.points} pts)` : "✅ Approve";
   }
 
-  /** Get the photos/recordings of hand-ins waiting for this person from the partner's phone. */
+  /** Get the photos/recordings of hand-ins waiting for this person from each partner's phone. */
   function fetchProofMedia(force, extra) {
-    if (!native || !state.partner || mediaFetch.busy) return;
+    if (!native || !paired() || mediaFetch.busy) return;
     if (!force && mediaFetch.failed && Date.now() - mediaFetch.failedAt < 60000) return;
-    const ids = C.proofMediaIds(C.proofToReview(state, state.deviceId)).concat(extra || []);
-    if (!ids.length) return;
-    const missing = nativeJson("missingMedia", JSON.stringify(ids)) || [];
-    if (!missing.length) return;
-    if (callNative("fetchMedia", JSON.stringify(missing))) mediaFetch.busy = true;
-    else { mediaFetch.failed = true; mediaFetch.failedAt = Date.now(); }
+    let started = false, failed = false;
+    for (const st of allRels()) {
+      if (!st.partner) continue;
+      const ids = withRel(st, () => C.proofMediaIds(C.proofToReview(state, state.deviceId))).concat(st === state ? extra || [] : []);
+      if (!ids.length) continue;
+      const missing = nativeJson("missingMedia", JSON.stringify(ids)) || [];
+      if (!missing.length) continue;
+      if (callNative("fetchMedia", st.partner.deviceId, JSON.stringify(missing))) started = true; else failed = true;
+    }
+    if (started) mediaFetch.busy = true;
+    else if (failed) { mediaFetch.failed = true; mediaFetch.failedAt = Date.now(); }
     if (reviewingId) renderReview();
   }
 
   function reviewMediaIds() {
-    const x = (state.submissions || []).find((s) => s.id === reviewingId);
-    return x ? C.proofMediaIds([x]) : [];
+    return withRel(dialogRel("#review-dialog"), () => {
+      const x = (state.submissions || []).find((s) => s.id === reviewingId);
+      return x ? C.proofMediaIds([x]) : [];
+    });
   }
 
   function onMediaReady(data) {
@@ -971,7 +1214,7 @@
     if (reviewingId && $("#review-dialog").open) {
       renderReview();
       // Still looking at it: try again in a little while (the partner may just be opening the app).
-      if (mediaFetch.failed) setTimeout(() => { if (reviewingId && $("#review-dialog").open) fetchProofMedia(true, reviewMediaIds()); }, 15000);
+      if (mediaFetch.failed) setTimeout(() => { if (reviewingId && $("#review-dialog").open) withRel(dialogRel("#review-dialog"), () => fetchProofMedia(true, reviewMediaIds())); }, 15000);
     }
   }
 
@@ -1017,6 +1260,7 @@
   function openRewardDialog(r) {
     editingRewardId = r ? r.id : null;
     clearErrors($("#reward-form"));
+    relPicker($("#reward-form"), canManage, { editing: !!r });
     $("#reward-dialog-title").textContent = r ? "Edit reward" : "Add a reward";
     $("#save-reward").textContent = r ? "Save changes" : "Add reward";
     $("#reward-title").value = r ? r.title : "";
@@ -1049,7 +1293,7 @@
     if (!rd) return;
     const r = state.rewards.find((x) => x.id === rd.dataset.redeem && !x.deleted);
     if (!r) return;
-    if (!await ask(`Redeem "${r.title}"?`, `This uses ${r.cost} of your points.`, "Redeem")) return;
+    if (!await ask(`Redeem "${r.title}"?`, `This uses ${r.cost} of your points${many() ? ` with ${partnerNameOf(state)}` : ""}.`, "Redeem")) return;
     const res = C.redeemReward(state, r.id, ctx());
     if (res.ok) { playSound("chime"); toast(`Enjoy your treat! ${r.emoji}`); save(); renderAll(); }
     else toast(res.reason === "insufficient" ? `${res.needed} more points to go` : "Reward not found");
@@ -1081,40 +1325,73 @@
     return `<span class="light-dot ${c.color}" aria-hidden="true"></span> <strong>${esc(COLOR_LABEL[c.color])}</strong> ${bits.join(" ")}${c.private ? ` <span class="chip-soft">Private</span>` : ""}${c.note ? `<span class="checkin-note">“${esc(c.note)}”</span>` : ""}`;
   }
 
+  /** The note form follows the partner picked in it. */
+  function syncNoteForm() {
+    withRel(formRel($("#note-form")), () => {
+      $("#note-points-box").hidden = iAmPup();
+      // Shown to everyone who may click (greyed out with the reason until they can); pups in owner/pup mode can't.
+      const clickWhy = state.partner ? C.canClick(state) : pairFirstForClicks();
+      $("#note-click-box").hidden = R().mode === "owner-pup" && !iAmOwner();
+      $("#note-click").disabled = !!clickWhy;
+      if (clickWhy) $("#note-click").checked = false;
+      $("#note-click-why").textContent = clickWhy || "";
+      $("#note-click-why").hidden = !clickWhy;
+    });
+  }
+  relPickHooks["note-form"] = syncNoteForm;
+
+  const COLOR_RANK = { green: 1, yellow: 2, red: 3 };
   function renderConnect() {
     const now = Date.now();
-    $("#note-points-box").hidden = iAmPup();
-    // Shown to everyone who may click (greyed out with the reason until they can); pups in owner/pup mode can't.
-    const clickWhy = state.partner ? C.canClick(state) : pairFirstForClicks();
-    $("#note-click-box").hidden = R().mode === "owner-pup" && !iAmOwner();
-    $("#note-click").disabled = !!clickWhy;
-    if (clickWhy) $("#note-click").checked = false;
-    $("#note-click-why").textContent = clickWhy || "";
-    $("#note-click-why").hidden = !clickWhy;
-    const people = [state.deviceId].concat(state.partner ? [state.partner.deviceId] : []);
-    $("#checkin-people").innerHTML = people.map((id) => {
-      const last = C.latestCheckin(state, id);
-      const days = C.checkinHistory(state, id, now, 14);
-      const strip = days.map((d) => `<span class="day-dot ${d.color || "none"}" title="${esc(d.date.toLocaleDateString([], { month: "short", day: "numeric" }))}: ${d.color ? COLOR_LABEL[d.color] : "no check-in"}"></span>`).join("");
-      const summary = days.map((d) => `${d.date.toLocaleDateString([], { weekday: "short" })} ${d.color || "none"}`).join(", ");
-      return `<article class="person">
-        <h4>${miniAvatar(id)}${esc(personName(id))}${id === state.deviceId ? " (you)" : ""}</h4>
+    relPicker($("#note-form"), () => !!state.partner, { keep: true });
+    relPicker($("#checkin-form"), null, { keep: true, all: "Everyone", allFirst: true });
+    syncNoteForm();
+    const me = state.deviceId;
+    const strip = (days) => days.map((d) => `<span class="day-dot ${d.color || "none"}" title="${esc(d.date.toLocaleDateString([], { month: "short", day: "numeric" }))}: ${d.color ? COLOR_LABEL[d.color] : "no check-in"}"></span>`).join("");
+    const summary = (days) => days.map((d) => `${d.date.toLocaleDateString([], { weekday: "short" })} ${d.color || "none"}`).join(", ");
+    const person = (id, last, days, rel) => `<article class="person"${rel !== undefined ? ` data-rel="${esc(rel)}"` : ""}>
+        <h4>${miniAvatar(id)}${esc(personName(id))}${id === me ? " (you)" : ""}</h4>
         <p class="person-last">${last ? `${checkinLine(last)} <span class="muted tiny">${esc(fmtWhen(last.at))}</span>` : `<span class="muted">No check-ins yet.</span>`}</p>
-        <div class="day-strip" role="img" aria-label="Last 14 days: ${esc(summary)}">${strip}</div>
+        <div class="day-strip" role="img" aria-label="Last 14 days: ${esc(summary(days))}">${strip(days)}</div>
       </article>`;
-    }).join("");
-    const recent = state.checkins.filter((c) => !c.deleted).sort((a, b) => b.at - a.at).slice(0, 20);
-    $("#checkin-list").innerHTML = recent.length ? recent.map((c) => `<li><span>${esc(personName(c.by))}: ${checkinLine(c)}</span><span class="muted">${esc(fmtWhen(c.at))}${c.by === state.deviceId ? ` <button class="task-action delete" data-delete-checkin="${esc(c.id)}" aria-label="Remove this check-in">×</button>` : ""}</span></li>`).join("")
+    // You: your check-ins go to everyone you picked, so each day shows the most serious one.
+    const histories = eachRel(() => C.checkinHistory(state, me, now, 14));
+    const myDays = histories[0].map((d, i) => {
+      let color = null;
+      for (const h of histories) { const c = h[i] && h[i].color; if (c && (!color || COLOR_RANK[c] > COLOR_RANK[color])) color = c; }
+      return { date: d.date, color };
+    });
+    const people = [person(me, latestOwnCheckin(), myDays)].concat(eachRel(() => (state.partner
+      ? person(state.partner.deviceId, C.latestCheckin(state, state.partner.deviceId), C.checkinHistory(state, state.partner.deviceId, now, 14), relOf(state)) : "")));
+    $("#checkin-people").innerHTML = people.join("");
+    // Check-ins: yours sent to several partners are one entry (the copies share an id).
+    const seen = new Map();
+    eachRel(() => state.checkins.filter((c) => !c.deleted).forEach((c) => {
+      const key = c.by === me ? "me:" + c.id : relOf(state) + ":" + c.id;
+      const e = seen.get(key) || { c, rels: [], st: state };
+      e.rels.push(state);
+      seen.set(key, e);
+    }));
+    const recent = Array.from(seen.values()).sort((a, b) => b.c.at - a.c.at).slice(0, 20);
+    $("#checkin-list").innerHTML = recent.length ? recent.map(({ c, rels, st }) => withRel(st, () => {
+      const to = many() && c.by === me ? ` <span class="rel-chip">to ${esc(andList(rels.map(partnerNameOf)))}</span>` : "";
+      return tagRel(`<li><span>${esc(personName(c.by))}: ${checkinLine(c)}${to}</span><span class="muted">${esc(fmtWhen(c.at))}${c.by === me ? ` <button class="task-action delete" data-delete-checkin="${esc(c.id)}" aria-label="Remove this check-in">×</button>` : ""}</span></li>`);
+    })).join("")
       : `<li class="muted">Check-ins show up here.</li>`;
     renderLetters();
-    const notes = state.notes.filter((n) => !n.deleted).sort((a, b) => b.at - a.at).slice(0, 30);
-    $("#note-list").innerHTML = notes.length ? notes.map((n) => `<li><span>${n.clicks ? `<span class="click-chip">🔔${n.clicks > 1 ? ` ×${n.clicks}` : ""}</span>` : `<span aria-hidden="true">${esc(n.emoji)}</span>`} ${n.clicks && !n.text ? "Click!" : esc(n.text)}<br><small class="muted">From ${esc(personName(n.by))}${n.points ? ` · +${n.points} pts` : ""}</small></span><span class="muted">${esc(fmtWhen(n.at))}${n.by === state.deviceId ? ` <button class="task-action delete" data-delete-note="${esc(n.id)}" aria-label="Remove this note">×</button>` : ""}</span></li>`).join("")
+    const notes = eachRel(() => state.notes.filter((n) => !n.deleted).map((n) => ({ at: n.at,
+      html: tagRel(`<li><span>${n.clicks ? `<span class="click-chip">🔔${n.clicks > 1 ? ` ×${n.clicks}` : ""}</span>` : `<span aria-hidden="true">${esc(n.emoji)}</span>`} ${n.clicks && !n.text ? "Click!" : esc(n.text)}<br><small class="muted">From ${esc(personName(n.by))}${n.by === me && many() && state.partner ? ` to ${esc(partnerNameOf(state))}` : ""}${n.points ? ` · +${n.points} pts` : ""}</small></span><span class="muted">${esc(fmtWhen(n.at))}${n.by === me ? ` <button class="task-action delete" data-delete-note="${esc(n.id)}" aria-label="Remove this note">×</button>` : ""}</span></li>`) }))).flat()
+      .sort((a, b) => b.at - a.at).slice(0, 30);
+    $("#note-list").innerHTML = notes.length ? notes.map((x) => x.html).join("")
       : `<li class="muted">No notes yet. A little praise goes a long way.</li>`;
   }
 
-  function afterCheckin(res) {
+  /** A check-in went to these relationships: save, and tell those partners right away. */
+  function afterCheckin(res, rels) {
+    const ids = rels.filter((st) => st.partner).map(relOf);
+    ids.forEach((id) => dirty.add(id));
     save(); renderAll(); fillSettingsForm();
-    if (state.partner && syncStatus.paired) startSync(true);
+    if (ids.length && syncStatus.paired) startSync(true, ids);
     if (res.checkin.color === "red") toast((res.paused ? "Red: everything is paused for you." : "Red noted. You're already paused.") + (res.setAside ? " Open consequences are set aside." : "") + " Take the time you need 🌙");
     else toast(res.checkin.private ? "Check-in saved privately" : "Thanks for checking in 🐾");
   }
@@ -1124,9 +1401,9 @@
     if (!q) return;
     const color = q.dataset.quick;
     if (color === "red") {
-      // A stop signal must never be more than one tap away: no dialog, no questions.
-      const res = C.addCheckin(state, { color: "red" }, ctx());
-      if (res.ok) afterCheckin(res);
+      // A stop signal must never be more than one tap away: no dialog, no questions. It reaches every partner.
+      const res = addCheckinTo(allRels(), { color: "red" });
+      if (res.ok) afterCheckin(res, allRels());
       return;
     }
     resetCheckinForm(color);
@@ -1135,17 +1412,29 @@
     $("#checkin-note").focus();
   });
 
+  /** The same check-in in each of these relationships (one id, so it shows once). */
+  function addCheckinTo(rels, input) {
+    let first = null;
+    for (const st of rels) {
+      const res = withRel(st, () => C.addCheckin(state, input, ctx()));
+      if (!res.ok) return res;
+      if (first) res.checkin.id = first.checkin.id; else first = res;
+    }
+    return first || { ok: false, errors: [{ message: "Nobody to check in with." }] };
+  }
+
   $("#checkin-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const color = ($("#checkin-color input:checked") || {}).value;
-    const res = C.addCheckin(state, {
+    const rels = relTargets(e.currentTarget);
+    const res = addCheckinTo(rels, {
       color, mood: Number(($("#mood-picker input:checked") || { value: 0 }).value),
       needs: $$("#needs-picker input:checked").map((c) => c.value),
       note: $("#checkin-note").value, private: $("#checkin-private").checked
-    }, ctx());
+    });
     if (!res.ok) { $("#err-checkin-color").textContent = res.errors[0].message; $("#checkin-color input").focus(); return; }
     resetCheckinForm(null);
-    afterCheckin(res);
+    afterCheckin(res, rels);
   });
 
   $("#note-form").addEventListener("submit", (e) => {
@@ -1162,7 +1451,10 @@
   document.addEventListener("click", async (e) => {
     const dc = e.target.closest("[data-delete-checkin]");
     if (dc) {
-      if (await ask("Remove this check-in?", "It's removed from both phones at the next sync.", "Remove", { danger: true }) && C.deleteCheckin(state, dc.dataset.deleteCheckin, ctx()).ok) { save(); renderAll(); }
+      if (!await ask("Remove this check-in?", "It's removed from both phones at the next sync.", "Remove", { danger: true })) return;
+      let gone = false;
+      for (const st of allRels()) if (withRel(st, () => C.deleteCheckin(state, dc.dataset.deleteCheckin, ctx()).ok)) { gone = true; if (st.partner) dirty.add(relOf(st)); }
+      if (gone) { save(); renderAll(); }
       return;
     }
     const dn = e.target.closest("[data-delete-note]");
@@ -1172,7 +1464,7 @@
   });
 
   $("#partner-alert-seen").addEventListener("click", () => {
-    const alert = C.partnerAlert(state, Date.now());
+    const alert = alertRel && C.partnerAlert(alertRel, Date.now());
     if (alert) storageSet("pup_alert_seen", alert.id);
     renderPartnerAlert();
   });
@@ -1227,7 +1519,7 @@
       ${a.kind === "deduction" ? `<p class="task-meta">Up to ${a.points} pts per deduction</p>` : ""}
       ${a.kind === "selfclick" ? `<p class="task-meta">${a.points ? `${a.points} pts per self-click` : "Self-clicks are free"}</p>` : ""}
       ${a.kind === "missed" ? `<p class="task-meta">${a.points ? `−${a.points} pts per missed task` : "Missed tasks lock, no points taken"}</p>` : ""}
-      <p class="task-meta">${esc(status)}${st.needsReview ? ` <span class="chip-soft">Time to review</span>` : a.reviewOn ? ` · review ${esc(C.parseDateKey(a.reviewOn) ? new Date(a.reviewOn + "T00:00").toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }) : a.reviewOn)}` : ""}</p>
+      <p class="task-meta">${relChip()}${esc(status)}${st.needsReview ? ` <span class="chip-soft">Time to review</span>` : a.reviewOn ? ` · review ${esc(C.parseDateKey(a.reviewOn) ? new Date(a.reviewOn + "T00:00").toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }) : a.reviewOn)}` : ""}</p>
       <div class="task-actions">${buttons.join("")}</div>
     </article>`;
   }
@@ -1255,12 +1547,15 @@
   }
 
   function renderConsequences(now) {
-    const list = (state.consequences || []).filter((q) => !q.deleted);
-    const open = list.filter((q) => q.status === "pending" || q.status === "accepted");
-    const recent = list.filter((q) => !open.includes(q) && now - q.updatedAt < 14 * 86400000);
-    const shown = open.sort((a, b) => b.at - a.at).concat(recent.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 10));
+    const rows = eachRel(() => {
+      const list = (state.consequences || []).filter((q) => !q.deleted);
+      const open = list.filter((q) => q.status === "pending" || q.status === "accepted");
+      const recent = list.filter((q) => !open.includes(q) && now - q.updatedAt < 14 * 86400000);
+      return { open: open.map((q) => ({ at: q.at, html: tagRel(consequenceCard(q)) })), recent: recent.map((q) => ({ at: q.updatedAt, html: tagRel(consequenceCard(q)) })) };
+    });
+    const shown = rows.flatMap((r) => r.open).sort((a, b) => b.at - a.at).concat(rows.flatMap((r) => r.recent).sort((a, b) => b.at - a.at).slice(0, 10));
     $("#consequence-panel").hidden = !shown.length;
-    $("#consequence-list").innerHTML = shown.map(consequenceCard).join("");
+    $("#consequence-list").innerHTML = shown.map((x) => x.html).join("");
   }
 
   function renderAgreements() {
@@ -1268,16 +1563,17 @@
     renderConsequences(now);
     renderReviewPlan();
     if ($("#areview-dialog").open) renderAreview();
-    const live = state.agreements.filter((a) => !a.deleted);
+    const live = eachRel(() => state.agreements.filter((a) => !a.deleted).map((a) => ({ kind: a.kind, html: tagRel(agreementCard(a, now)) }))).flat();
     $("#agreement-groups").innerHTML = live.length ? C.AGREEMENT_KINDS.map((k) => {
       const items = live.filter((a) => a.kind === k);
-      return items.length ? `<div class="panel card"><h3>${esc(KIND_INFO[k].title)}</h3><div class="agreement-list">${items.map((a) => agreementCard(a, now)).join("")}</div></div>` : "";
+      return items.length ? `<div class="panel card"><h3>${esc(KIND_INFO[k].title)}</h3><div class="agreement-list">${items.map((a) => a.html).join("")}</div></div>` : "";
     }).join("") : `<div class="empty">📜 Nothing written down yet. Some ideas: how you use green, yellow and red, a daily ritual you both enjoy, a hard limit, or what helps you feel cared for afterwards.</div>`;
   }
 
   function openAgreementDialog(a) {
     editingAgreementId = a ? a.id : null;
     clearErrors($("#agreement-form"));
+    relPicker($("#agreement-form"), null, { editing: !!a, all: "Everyone (one copy with each)" });
     $("#agreement-dialog-title").textContent = a ? "Edit agreement" : "Add an agreement";
     $("#save-agreement").textContent = a ? "Save changes" : "Add";
     $("#agreement-kind").value = a ? a.kind : "rule";
@@ -1304,7 +1600,15 @@
 
   $("#agreement-form").addEventListener("submit", (e) => {
     e.preventDefault(); clearErrors(e.currentTarget);
-    const res = C.saveAgreement(state, editingAgreementId, { kind: $("#agreement-kind").value, title: $("#agreement-title").value, details: $("#agreement-details").value, reviewOn: $("#agreement-review").value, points: $("#agreement-points").value }, ctx());
+    const input = { kind: $("#agreement-kind").value, title: $("#agreement-title").value, details: $("#agreement-details").value, reviewOn: $("#agreement-review").value, points: $("#agreement-points").value };
+    // "Everyone": one copy in each relationship, so each partner agrees (or acknowledges) on their own.
+    let res = null;
+    for (const st of relTargets(e.currentTarget)) {
+      const r = withRel(st, () => C.saveAgreement(state, editingAgreementId, input, ctx()));
+      if (!r.ok) { res = r; break; }
+      if (!r.unchanged && st.partner) dirty.add(relOf(st));
+      res = res || r;
+    }
     if (!res.ok) return showErrors(res.errors, { title: ["#agreement-title", "#err-agreement-title"], reviewOn: ["#agreement-review", "#err-agreement-review"], points: ["#agreement-points", "#err-agreement-points"], kind: ["#agreement-kind", "#err-agreement-title"], _: ["#agreement-title", "#err-agreement-title"] });
     const isRule = C.SHARED_KINDS.includes(res.agreement.kind);
     toast(res.unchanged ? "No changes" : isRule && state.partner ? "Saved. Waiting for your partner to agree 📜" : "Saved 📜");
@@ -1375,9 +1679,14 @@
 
   // ------------------------------------------------------------ requests
 
-  function openRequestDialog(kind, rewardId) {
+  function fillRequestRewards() {
     const rewards = state.rewards.filter((r) => !r.deleted).sort((a, b) => a.cost - b.cost);
     $("#request-reward").innerHTML = rewards.map((r) => `<option value="${esc(r.id)}">${esc(r.emoji)} ${esc(r.title)} (${r.cost} pts)</option>`).join("");
+  }
+  relPickHooks["request-form"] = fillRequestRewards;
+  function openRequestDialog(kind, rewardId) {
+    relPicker($("#request-form"), canSendRequest, { editing: !!rewardId });
+    fillRequestRewards();
     $("#request-kind").value = kind || "permission";
     if (rewardId) $("#request-reward").value = rewardId;
     $("#request-text").value = ""; $("#err-request").textContent = "";
@@ -1401,7 +1710,7 @@
     save(); renderAll(); toast(`Sent to ${memberName(res.request.to)} 🙋`);
   });
   document.addEventListener("click", async (e) => {
-    if (e.target.closest("#overview-requests")) { selectTab("tasks"); $("#request-panel").scrollIntoView({ block: "start" }); return; }
+    if (e.target.closest("[data-overview-requests]")) { selectTab("tasks"); $("#request-panel").scrollIntoView({ block: "start" }); return; }
     const ar = e.target.closest("[data-ask-reward]");
     if (ar) { openRequestDialog("reward", ar.dataset.askReward); return; }
     const b = e.target.closest("[data-request]");
@@ -1412,7 +1721,7 @@
     if (act === "withdraw") { if (C.withdrawRequest(state, q.id, ctx()).ok) { save(); renderAll(); toast("Withdrawn"); } return; }
     if (act === "approve" && q.kind === "task") {
       // Turn the suggestion into a real task: the owner checks the details first.
-      openTaskDialog(null);
+      openTaskDialog(null, { fixed: true });
       taskFromRequestId = q.id;
       $("#task-title").value = q.text.slice(0, 70);
       return;
@@ -1488,11 +1797,11 @@
     const box = $("#live-panel");
     box.hidden = !native;
     if (!native) return;
-    const s = state.settings, paired = !!state.partner;
+    const s = state.settings, isPaired = paired();
     $("#live-toggle").checked = !!s.live;
-    $("#live-toggle").disabled = !paired && !s.live;
-    $("#live-status").textContent = !paired ? "Pair with your partner at the top of Settings first."
-      : s.live ? `On. ${state.partner.name}'s clicks and updates arrive as notifications ${remoteInfo() && remoteInfo().on ? "on the same Wi-Fi, and over the internet within a few minutes" : "while you're on the same Wi-Fi"}.` : "Off. Clicks and updates arrive when you open the app.";
+    $("#live-toggle").disabled = !isPaired && !s.live;
+    $("#live-status").textContent = !isPaired ? "Pair with your partner at the top of Settings first."
+      : s.live ? `On. ${partnerNames()}'s clicks and updates arrive as notifications ${remoteInfo() && remoteInfo().on ? "on the same Wi-Fi, and over the internet within a few minutes" : "while you're on the same Wi-Fi"}.` : "Off. Clicks and updates arrive when you open the app.";
     $("#live-battery").hidden = !s.live;
     $("#live-battery-hint").hidden = !s.live;
   }
@@ -1597,11 +1906,16 @@
   $("#privacy-select").addEventListener("change", (e) => { state.settings.notificationPrivacy = e.target.value; settingsChanged(); });
   $("#notif-settings").addEventListener("click", () => callNative("openNotificationSettings"));
 
+  /** Pausing is about you: every partner sees it. */
   function setPaused(paused) {
     if (state.settings.paused === paused) return;
-    state.settings.paused = paused; state.settings.pausedAt = paused ? Date.now() : 0;
-    C.touchMember(state, Date.now());
-    state.activity.push({ id: C.newId("a"), at: Date.now(), by: state.deviceId, type: paused ? "paused" : "resumed", ref: "", text: "" });
+    const now = Date.now();
+    for (const st of allRels()) {
+      st.settings.paused = paused; st.settings.pausedAt = paused ? now : 0;
+      C.touchMember(st, now);
+      st.activity.push({ id: C.newId("a"), at: now, by: st.deviceId, type: paused ? "paused" : "resumed", ref: "", text: "" });
+      if (st.partner) dirty.add(relOf(st));
+    }
     save(); renderAll(); fillSettingsForm();
     toast(paused ? "Paused. Take the time you need 🌙" : "Welcome back 🐾");
   }
@@ -1609,6 +1923,7 @@
   $("#pause-resume").addEventListener("click", () => setPaused(false));
 
   $("#role-group").addEventListener("change", (e) => {
+    state = roleRel(); // with several partners: your role with the one picked above
     const p = state.profile;
     const blocked = C.roleChangeBlocked(state);
     if (blocked) { fillSettingsForm(); toast(blocked); return; }
@@ -1660,7 +1975,7 @@
   }
 
   $("#export-data").addEventListener("click", () => {
-    const json = JSON.stringify(C.serializeBackup(state, Date.now()), null, 2);
+    const json = JSON.stringify(many() ? C.serializeBookBackup(book, Date.now()) : C.serializeBackup(allRels()[0], Date.now()), null, 2);
     const name = `pup-tracker-backup-${C.formatLocal(new Date()).slice(0, 10)}.json`;
     if (native) callNative("saveFile", name, json); else { download(name, json); toast("Backup exported"); }
   });
@@ -1672,105 +1987,218 @@
   });
 
   async function importText(text) {
+    let obj = null;
+    try { obj = JSON.parse(text); } catch (e) { obj = null; }
+    if (obj && obj.format === C.BOOK_BACKUP_FORMAT) { importBook(obj); return; }
     const res = C.parseBackup(text, ctx());
     if (!res.ok) {
       await ask("Couldn't import that file", "Nothing was changed. " + res.errors.slice(0, 3).join(" · "), "OK", { alertOnly: true });
       return;
     }
     const open = res.data.tasks.filter((t) => !t.deleted).length;
-    if (!await ask("Import this backup?", `It has ${open} tasks and will replace the tasks, points, rewards and settings on this phone.`, "Import", { danger: true })) return;
+    if (!await ask("Import this backup?", many() ? `It has ${open} tasks and will replace the tasks, points, rewards and settings you share with ${partnerNameOf(state)}.`
+      : `It has ${open} tasks and will replace the tasks, points, rewards and settings on this phone.`, "Import", { danger: true })) return;
     C.applyData(state, res.data, Date.now());
     save(); renderAll(); fillSettingsForm(); renderNotifStatus();
     toast("Backup imported 🐾");
   }
 
+  /** A backup of several relationships: each goes back into the relationship with the same partner. */
+  async function importBook(obj) {
+    const found = [];
+    const order = Array.isArray(obj.order) ? obj.order : [];
+    for (const id of order) {
+      const st = book.rels[id], part = obj.rels && obj.rels[id];
+      if (!st || !part) continue;
+      const res = C.parseBackup(JSON.stringify(part), ctx());
+      if (res.ok) found.push({ st, data: res.data });
+    }
+    if (!found.length && !paired() && obj.solo) { const res = C.parseBackup(JSON.stringify(obj.solo), ctx()); if (res.ok) found.push({ st: book.solo, data: res.data }); }
+    if (!found.length) { await ask("Nothing to import", "That backup is from relationships this phone doesn't have. Pair with those partners first.", "OK", { alertOnly: true }); return; }
+    const names = andList(found.map((x) => partnerNameOf(x.st) || "you"));
+    if (!await ask("Import this backup?", `It replaces what you share with ${names}.`, "Import", { danger: true })) return;
+    for (const x of found) { C.applyData(x.st, x.data, Date.now()); if (x.st.partner) dirty.add(relOf(x.st)); }
+    save(); renderAll(); fillSettingsForm(); renderNotifStatus();
+    toast("Backup imported 🐾");
+  }
+
   $("#reset-demo").addEventListener("click", async () => {
-    const msg = state.partner ? "All tasks, points and rewards on this phone go back to the demo set. Shared tasks will come back from your partner on the next sync." : "All tasks, points, rewards and settings on this phone go back to the demo set. This can't be undone unless you have a backup.";
+    const msg = paired() ? `All tasks, points and rewards on this phone go back to the demo set. Shared tasks will come back from ${many() ? "your partners" : "your partner"} on the next sync.` : "All tasks, points, rewards and settings on this phone go back to the demo set. This can't be undone unless you have a backup.";
     if (!await ask("Reset to demo data?", msg, "Reset", { danger: true })) return;
-    const fresh = C.createState({ now: Date.now(), deviceId: state.deviceId });
-    fresh.partner = state.partner; fresh.members = { ...state.members, ...fresh.members };
-    C.settleRoles(fresh, Date.now()); // a reset keeps the locked roles
-    state = fresh;
+    const reset = (old) => {
+      const fresh = C.createState({ now: Date.now(), deviceId: old.deviceId });
+      fresh.partner = old.partner; fresh.members = { ...old.members, ...fresh.members };
+      if (old.partner && !C.roleLock(fresh)) fresh.profile.role = old.profile.role; // your role with each partner stays
+      C.settleRoles(fresh, Date.now()); // a reset keeps the locked roles
+      return fresh;
+    };
+    if (paired()) book.order.forEach((id) => { book.rels[id] = reset(book.rels[id]); });
+    else book.solo = reset(book.solo);
+    state = allRels()[0];
     save({ noSync: true }); renderAll(); fillSettingsForm();
     toast("Demo data restored");
   });
 
   // ------------------------------------------------------------ Together: local Wi-Fi pairing & sync
 
-  let syncStatus = { paired: false };
+  let syncStatus = { paired: false, peers: [] };
   let pairing = null;      // { code, addresses, port, expiresAt } while showing a code
-  let joinBusy = false, syncBusy = false, lastSyncMsg = "";
+  let joinBusy = false;
+  const syncBusy = new Set();   // partners being synced with right now
+  const syncMsg = new Map();    // partner → how the last sync went
+
+  function peerStatus(id) { return (syncStatus.peers || []).find((p) => p && p.deviceId === id) || null; }
+  /** A relationship whose pairing Android still has, so it can sync. */
+  function linked(st) { return !!(st && st.partner && peerStatus(st.partner.deviceId)); }
+  function linkedIds() { return allRels().filter(linked).map(relOf); }
+
+  /** The role you take in a new pairing: your role while unpaired, else the one picked for the new partner. */
+  function pairRole() {
+    if (!paired()) return state.profile.role;
+    const sel = $("#pair-role");
+    const role = sel ? sel.value : storageGet("pup_pair_role");
+    return C.ROLES.includes(role) ? role : "solo";
+  }
+
+  /** A new (or renewed) pairing gets its own relationship, where you take `role`. */
+  function addPartner(peer, role) {
+    const id = peer && peer.deviceId;
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) return null;
+    const now = Date.now();
+    const st = C.addRel(book, id, role, now);
+    if (!st) return null;
+    const theirRole = C.ROLES.includes(peer.role) ? peer.role : "solo";
+    st.partner = { deviceId: id, name: String(peer.name || "Partner").slice(0, 32), role: theirRole, pairedAt: now };
+    // A record left from an earlier pairing mustn't decide the roles: use what the phone says now.
+    if (st.members[id]) st.members[id] = { ...st.members[id], role: theirRole };
+    C.settleRoles(st, now);
+    st.activity.push({ id: C.newId("a"), at: now, by: st.deviceId, type: "paired", ref: "", text: st.partner.name });
+    return st;
+  }
 
   function refreshSyncStatus() {
     const s = nativeJson("getSyncStatus");
-    syncStatus = s || { paired: false };
-    // Only a clear "not paired" from Android drops the partner; an empty answer (say while the page is still
+    syncStatus = s || { paired: false, peers: [] };
+    if (!Array.isArray(syncStatus.peers)) syncStatus.peers = [];
+    // Only a clear answer from Android changes who you're paired with; an empty one (say while the page is still
     // starting) must never unlink anyone or unlock their roles.
-    if (s && s.paired === false && state.partner) { C.forgetPartner(state, Date.now()); persist(); fillSettingsForm(); }
+    if (s && Array.isArray(s.peers)) {
+      let changed = false;
+      // Paired while the page wasn't listening (say it reloaded mid-pairing): add them now.
+      for (const p of s.peers) if (p && !book.rels[p.deviceId] && addPartner(p, pairRole())) changed = true;
+      // The only partner's pairing is gone from Android: back to "Just me", keeping everything (as before 2.0).
+      if (book.order.length === 1 && !peerStatus(book.order[0])) { C.removeRel(book, book.order[0], Date.now()); changed = true; }
+      if (changed) { if (!allRels().includes(state)) state = allRels()[0]; persist(); fillSettingsForm(); pushLive(); }
+    }
     if (syncStatus.pairing && !pairing) pairing = { code: syncStatus.code, addresses: syncStatus.addresses || [], port: syncStatus.port, expiresAt: syncStatus.expiresAt };
     if (!syncStatus.pairing) pairing = null;
     if (syncStatus.remoteVerify && !sasShowing) showSas(syncStatus.remoteVerify); // e.g. back from the messenger
-    renderTogether(); renderRemote(); renderHeader(C.summary(state, Date.now()));
+    renderTogether(); renderRemote(); renderHeader();
   }
 
-  function deviceInfo() { return JSON.stringify({ deviceId: state.deviceId, name: state.profile.name, role: state.profile.role }); }
+  function deviceInfo() {
+    const role = pairRole();
+    if (paired()) storageSet("pup_pair_role", role);
+    return JSON.stringify({ deviceId: state.deviceId, name: state.profile.name, role });
+  }
 
-  /** The role picker, greyed out with the reason while paired roles are locked. */
+  /** Your role (with several partners: with the one picked in the card), greyed out while paired roles are locked. */
+  function roleRel() { return many() ? formRel($("#role-card")) : state; }
   function renderRolePicker() {
-    const blocked = C.roleChangeBlocked(state);
-    $$('#role-group input').forEach((r) => { r.checked = r.value === state.profile.role; r.disabled = !!blocked; });
-    $("#role-group").classList.toggle("locked", !!blocked);
-    $("#role-lock").hidden = !blocked;
-    $("#role-lock").textContent = blocked ? `🔒 ${blocked}` : "";
+    relPicker($("#role-card"), null, { keep: true });
+    withRel(roleRel(), () => {
+      const blocked = C.roleChangeBlocked(state);
+      $$('#role-group input').forEach((r) => { r.checked = r.value === state.profile.role; r.disabled = !!blocked; });
+      $("#role-group").classList.toggle("locked", !!blocked);
+      $("#role-lock").hidden = !blocked;
+      $("#role-lock").textContent = blocked ? `🔒 ${blocked}` : "";
+      const rm = R();
+      $("#role-mode").textContent = !state.partner ? (state.profile.role === "solo" ? "Just you: you set up and do everything." : "Not paired yet: you can do everything until you pair.")
+        : rm.mode === "owner-pup" ? (iAmOwner() ? `You're the ${ownerWord().toLowerCase()}; ${personName(rm.pup)} is your ${pupWord().toLowerCase()}.` : `You're the ${pupWord().toLowerCase()}; ${personName(rm.owner)} is your ${ownerWord().toLowerCase()}.`)
+        : `You and ${partnerNameOf(state)} both lead: you have the same controls and your own points. To have one of you lead, choose ${ownerWord()} on one phone and ${pupWord()} on the other.`;
+      $$("#role-group label").forEach((l) => { const input = $("input", l); if (input && l.lastChild && l.lastChild.nodeType === 3) l.lastChild.textContent = " " + roleLabel(input.value); });
+    });
   }
+  relPickHooks["role-card"] = renderRolePicker;
 
   function renderTogether() {
-    // Keep what's typed in the far-away pairing fields when the card redraws.
-    const kept = {};
-    ["invite-text", "invite-reply", "invite-endpoint"].forEach((id) => { const el = document.getElementById(id); if (el) kept[id] = el.value; });
-    const farOpen = !!($("#far-box") && $("#far-box").open);
+    // Keep what's typed in the pairing fields, and which boxes are open, when the card redraws.
+    const kept = {}, open = {};
+    ["invite-text", "invite-reply", "invite-endpoint", "pair-role", "join-host", "join-code"].forEach((id) => { const el = document.getElementById(id); if (el) kept[id] = el.value; });
+    ["far-box", "add-partner", "join-box"].forEach((id) => { const el = document.getElementById(id); if (el) open[id] = el.open; });
     renderTogetherBody();
     Object.keys(kept).forEach((id) => { const el = document.getElementById(id); if (el) el.value = kept[id]; });
-    if (farOpen && $("#far-box")) $("#far-box").open = true;
+    Object.keys(open).forEach((id) => { const el = document.getElementById(id); if (el && open[id]) el.open = true; });
   }
 
   function renderTogetherBody() {
     renderRolePicker();
     const body = $("#pair-body");
-    const partnerMember = state.partner && state.members[state.partner.deviceId];
-    $("#partner-pause").textContent = partnerMember && partnerMember.paused ? `${partnerMember.name} is taking a break right now. Their reminders are paused.` : "";
-    const rm = R();
-    $("#role-mode").textContent = !state.partner ? (state.profile.role === "solo" ? "Just you: you set up and do everything." : "Not paired yet: you can do everything until you pair.")
-      : rm.mode === "owner-pup" ? (iAmOwner() ? `You're the ${ownerWord().toLowerCase()}; ${personName(rm.pup)} is your ${pupWord().toLowerCase()}.` : `You're the ${pupWord().toLowerCase()}; ${personName(rm.owner)} is your ${ownerWord().toLowerCase()}.`)
-      : `You and ${state.partner.name} haven't chosen different roles, so you both have the same controls and your own points. Choose ${ownerWord()} on one phone and ${pupWord()} on the other.`;
-    $$("#role-group label").forEach((l) => { const input = $("input", l); if (input && l.lastChild && l.lastChild.nodeType === 3) l.lastChild.textContent = " " + roleLabel(input.value); });
+    const resting = allRels().filter((st) => st.partner && (st.members[st.partner.deviceId] || {}).paused).map(partnerNameOf);
+    $("#partner-pause").textContent = resting.length ? `${andList(resting)} ${resting.length > 1 ? "are" : "is"} taking a break right now. Their reminders are paused.` : "";
+    $("#pair-card h3").textContent = many() ? "Your partners" : paired() ? "Your partner" : "Pair two phones";
     if (!native) {
       body.innerHTML = `<p class="muted">Pairing works in the Android app. In a browser you can move data between devices with Export and Import backup in Settings.</p>`;
       return;
     }
-    if (syncStatus.paired && state.partner) {
-      const p = state.partner;
-      body.innerHTML = `<p>Paired with <strong>${esc(p.name)}</strong>${p.role !== "solo" ? ` (${esc(roleLabel(p.role))})` : ""} since ${esc(new Date(p.pairedAt || Date.now()).toLocaleDateString())}.</p>
-        <p class="muted tiny" id="sync-msg" role="status">${esc(lastSyncMsg || (syncStatus.lastSync ? `Last synced ${fmtWhen(syncStatus.lastSync)}.` : "Not synced yet."))}</p>
-        <label for="peer-host">Partner's address on this Wi-Fi</label>
-        <div class="row"><input id="peer-host" inputmode="decimal" autocomplete="off" placeholder="192.168.1.20" value="${esc(peerAddressText())}"><button class="primary small" id="sync-now" ${syncBusy ? "disabled" : ""}>${syncBusy ? "Syncing…" : "Sync now"}</button></div>
-        <p class="muted tiny">Both phones need the app open on the same Wi-Fi. The address is found automatically when possible. This phone's address: ${esc((syncStatus.addresses || []).join(", ") || "not on Wi-Fi")}</p>
-        <button class="danger-outline" id="unpair">Unlink from ${esc(p.name)}</button>`;
+    const rels = allRels().filter((st) => st.partner);
+    if (!rels.length) {
+      body.innerHTML = pairFlowHtml(`<p class="muted">Pair with a partner's phone to share tasks, completions and rewards. Together, use the same Wi-Fi (or one phone's hotspot). Apart, use an invite. Pairing creates a private key on the two phones that never leaves them. You can pair with more partners later: each relationship stays private.</p>`);
       return;
     }
-    if (renderRemotePairing(body)) return;
+    const busy = !!(pairing || syncStatus.remoteInvite || syncStatus.remoteJoin || joinBusy);
+    const max = Number(syncStatus.maxPeers) || C.MAX_PARTNERS;
+    const names = C.ROLE_NAMES[state.settings.roleNames] || C.ROLE_NAMES.organizer;
+    const want = storageGet("pup_pair_role") || "participant";
+    const roleOpts = [["organizer", `${names[0]}: I lead`], ["participant", `${names[1]}: they lead`], ["solo", "Switches: we both lead"]]
+      .map(([v, l]) => `<option value="${v}"${v === want ? " selected" : ""}>${esc(l)}</option>`).join("");
+    body.innerHTML = rels.map((st) => partnerCard(st, rels.length === 1)).join("")
+      + `<p class="muted tiny">Both phones need the app open on the same Wi-Fi; addresses are found automatically when possible. This phone's address: ${esc((syncStatus.addresses || []).join(", ") || "not on Wi-Fi")}</p>`
+      + (rels.length >= max ? `<p class="muted tiny">You're paired with ${rels.length} partners, the most this app allows.</p>`
+        : `<details class="join-box" id="add-partner"${busy ? " open" : ""}><summary>➕ Pair with someone else</summary>
+          <p class="muted tiny">Each partner gets their own private space: they only ever see what you share with them, and each has their own points. You'll see everything together, labelled by partner, and pick who a new task, reward or note is for.</p>
+          <label for="pair-role">Your role with them</label>
+          <select id="pair-role">${roleOpts}</select>
+          <p class="muted tiny">They choose the matching role on their phone. Switches: both of you choose "we both lead".</p>
+          ${pairFlowHtml("")}
+        </details>`);
+  }
+
+  function partnerCard(st, one) {
+    const id = st.partner.deviceId, ps = peerStatus(id), name = esc(partnerNameOf(st));
+    const ids = (x) => (one ? ` id="${x}"` : "");
+    if (!ps) {
+      return `<article class="partner-card" data-rel="${esc(id)}"><p><strong>${name}</strong> <span class="muted tiny">· not linked any more</span></p>
+        <p class="muted tiny">This phone no longer has the key for ${name}'s phone, so nothing is shared with them. Pair again to carry on, or remove what you shared from this phone.</p>
+        <button class="danger-outline small" data-remove-rel>Remove</button></article>`;
+    }
+    const busy = syncBusy.has(id);
+    const msg = syncMsg.get(id) || (ps.lastSync ? `Last synced ${fmtWhen(ps.lastSync)}.` : "Not synced yet.");
+    const hostId = one ? "peer-host" : `peer-host-${id}`;
+    return `<article class="partner-card" data-rel="${esc(id)}">
+        <p>Paired with <strong>${esc(relLabel(st))}</strong> since ${esc(new Date(st.partner.pairedAt || ps.pairedAt || Date.now()).toLocaleDateString())}.</p>
+        <p class="muted tiny"${ids("sync-msg")} role="status">${esc(msg)}</p>
+        <label for="${esc(hostId)}">${name}'s address on this Wi-Fi</label>
+        <div class="row"><input id="${esc(hostId)}" class="peer-host" inputmode="decimal" autocomplete="off" placeholder="192.168.1.20" value="${esc(peerAddressText(ps))}"><button class="primary small" data-sync-now${ids("sync-now")} ${busy ? "disabled" : ""}>${busy ? "Syncing…" : "Sync now"}</button></div>
+        <button class="danger-outline" data-unpair${ids("unpair")}>Unlink from ${name}</button>
+      </article>`;
+  }
+
+  /** Pairing: an invite in progress, a code on screen, or the ways to start. */
+  function pairFlowHtml(intro) {
+    const remote = remotePairingHtml();
+    if (remote) return remote;
     if (pairing) {
       const mins = Math.max(0, Math.ceil(((pairing.expiresAt || 0) - Date.now()) / 60000));
-      body.innerHTML = `<p>On your partner's phone, open <strong>Settings → Enter a code</strong> and type:</p>
+      return `<p>On your partner's phone, open <strong>Settings → Enter a code</strong> and type:</p>
         <div class="pair-code" aria-label="Pairing code ${esc(pairing.code.split("").join(" "))}">${esc(pairing.code)}</div>
         <p>Address: <strong>${esc((pairing.addresses || []).map((a) => `${a}${pairing.port !== 47391 ? ":" + pairing.port : ""}`).join(" or ") || "connect to Wi-Fi first")}</strong></p>
         <p class="muted tiny">The code works once and expires in about ${mins} min. Keep this screen open.</p>
         <button class="secondary" id="pair-cancel">Cancel</button>`;
-      return;
     }
-    body.innerHTML = `<p class="muted">Pair with one partner's phone to share tasks, completions and rewards. Together, use the same Wi-Fi (or one phone's hotspot). Apart, use an invite. Pairing creates a private key on the two phones that never leaves them.</p>
+    return `${intro}
       <div class="row wrap"><button class="primary" id="pair-host">Show a pairing code</button></div>
-      <details class="join-box" ${joinBusy ? "open" : ""}><summary>Enter a code from your partner</summary>
+      <details class="join-box" id="join-box" ${joinBusy ? "open" : ""}><summary>Enter a code from your partner</summary>
         <label for="join-host">Partner's address</label><input id="join-host" inputmode="decimal" autocomplete="off" placeholder="192.168.1.20">
         <label for="join-code">Pairing code</label><input id="join-code" autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX" maxlength="14">
         <p class="field-error" id="join-error" role="alert"></p>
@@ -1779,19 +2207,20 @@
       ${farBoxHtml()}`;
   }
 
-  function peerAddressText() {
-    if (!syncStatus.peerHost) return "";
-    const port = Number(syncStatus.peerPort) || 47391;
-    return syncStatus.peerHost + (port !== 47391 ? ":" + port : "");
+  function peerAddressText(ps) {
+    if (!ps || !ps.host) return "";
+    const port = Number(ps.port) || 47391;
+    return ps.host + (port !== 47391 ? ":" + port : "");
   }
 
   // Save a typed partner address as soon as the field changes, so a re-render can't lose it.
   document.addEventListener("change", (e) => {
-    if (e.target.id !== "peer-host") return;
+    if (!e.target.matches || !e.target.matches(".peer-host")) return;
+    const card = e.target.closest("[data-rel]"), ps = card && peerStatus(card.dataset.rel);
     const hp = splitHostPort(e.target.value);
-    if (!hp) return;
-    callNative("setPeerAddress", hp.host, hp.port);
-    syncStatus.peerHost = hp.host; syncStatus.peerPort = hp.port;
+    if (!ps || !hp) return;
+    callNative("setPeerAddress", ps.deviceId, hp.host, hp.port);
+    ps.host = hp.host; ps.port = hp.port;
   });
 
   function splitHostPort(v) {
@@ -1800,8 +2229,27 @@
     return { host: m[1], port: m[2] ? Number(m[2]) : 47391 };
   }
 
+  /** Unlink one partner (or remove one whose pairing is already gone). */
+  async function unlink(st, gone) {
+    if (!st || !st.partner) return;
+    const id = st.partner.deviceId, name = partnerNameOf(st) || "your partner";
+    const others = book.order.length > 1;
+    const text = others
+      ? `${gone ? "" : "Sharing stops right away. "}What you and ${name} shared (tasks, points, notes, history) is removed from this phone; ${name}'s phone keeps its own copy. Your other partners aren't affected.${gone ? "" : " You don't need anyone's permission."}`
+      : "Sharing stops right away. Each phone keeps its own copy of tasks, points and history. You don't need anyone's permission, and you can pair again anytime.";
+    if (!await ask(gone ? `Remove ${name}?` : `Unlink from ${name}?`, text, gone ? "Remove" : "Unlink", { danger: true })) return;
+    callNative("unpair", id);
+    const now = Date.now();
+    if (!others) st.activity.push({ id: C.newId("a"), at: now, by: st.deviceId, type: "unpaired", ref: "", text: name });
+    C.removeRel(book, id, now);
+    dirty.delete(id); syncBusy.delete(id); syncMsg.delete(id);
+    if (!allRels().includes(state)) state = allRels()[0];
+    persist(); refreshSyncStatus(); pushLive(); renderLive(); fillSettingsForm(); renderAll();
+    toast(others ? `${gone ? "Removed" : "Unlinked from"} ${name}.` : "Unlinked. You're back to \"Just me\".");
+  }
+
   document.addEventListener("click", async (e) => {
-    const id = e.target.id;
+    const t = e.target, id = t.id;
     if (id === "pair-host") {
       const r = nativeJson("startPairing", deviceInfo());
       if (!r || r.error) { toast(r && r.error ? r.error : "Couldn't start pairing. Is Wi-Fi on?"); return; }
@@ -1815,16 +2263,15 @@
       if (code.length !== 12) { $("#join-error").textContent = "The code has 12 letters and numbers."; $("#join-code").focus(); return; }
       joinBusy = true; renderTogether();
       callNative("joinPairing", hp.host, hp.port, code, deviceInfo());
-    } else if (id === "sync-now") {
-      const hp = splitHostPort($("#peer-host").value);
-      if (hp) { callNative("setPeerAddress", hp.host, hp.port); syncStatus.peerHost = hp.host; syncStatus.peerPort = hp.port; }
-      startSync(false);
-    } else if (id === "unpair") {
-      const name = state.partner ? state.partner.name : "your partner";
-      if (!await ask(`Unlink from ${name}?`, "Sharing stops right away. Each phone keeps its own copy of tasks, points and history. You don't need anyone's permission, and you can pair again anytime.", "Unlink", { danger: true })) return;
-      callNative("unpair");
-      state.activity.push({ id: C.newId("a"), at: Date.now(), by: state.deviceId, type: "unpaired", ref: "", text: name });
-      C.forgetPartner(state, Date.now()); persist(); refreshSyncStatus(); pushLive(); renderLive(); fillSettingsForm(); renderAll(); toast("Unlinked. You're back to \"Just me\".");
+    } else if (t.closest && t.closest("[data-sync-now]")) {
+      const card = t.closest("[data-rel]"), ps = card && peerStatus(card.dataset.rel);
+      if (!ps) return;
+      const hp = splitHostPort((card.querySelector(".peer-host") || {}).value);
+      if (hp) { callNative("setPeerAddress", ps.deviceId, hp.host, hp.port); ps.host = hp.host; ps.port = hp.port; }
+      startSync(false, [ps.deviceId]);
+    } else if (t.closest && (t.closest("[data-unpair]") || t.closest("[data-remove-rel]"))) {
+      const card = t.closest("[data-rel]");
+      unlink(card && relById(card.dataset.rel), !!t.closest("[data-remove-rel]"));
     }
   });
 
@@ -1832,7 +2279,7 @@
   // ------------------------------------------------------------ internet sync (optional, beta)
 
   const ROUTE_LABEL = { wifi: "Wi-Fi", ipv6: "the internet (IPv6, direct)", internet: "the internet (direct)", punch: "the internet (both phones met)" };
-  let remoteTesting = false;
+  const remoteTesting = new Set();
 
   function remoteInfo() { return (syncStatus && syncStatus.remote) || null; }
 
@@ -1840,39 +2287,59 @@
     const card = $("#remote-card");
     if (!card) return;
     const r = remoteInfo();
-    const show = !!(native && syncStatus.paired && state.partner && r);
+    const rels = allRels().filter(linked);
+    const show = !!(native && rels.length && r);
     card.hidden = !show;
     if (!show) return;
     $("#remote-toggle").checked = !!r.on;
     $("#remote-more").hidden = !r.on;
     if (!r.on) return;
+    const several = rels.length > 1;
     const mine = r.mine || [], v6 = mine.filter((a) => a.includes(":"));
-    const peerKnown = (r.peerAddrs || []).length > 0 || !!r.peerEndpoint;
     const lines = [];
     lines.push(`This phone: ${v6.length ? "has an IPv6 internet address ✓" : mine.length ? "has an internet address ✓" : "no IPv6 internet address on this network"}${r.endpoint ? `; public address ${esc(r.endpoint)}` : ""}.`);
-    lines.push(peerKnown ? `${esc(state.partner.name)}'s phone: addresses known (updated ${esc(fmtWhen(r.peerInfoAt || Date.now()))}).`
-      : `${esc(state.partner.name)}'s phone: no internet address yet. Sync once on the same Wi-Fi with this on for both of you, or use their connection code.`);
-    if (r.lastRoute && syncStatus.lastSync) lines.push(`Last synced over ${esc(ROUTE_LABEL[r.lastRoute] || r.lastRoute)}.`);
-    if (r.waiting || remoteTesting) lines.push("Trying to reach your partner over the internet…");
+    const moved = [];
+    for (const st of rels) {
+      const ps = peerStatus(st.partner.deviceId), pr = ps.remote || {}, name = esc(partnerNameOf(st));
+      const known = (pr.peerAddrs || []).length > 0 || !!pr.peerEndpoint;
+      let line = known ? `${name}'s phone: addresses known (updated ${esc(fmtWhen(pr.peerInfoAt || Date.now()))}).`
+        : `${name}'s phone: no internet address yet. Sync once on the same Wi-Fi with this on for both of you, or use their connection code.`;
+      if (pr.lastRoute && ps.lastSync) line += ` Last synced over ${esc(ROUTE_LABEL[pr.lastRoute] || pr.lastRoute)}.`;
+      if (pr.waiting || remoteTesting.has(ps.deviceId)) line += ` Trying to reach ${name} over the internet…`;
+      if (pr.addressChanged) moved.push(name);
+      lines.push(several ? `<span class="remote-peer" data-rel="${esc(ps.deviceId)}">${line} <span class="remote-peer-actions"><button class="secondary small" data-remote-share>💌 Send my code</button> <button class="secondary small" data-remote-test ${remoteTesting.has(ps.deviceId) ? "disabled" : ""}>Test</button></span></span>` : line);
+    }
     if (r.test) lines.push("Test mode: Wi-Fi is skipped.");
     $("#remote-status").innerHTML = lines.join("<br>");
-    const name = esc(state.partner.name), warn = [];
-    if (r.addressChanged) warn.push(`<p class="remote-warn" role="status">📶 This phone is on a different network now, and ${name}'s phone doesn't know where to find it yet. A sync from this phone usually fixes that. If it doesn't, tap <strong>Send my connection code</strong>.</p>`);
-    if (!state.settings.live) warn.push(`<p class="remote-warn">⚠️ While Pup Tracker isn't on screen, ${name}'s phone can't reach this one, so changes wait until you both have it open. To stay in sync when you switch apps or lock the phone, turn on Live notifications.</p><button class="primary small" id="remote-live">Turn on Live notifications</button>`);
-    else if (r.exactAlarms === false) warn.push(`<p class="remote-warn">⏰ Allow <strong>Alarms &amp; reminders</strong> for Pup Tracker, so a locked phone wakes up on time to check in with ${name}.</p><button class="secondary small" id="remote-alarms">Allow alarms</button>`);
+    $("#remote-share").parentElement.hidden = several;
+    const who = partnerNames(), warn = [];
+    if (moved.length) warn.push(`<p class="remote-warn" role="status">📶 This phone is on a different network now, and ${andList(moved)} ${moved.length > 1 ? "don't" : "doesn't"} know where to find it yet. A sync from this phone usually fixes that. If it doesn't, send ${moved.length > 1 ? "them" : "them"} your connection code.</p>`);
+    if (!state.settings.live) warn.push(`<p class="remote-warn">⚠️ While Pup Tracker isn't on screen, ${esc(who)} can't reach this phone, so changes wait until you both have it open. To stay in sync when you switch apps or lock the phone, turn on Live notifications.</p><button class="primary small" id="remote-live">Turn on Live notifications</button>`);
+    else if (r.exactAlarms === false) warn.push(`<p class="remote-warn">⏰ Allow <strong>Alarms &amp; reminders</strong> for Pup Tracker, so a locked phone wakes up on time to check in with ${esc(who)}.</p><button class="secondary small" id="remote-alarms">Allow alarms</button>`);
     $("#remote-warn").innerHTML = warn.join("");
     const ep = $("#remote-endpoint");
     if (document.activeElement !== ep) ep.value = r.endpoint || "";
     $("#remote-port").textContent = String(syncStatus.port || 47391);
-    $("#remote-test").disabled = remoteTesting;
+    $("#remote-test").disabled = remoteTesting.size > 0;
   }
 
   function onRemoteTest(data) {
-    if (data.waiting) { remoteTesting = true; renderRemote(); return; }
-    remoteTesting = false;
-    if (data.ok) { $("#remote-error").textContent = ""; toast(`Reached ${state.partner ? state.partner.name : "your partner"} over ${ROUTE_LABEL[data.via] || "the internet"} 🌐`); }
-    else $("#remote-error").textContent = data.error || "Couldn't reach your partner over the internet.";
+    const peer = String(data.peer || "");
+    if (data.waiting) { remoteTesting.add(peer); renderRemote(); return; }
+    remoteTesting.delete(peer);
+    const name = partnerNameOf(book.rels[peer]) || "your partner";
+    if (data.ok) { $("#remote-error").textContent = ""; toast(`Reached ${name} over ${ROUTE_LABEL[data.via] || "the internet"} 🌐`); }
+    else $("#remote-error").textContent = data.error || `Couldn't reach ${name} over the internet.`;
     refreshSyncStatus();
+  }
+
+  /** A connection code pasted or shared in: { peer } of the partner it came from, or shows the error. */
+  function useConnectionCode(text, showError) {
+    const res = nativeJson("useRemoteCode", text);
+    if (!res || res.error || !book.rels[res.peer]) { showError(res && res.error ? String(res.error) : "Couldn't read that code."); return null; }
+    toast(`Got ${partnerNameOf(book.rels[res.peer])}'s connection code. Syncing…`);
+    refreshSyncStatus(); syncSoon([res.peer]);
+    return res.peer;
   }
 
   document.addEventListener("change", (e) => {
@@ -1881,35 +2348,34 @@
     callNative("setRemoteSync", on);
     $("#remote-error").textContent = "";
     refreshSyncStatus();
-    if (on) { toast(`Internet sync is on. Turn it on on ${state.partner ? state.partner.name + "'s" : "your partner's"} phone too.`); syncSoon(); offerLive(); }
+    if (on) { toast(`Internet sync is on. Turn it on on ${many() ? "your partners' phones" : `${partnerNames() || "your partner"}'s phone`} too.`); syncSoon(true); offerLive(); }
   });
 
   document.addEventListener("click", (e) => {
-    const id = e.target.id;
-    if (id === "remote-share") {
-      const code = callNative("remoteCode");
+    const t = e.target, id = t.id;
+    if (id === "remote-share" || (t.closest && t.closest("[data-remote-share]"))) {
+      if (!state.partner) return;
+      const code = callNative("remoteCode", state.partner.deviceId);
       if (!code) { toast("Couldn't make a code right now."); return; }
       callNative("shareText", `Pup Tracker connection code 🐾 Paste it in Settings → Sync over the internet:\n${code}`);
     } else if (id === "remote-use") {
       const v = $("#remote-code").value.trim();
       if (!v) { $("#remote-error").textContent = "Paste the message with your partner's connection code."; $("#remote-code").focus(); return; }
-      const err = callNative("useRemoteCode", v);
-      if (err) { $("#remote-error").textContent = String(err); return; }
-      $("#remote-error").textContent = ""; $("#remote-code").value = "";
-      toast("Got it. Syncing…"); refreshSyncStatus(); syncSoon();
+      if (useConnectionCode(v, (msg) => { $("#remote-error").textContent = msg; })) { $("#remote-error").textContent = ""; $("#remote-code").value = ""; }
     } else if (id === "remote-endpoint-save") {
       const err = callNative("setMyEndpoint", $("#remote-endpoint").value);
       if (err) { $("#remote-error").textContent = String(err); return; }
       $("#remote-error").textContent = "";
-      toast("Saved. Your partner's phone learns it at the next sync."); refreshSyncStatus(); syncSoon();
+      toast(`Saved. ${many() ? "Your partners' phones learn" : "Your partner's phone learns"} it at the next sync.`); refreshSyncStatus(); syncSoon(true);
     } else if (id === "remote-live") {
       turnOnLive();
     } else if (id === "remote-alarms") {
       callNative("openExactAlarmSettings");
-    } else if (id === "remote-test") {
+    } else if (id === "remote-test" || (t.closest && t.closest("[data-remote-test]"))) {
+      if (!state.partner) return;
       $("#remote-error").textContent = "";
-      if (callNative("testRemote") === false) { $("#remote-error").textContent = "Turn internet sync on first."; return; }
-      remoteTesting = true; renderRemote();
+      if (callNative("testRemote", state.partner.deviceId) === false) { $("#remote-error").textContent = "Turn internet sync on first."; return; }
+      remoteTesting.add(state.partner.deviceId); renderRemote();
     }
   });
 
@@ -1923,9 +2389,9 @@
 
   /** Apart, a phone that isn't on screen only answers with Live notifications on: offer it once internet sync is on. */
   async function offerLive() {
-    if (!native || state.settings.live || !state.partner) return;
-    const name = state.partner.name;
-    if (await ask("Stay in sync while apart?", `Right now your phones only sync while both have Pup Tracker open. With Live notifications on, this phone keeps answering ${name} when you switch apps or lock it: it checks in every few minutes. Android shows a small permanent notification for it, and it uses a little more battery. ${name} needs it on too.`, "Turn it on")) turnOnLive();
+    if (!native || state.settings.live || !paired()) return;
+    const name = partnerNames();
+    if (await ask("Stay in sync while apart?", `Right now your phones only sync while both have Pup Tracker open. With Live notifications on, this phone keeps answering ${name} when you switch apps or lock it: it checks in every few minutes. Android shows a small permanent notification for it, and it uses a little more battery. ${many() ? "They need" : `${name} needs`} it on too.`, "Turn it on")) turnOnLive();
   }
 
   /** "Share → Pup Tracker" from a messenger: use a connection code, a pairing reply, or fill in an invite. */
@@ -1933,19 +2399,18 @@
     const text = native ? callNative("takeSharedText") : "";
     if (typeof text !== "string" || !text) return;
     if (/PUPC1\./.test(text)) {
-      if (!state.partner || !syncStatus.paired) { toast("Pair with your partner first."); return; }
-      const err = callNative("useRemoteCode", text);
-      if (err) { toast(String(err)); return; }
-      toast(`Got ${state.partner.name}'s connection code. Syncing…`); refreshSyncStatus(); syncSoon();
+      if (!paired()) { toast("Pair with your partner first."); return; }
+      useConnectionCode(text, toast);
     } else if (/PUPR1\./.test(text) && syncStatus.remoteInvite) {
       const err = callNative("useInviteReply", text);
       if (err) { toast(String(err)); return; }
       remotePairMsg = REMOTE_STAGE.meeting; refreshSyncStatus(); selectTab("settings", false, true);
     } else if (/PUPI1\./.test(text)) {
-      if (state.partner || syncStatus.paired) { toast("This phone is already paired."); return; }
+      if (book.order.length >= C.MAX_PARTNERS) { toast(`You're paired with ${book.order.length} partners, the most this app allows.`); return; }
       selectTab("settings", false, true);
+      const add = $("#add-partner"); if (add) add.open = true;
       const box = $("#far-box"), input = $("#invite-text");
-      if (box && input) { box.open = true; input.value = text; $("#invite-join").focus(); toast("Invite pasted. Tap Join."); }
+      if (box && input) { box.open = true; input.value = text; $("#invite-join").focus(); toast(paired() ? "Invite pasted. Pick your role with them, then tap Join." : "Invite pasted. Tap Join."); }
     } else {
       toast("That isn't a Pup Tracker code.");
     }
@@ -1954,8 +2419,10 @@
   // Apart, nothing arrives by itself unless one phone asks: with internet sync on, ask now and then while the app is open.
   setInterval(() => {
     const r = remoteInfo();
-    if (!r || !r.on || !state.partner || !syncStatus.paired || syncBusy || document.hidden) return;
-    if (Date.now() - (Number(syncStatus.lastSync) || 0) > 90000) startSync(true);
+    if (!r || !r.on || document.hidden) return;
+    const due = allRels().filter(linked).map((st) => peerStatus(st.partner.deviceId))
+      .filter((ps) => !syncBusy.has(ps.deviceId) && Date.now() - (Number(ps.lastSync) || 0) > 90000).map((ps) => ps.deviceId);
+    if (due.length) startSync(true, due);
   }, 30000);
 
 
@@ -1971,11 +2438,11 @@
     retrying: "The connection dropped. Trying again every half minute…",
   };
 
-  function renderRemotePairing(body) {
+  function remotePairingHtml() {
     const inv = syncStatus.remoteInvite, join = syncStatus.remoteJoin;
     if (inv) {
       const mins = Math.max(0, Math.ceil(((inv.expiresAt || 0) - Date.now()) / 60000));
-      body.innerHTML = `<p><strong>🌐 Pairing from far away</strong></p>
+      return `<p><strong>🌐 Pairing from far away</strong></p>
         <p>Send this invite to your partner by any messenger. It works once and expires in about ${mins} min.</p>
         <button class="primary" id="invite-share">💌 Send the invite</button>
         <p class="muted tiny" role="status">${esc(remotePairMsg || (inv.hasReply ? REMOTE_STAGE.meeting : "Waiting for your partner to open it. Keep Pup Tracker open, or come back to it."))}</p>
@@ -1984,17 +2451,15 @@
         <div class="row"><input id="invite-reply" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="PUPR1.…"><button class="secondary small" id="invite-reply-use">Use</button></div>
         <p class="field-error" id="invite-error" role="alert"></p>
         <button class="secondary" id="invite-cancel">Cancel</button>`;
-      return true;
     }
     if (join) {
-      body.innerHTML = `<p><strong>🌐 Joining your partner's invite</strong></p>
+      return `<p><strong>🌐 Joining your partner's invite</strong></p>
         <p class="muted tiny" role="status">${esc(remotePairMsg || REMOTE_STAGE.connecting)}</p>
         ${join.reply ? `<p>Your partner's phone couldn't be reached directly. Send them this reply. Then keep Pup Tracker open: the phones try to reach each other every half minute.</p>
         <button class="primary" id="join-reply-share">💌 Send the reply</button>` : ""}
         <button class="secondary" id="join-remote-cancel">Cancel</button>`;
-      return true;
     }
-    return false;
+    return "";
   }
 
   function farBoxHtml() {
@@ -2076,32 +2541,60 @@
   }
 
   let autoSyncTimer = 0;
-  /** Send right away (clicks): no waiting for the usual pause after changes. */
-  function syncSoon() {
-    if (!native || !state.partner || !syncStatus.paired) return;
-    if (syncBusy) queueAutoSync(); else { clearTimeout(autoSyncTimer); startSync(true); }
+  /** Send right away (clicks): no waiting for the usual pause after changes. ids: partners (default: those with changes; true: all). */
+  function syncSoon(ids) {
+    if (!native || !syncStatus.paired) return;
+    (ids === true ? linkedIds() : ids || []).forEach((id) => dirty.add(id));
+    clearTimeout(autoSyncTimer);
+    startSync(true);
   }
 
-  function queueAutoSync() {
-    if (!native || !state.partner || !syncStatus.paired) return;
+  /** Sync a few seconds after the last change; all: with every partner, to catch up. */
+  function queueAutoSync(all) {
+    if (!native || !syncStatus.paired) return;
+    if (all) linkedIds().forEach((id) => dirty.add(id));
+    if (!dirty.size) return;
     clearTimeout(autoSyncTimer);
     autoSyncTimer = setTimeout(() => startSync(true), 4000);
   }
 
-  function startSync(quiet) {
-    if (syncBusy || !state.partner) return;
-    syncBusy = true; lastSyncMsg = quiet ? lastSyncMsg : "Syncing…";
+  /** Send what you share with each of these partners (default: those with changes) to their phone. */
+  function startSync(quiet, ids) {
+    for (const id of ids || Array.from(dirty)) {
+      const st = book.rels[id];
+      if (!st || !linked(st)) { dirty.delete(id); continue; }
+      if (syncBusy.has(id)) { dirty.add(id); continue; } // goes once the running one is done
+      dirty.delete(id);
+      syncBusy.add(id);
+      if (!quiet) syncMsg.set(id, "Syncing…");
+      const ok = callNative("syncNow", id, JSON.stringify(C.syncPayload(st, Date.now())));
+      if (ok === false) { syncBusy.delete(id); if (!quiet) syncMsg.set(id, `${partnerNameOf(st)}'s address is unknown. Enter it above.`); }
+    }
     if (!quiet) renderTogether();
-    const ok = callNative("syncNow", JSON.stringify(C.syncPayload(state, Date.now())));
-    if (ok === false) { syncBusy = false; if (!quiet) { lastSyncMsg = "Partner's address is unknown. Enter it above."; renderTogether(); } }
   }
 
-  function mergeIncoming(payloadText, opts) {
+  /**
+   * Merge what a partner sent into your relationship with them (never anyone else's). Without a partner id
+   * (older callers), only while unpaired or when it names a partner you have.
+   */
+  function mergeIncoming(payloadText, opts, peer) {
     let obj;
     try { obj = JSON.parse(payloadText); } catch (e) { return { ok: false, error: "bad-json" }; }
     const v = C.validateSyncPayload(obj);
     if (!v.ok) return { ok: false, error: v.errors[0] };
-    if (state.partner && v.from !== state.partner.deviceId) return { ok: false, error: "unknown-device" };
+    let st;
+    if (peer) {
+      if (v.from !== peer) return { ok: false, error: "unknown-device" };
+      if (!book.rels[peer]) refreshSyncStatus(); // paired while the page wasn't listening
+      st = book.rels[peer];
+    } else st = paired() ? book.rels[v.from] : book.solo;
+    if (!st) return { ok: false, error: "unknown-device" };
+    if (st.partner && v.from !== st.partner.deviceId) return { ok: false, error: "unknown-device" };
+    withRel(st, () => mergeInto(v, opts));
+    return { ok: true, st };
+  }
+
+  function mergeInto(v, opts) {
     const before = { alert: (C.partnerAlert(state, Date.now()) || {}).id, notes: new Set(state.notes.map((n) => n.id)), consequences: new Set(state.consequences.map((q) => q.id)),
       requests: new Map(state.requests.map((q) => [q.id, q.status])), ledger: new Set(state.ledger.map((x) => x.id)),
       subs: new Map((state.submissions || []).map((x) => [x.id, x.status])), letters: new Map((state.letters || []).map((l) => [l.id, l.openedAt])),
@@ -2114,7 +2607,6 @@
     const pm = state.members[v.from];
     if (pm && state.partner && (pm.name !== state.partner.name || pm.role !== state.partner.role)) { state.partner.name = pm.name; state.partner.role = pm.role; }
     save({ noSync: true }); renderAll();
-    return { ok: true };
   }
 
   function announceIncoming(before, opts) {
@@ -2201,28 +2693,29 @@
     else body = `<div class="task-list">${b.steps.map((t) => (b.folded.failed.has(t.id) ? missedRow(t, b.folded) : taskRow(t, b.folded.done.has(t.id)))).join("")}</div>`;
     const allDone = b.today && b.steps.length && b.done === b.steps.length;
     const bonus = r.bonus && next && r.active ? `${next[0] - st.current} more day${next[0] - st.current === 1 ? "" : "s"} for +${r.bonus * next[1]} pts` : "";
-    return `<article class="routine ${allDone ? "complete" : ""}">
+    return tagRel(`<article class="routine ${allDone ? "complete" : ""}">
       <div class="routine-head">
         <span class="routine-emoji" aria-hidden="true">${esc(r.emoji)}</span>
         <div class="routine-name"><strong>${esc(r.title)}</strong>
-          <div class="task-meta">By ${esc(fmtTime(r.by))} · ${esc(daysLabel(r.days))}${b.today && b.steps.length ? ` · ${b.done}/${b.steps.length} today` : ""}</div></div>
+          <div class="task-meta">${relChip()}By ${esc(fmtTime(r.by))} · ${esc(daysLabel(r.days))}${b.today && b.steps.length ? ` · ${b.done}/${b.steps.length} today` : ""}</div></div>
         <span class="streak-chip" title="Best: ${st.best} days" aria-label="${st.current} days in a row, best ${st.best}">🔥 ${st.current}</span>
         ${canManage() ? `<button class="task-action" data-edit-routine="${esc(r.id)}" aria-label="Edit ${esc(r.title)}">Edit</button>` : ""}
       </div>
       ${body}
       ${allDone ? `<p class="routine-done">✨ All done today${st.current > 1 ? `: ${st.current} days in a row` : ""}!</p>` : ""}
       ${bonus ? `<p class="muted tiny">${esc(bonus)}</p>` : ""}
-    </article>`;
+    </article>`);
   }
 
   function renderRoutines() {
-    const board = C.routineBoard(state, Date.now());
+    const cards = eachRel(() => C.routineBoard(state, Date.now()).map(routineCard)).flat();
+    const manage = allRels().some((st) => withRel(st, canManage));
     const panel = $("#routine-panel");
-    panel.hidden = !board.length && !canManage();
-    $("#add-routine-open").hidden = !canManage();
+    panel.hidden = !cards.length && !manage;
+    $("#add-routine-open").hidden = !manage;
     if (panel.hidden) return;
-    $("#routine-panel-title").textContent = iAmOwner() ? `${personName(R().pup)}'s routines` : "Routines";
-    $("#routine-list").innerHTML = board.length ? board.map(routineCard).join("")
+    $("#routine-panel-title").textContent = !many() && iAmOwner() ? `${personName(R().pup)}'s routines` : "Routines";
+    $("#routine-list").innerHTML = cards.length ? cards.join("")
       : `<p class="muted tiny">A checklist for each morning or evening, with a streak and bonus points${iAmOwner() ? ` for ${esc(personName(R().pup))}` : ""}.</p>`;
   }
 
@@ -2245,6 +2738,7 @@
   function openRoutineDialog(r) {
     editingRoutineId = r ? r.id : null;
     clearErrors($("#routine-form"));
+    relPicker($("#routine-form"), canManage, { editing: !!r });
     $("#routine-dialog-title").textContent = r ? "Edit routine" : "Add a routine";
     $("#save-routine").textContent = r ? "Save changes" : "Add routine";
     $("#routine-title").value = r ? r.title : "";
@@ -2291,13 +2785,19 @@
     }
   });
 
-  /** Set out routine steps and pay streak bonuses that are due. */
+  /** Set out routine steps and pay streak bonuses that are due, with every partner. */
   function checkRoutines() {
-    const res = C.processRoutines(state, ctx());
-    if (!res.changed) return false;
+    let changed = false, bonus = null;
+    for (const st of allRels()) {
+      const res = withRel(st, () => C.processRoutines(state, ctx()));
+      if (!res.changed) continue;
+      changed = true;
+      if (st.partner) dirty.add(relOf(st));
+      if (res.bonuses.length) bonus = res.bonuses[res.bonuses.length - 1];
+    }
+    if (!changed) return false;
     save(); renderAll();
-    const b = res.bonuses[res.bonuses.length - 1];
-    if (b) { playSound("chime"); buzz(2); toast(`🔥 ${b.days} days in a row: ${b.routine.title}! +${b.points} pts`); }
+    if (bonus) { playSound("chime"); buzz(2); toast(`🔥 ${bonus.days} days in a row: ${bonus.routine.title}! +${bonus.points} pts`); }
     return true;
   }
 
@@ -2314,27 +2814,29 @@
     if (next && canMark) buttons.push(`<button class="primary small" data-mark-stage="${esc(g.id)}">✓ ${esc(next.title)} done</button>`);
     if (done && canMark) buttons.push(`<button class="task-action" data-undo-stage="${esc(g.id)}">Undo last</button>`);
     if (canManage()) buttons.push(`<button class="task-action" data-edit-goal="${esc(g.id)}" aria-label="Edit ${esc(g.title)}">Edit</button>`);
-    return `<article class="agreement goal ${finished ? "finished" : ""}">
+    return tagRel(`<article class="agreement goal ${finished ? "finished" : ""}">
       <h4><span aria-hidden="true">${esc(g.emoji)}</span> ${esc(g.title)}${finished ? ` <span class="chip-proof">🏆 Reached</span>` : ""}</h4>
       ${g.details ? `<p class="agreement-details">${esc(g.details)}</p>` : ""}
       <div class="goal-track" role="progressbar" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${done}" aria-label="${done} of ${total} stages"><div style="width:${pct}%"></div></div>
-      <p class="task-meta">${done} of ${total} stage${total === 1 ? "" : "s"}${!canMark && next ? ` · your ${esc(ownerWord().toLowerCase())} marks stages done` : ""}</p>
+      <p class="task-meta">${relChip()}${done} of ${total} stage${total === 1 ? "" : "s"}${!canMark && next ? ` · your ${esc(ownerWord().toLowerCase())} marks stages done` : ""}</p>
       <ol class="goal-stages">${stages}</ol>
       ${buttons.length ? `<div class="task-actions">${buttons.join("")}</div>` : ""}
-    </article>`;
+    </article>`);
   }
 
   function renderGoals() {
-    const goals = (state.goals || []).filter((g) => !g.deleted)
-      .sort((a, b) => (C.goalFinished(a) - C.goalFinished(b)) || a.createdAt - b.createdAt);
-    $("#add-goal-open").hidden = !canManage();
-    $("#goal-list").innerHTML = goals.length ? goals.map(goalCard).join("")
-      : `<p class="muted tiny">${canManage() ? "Something to work towards in stages, like a new ritual or skill. Each stage can earn points, and reaching the goal earns a trophy." : `Your ${esc(ownerWord().toLowerCase())} can set training goals here.`}</p>`;
+    const goals = eachRel(() => (state.goals || []).filter((g) => !g.deleted).map((g) => ({ g, html: goalCard(g) }))).flat()
+      .sort((a, b) => (C.goalFinished(a.g) - C.goalFinished(b.g)) || a.g.createdAt - b.g.createdAt);
+    const manage = allRels().some((st) => withRel(st, canManage));
+    $("#add-goal-open").hidden = !manage;
+    $("#goal-list").innerHTML = goals.length ? goals.map((x) => x.html).join("")
+      : `<p class="muted tiny">${manage ? "Something to work towards in stages, like a new ritual or skill. Each stage can earn points, and reaching the goal earns a trophy." : `Your ${esc(ownerWord().toLowerCase())} can set training goals here.`}</p>`;
   }
 
   function openGoalDialog(g) {
     editingGoalId = g ? g.id : null;
     clearErrors($("#goal-form"));
+    relPicker($("#goal-form"), canManage, { editing: !!g });
     $("#goal-dialog-title").textContent = g ? "Edit goal" : "Add a goal";
     $("#save-goal").textContent = g ? "Save changes" : "Add goal";
     $("#goal-title").value = g ? g.title : "";
@@ -2347,11 +2849,15 @@
     $("#goal-stages-label").textContent = done.length ? "Stages still to do, one per line, in order" : "Stages, one per line, in order";
     $("#goal-stages").value = todo.map((s) => s.title).join("\n");
     $("#goal-points").value = todo.length ? todo[0].points : g && done.length ? done[0].points : 10;
-    $("#goal-hint").textContent = R().mode === "owner-pup" ? `You mark each stage done when ${personName(R().pup)} gets there; the points go to them.` : "Mark each stage done when you get there.";
+    goalHint();
     $("#goal-delete").hidden = !g;
     openDialog($("#goal-dialog"));
     $("#goal-title").focus();
   }
+  function goalHint() {
+    $("#goal-hint").textContent = R().mode === "owner-pup" ? `You mark each stage done when ${personName(R().pup)} gets there; the points go to them.` : "Mark each stage done when you get there.";
+  }
+  relPickHooks["goal-form"] = goalHint;
   $("#add-goal-open").addEventListener("click", () => openGoalDialog(null));
   $("#goal-form").addEventListener("submit", (e) => {
     e.preventDefault(); clearErrors(e.currentTarget);
@@ -2393,7 +2899,7 @@
     const buttons = [];
     let body = "", meta;
     if (forMe) {
-      const from = l.by === me ? "From you" : `From ${esc(personName(l.by))}`;
+      const from = relChip() + (l.by === me ? "From you" : `From ${esc(personName(l.by))}`);
       if (l.openedAt) {
         body = `<p class="letter-body">${esc(l.body)}</p>`;
         meta = `${from} · opened ${esc(fmtWhen(l.openedAt))}`;
@@ -2406,39 +2912,40 @@
       }
       if (l.by === me && !l.openedAt) buttons.push(`<button class="task-action" data-edit-letter="${esc(l.id)}">Edit</button>`);
     } else {
-      meta = `To ${esc(personName(l.to))} · ${l.openedAt ? `opened ${esc(fmtWhen(l.openedAt))} 💞` : ready ? "ready, not opened yet" : `sealed until ${esc(fmtOpens(l))}`}`;
+      meta = `${relChip()}To ${esc(personName(l.to))} · ${l.openedAt ? `opened ${esc(fmtWhen(l.openedAt))} 💞` : ready ? "ready, not opened yet" : `sealed until ${esc(fmtOpens(l))}`}`;
       body = `<details class="letter-own"><summary>What you wrote</summary><p class="letter-body">${esc(l.body)}</p></details>`;
       if (!l.openedAt) buttons.push(`<button class="task-action" data-edit-letter="${esc(l.id)}">Edit</button>`);
       buttons.push(`<button class="task-action delete" data-delete-letter="${esc(l.id)}" aria-label="Remove this letter">×</button>`);
     }
     const sealed = forMe && !l.openedAt;
-    return `<article class="agreement letter ${sealed ? (ready ? "ready" : "sealed") : "opened"}">
+    return tagRel(`<article class="agreement letter ${sealed ? (ready ? "ready" : "sealed") : "opened"}">
       <h4><span aria-hidden="true">${sealed ? (ready ? "💌" : "✉️") : "📨"}</span> ${env}</h4>
       ${body}
       <p class="task-meta">${meta}</p>
       ${buttons.length ? `<div class="task-actions">${buttons.join("")}</div>` : ""}
-    </article>`;
+    </article>`);
   }
 
   function renderLetters() {
     const now = Date.now();
     const me = state.deviceId;
-    const list = (state.letters || []).filter((l) => !l.deleted && (l.to === me || l.by === me));
     // Ready to open first, then still sealed, then the rest (newest first).
-    const rank = (l) => (l.to === me && !l.openedAt ? (C.letterReady(state, l, now) ? 0 : 1) : 2);
-    list.sort((a, b) => rank(a) - rank(b) || b.at - a.at);
-    $("#letter-intro").textContent = state.partner ? `Write ${personName(state.partner.deviceId)} something that stays sealed until a date, or until a training goal is reached.` : "Write something to your future self that stays sealed until a date, or until a training goal is reached.";
-    $("#letter-list").innerHTML = list.slice(0, 40).map((l) => letterCard(l, now)).join("");
+    const list = eachRel(() => (state.letters || []).filter((l) => !l.deleted && (l.to === me || l.by === me))
+      .map((l) => ({ l, rank: l.to === me && !l.openedAt ? (C.letterReady(state, l, now) ? 0 : 1) : 2, html: letterCard(l, now) }))).flat();
+    list.sort((a, b) => a.rank - b.rank || b.l.at - a.l.at);
+    $("#letter-intro").textContent = many() ? "Write one of your partners something that stays sealed until a date, or until a training goal is reached."
+      : state.partner ? `Write ${personName(state.partner.deviceId)} something that stays sealed until a date, or until a training goal is reached.` : "Write something to your future self that stays sealed until a date, or until a training goal is reached.";
+    $("#letter-list").innerHTML = list.slice(0, 40).map((x) => x.html).join("");
   }
 
   function openLetterDialog(l) {
     editingLetterId = l ? l.id : null;
     clearErrors($("#letter-form"));
+    relPicker($("#letter-form"), null, { editing: !!l });
     $("#letter-dialog-title").textContent = l ? "Change your letter" : "Write a letter";
     $("#letter-title").value = l ? l.title : "";
     $("#letter-body").value = l ? l.body : "";
-    const goals = (state.goals || []).filter((g) => !g.deleted && !C.goalFinished(g));
-    $("#letter-goal").innerHTML = goals.length ? goals.map((g) => `<option value="${esc(g.id)}">${esc(g.emoji)} ${esc(g.title)}</option>`).join("") : `<option value="">No goals in progress</option>`;
+    const goals = letterGoals();
     const byGoal = !!(l && l.goalId);
     $("#letter-when-goal").disabled = !goals.length && !byGoal;
     $("#letter-when-date").checked = !byGoal; $("#letter-when-goal").checked = byGoal;
@@ -2446,11 +2953,20 @@
     const week = new Date(Date.now() + 7 * 86400000); week.setHours(9, 0, 0, 0);
     $("#letter-opens").value = l && l.opensAt ? l.opensAt : C.formatLocal(week);
     syncLetterWhen();
-    $("#letter-to").textContent = state.partner ? `For ${personName(state.partner.deviceId)}. They'll see the envelope straight away, and the letter once it opens.` : "For you, later. Pair with your partner to write to them instead.";
+    letterTo();
     $("#letter-delete").hidden = !l;
     openDialog($("#letter-dialog"));
     $("#letter-body").focus();
   }
+  function letterGoals() {
+    const goals = (state.goals || []).filter((g) => !g.deleted && !C.goalFinished(g));
+    $("#letter-goal").innerHTML = goals.length ? goals.map((g) => `<option value="${esc(g.id)}">${esc(g.emoji)} ${esc(g.title)}</option>`).join("") : `<option value="">No goals in progress</option>`;
+    return goals;
+  }
+  function letterTo() {
+    $("#letter-to").textContent = state.partner ? `For ${personName(state.partner.deviceId)}. They'll see the envelope straight away, and the letter once it opens.` : "For you, later. Pair with your partner to write to them instead.";
+  }
+  relPickHooks["letter-form"] = () => { const n = letterGoals().length; $("#letter-when-goal").disabled = !n; if (!n) { $("#letter-when-date").checked = true; syncLetterWhen(); } letterTo(); };
   function syncLetterWhen() {
     const byGoal = $("#letter-when-goal").checked;
     $("#letter-opens").disabled = byGoal;
@@ -2481,34 +2997,37 @@
 
   function renderReviewPlan() {
     const now = Date.now();
-    const plan = state.reviewPlan || C.defaultReviewPlan();
+    const plan = allRels()[0].reviewPlan || C.defaultReviewPlan();
     $("#review-every").value = String(plan.months);
-    const due = C.agreementsToReview(state, state.deviceId, now);
+    const due = eachRel(() => C.agreementsToReview(state, state.deviceId, now)).flat();
     $("#areview-panel").hidden = !due.length;
     if (due.length) {
       $("#areview-text").textContent = `${due.length === 1 ? "One agreement" : `${due.length} agreements`} ${due.length === 1 ? "has" : "have"} stood for a while. Look over ${due.length === 1 ? "it" : "them"} together: keep, change, or let go.`;
     }
-    const next = C.nextReviewAt(state, state.deviceId);
+    const nexts = eachRel(() => C.nextReviewAt(state, state.deviceId)).filter(Boolean);
+    const next = nexts.length ? Math.min(...nexts) : 0;
     $("#review-next").textContent = !plan.months ? "No regular reviews. You can still set a review date on a single agreement."
       : due.length ? "A review is due now (see above)."
       : next ? `Next review: ${new Date(next).toLocaleDateString([], { month: "long", day: "numeric", year: "numeric" })}. You'll get a reminder.`
       : "Each agreement is looked at again this long after you agreed to it.";
   }
   $("#review-every").addEventListener("change", (e) => {
-    if (C.setReviewPlan(state, Number(e.target.value), ctx()).ok) { save(); renderAll(); toast("Saved for both of you 📜"); }
+    let ok = false;
+    for (const st of allRels()) if (withRel(st, () => C.setReviewPlan(state, Number(e.target.value), ctx()).ok)) { ok = true; if (st.partner) dirty.add(relOf(st)); }
+    if (ok) { save(); renderAll(); toast(many() ? "Saved with each of your partners 📜" : "Saved for both of you 📜"); }
   });
 
   function renderAreview() {
-    const due = C.agreementsToReview(state, state.deviceId, Date.now());
+    const due = eachRel(() => C.agreementsToReview(state, state.deviceId, Date.now()).map((a) => ({ a, st: state }))).flat();
     if (!due.length) { if ($("#areview-dialog").open) { $("#areview-dialog").close(); toast("Review done. Thank you for talking it through 💜"); } return; }
-    $("#areview-list").innerHTML = due.map((a) => {
+    $("#areview-list").innerHTML = due.map(({ a, st }) => withRel(st, () => {
       const shared = C.SHARED_KINDS.includes(a.kind);
       const btns = [`<button class="primary small" data-keep-agreement="${esc(a.id)}">Keep it</button>`];
       if (C.canEditAgreement(a, state.deviceId)) btns.push(`<button class="task-action" data-edit-agreement="${esc(a.id)}">Change</button>`);
       if (shared) btns.push(`<button class="task-action" data-agree="${esc(a.id)}" data-yes="0">Withdraw</button>`);
       if (C.canEditAgreement(a, state.deviceId)) btns.push(`<button class="task-action delete" data-drop-agreement="${esc(a.id)}">Remove</button>`);
-      return `<article class="agreement"><p class="eyebrow">${esc(KIND_INFO[a.kind].title)}</p><h4>${esc(a.title)}</h4>${a.details ? `<p class="agreement-details">${esc(a.details)}</p>` : ""}<div class="task-actions">${btns.join("")}</div></article>`;
-    }).join("");
+      return tagRel(`<article class="agreement"><p class="eyebrow">${esc(KIND_INFO[a.kind].title)}</p><h4>${esc(a.title)}</h4>${a.details ? `<p class="agreement-details">${relChip()}${esc(a.details)}</p>` : relChip() ? `<p class="agreement-details">${relChip()}</p>` : ""}<div class="task-actions">${btns.join("")}</div></article>`);
+    })).join("");
   }
   $("#areview-start").addEventListener("click", () => { renderAreview(); openDialog($("#areview-dialog")); });
 
@@ -2569,14 +3088,22 @@
     return false;
   }
 
-  /** Record tasks missed under a "missed tasks" agreement (a minute after their deadline). */
+  /** Record tasks missed under a "missed tasks" agreement (a minute after their deadline), with every partner. */
   function checkMissed() {
     checkRoutines();
-    const n = state.ledger.length;
-    const missed = C.processMissed(state, ctx());
-    if (!missed.length) { if (state.ledger.length !== n) { save(); renderAll(); } return; } // an on-time hand-in cancelled a miss
+    let changed = false, last = null;
+    const missed = [];
+    for (const st of allRels()) withRel(st, () => {
+      const n = state.ledger.length;
+      const m = C.processMissed(state, ctx());
+      if (!m.length && state.ledger.length === n) return; // (an on-time hand-in can cancel a miss)
+      changed = true;
+      if (st.partner) dirty.add(relOf(st));
+      if (m.length) { missed.push(...m); last = st; }
+    });
+    if (!changed) return;
     save(); renderAll();
-    announceMissed(missed);
+    if (missed.length) withRel(last, () => announceMissed(missed));
   }
   function announceMissed(list) {
     const pts = list.reduce((a, e) => a + Math.abs(e.points), 0);
@@ -2590,10 +3117,13 @@
 
   function applyPendingActions() {
     const actions = nativeJson("takePendingActions");
-    if (actions && actions.length) {
-      const n = C.applyNativeActions(state, actions, ctx());
-      if (n) { save(); renderAll(); toast(`Marked ${n} task${n === 1 ? "" : "s"} done from a notification 🐾`); }
+    if (!actions || !actions.length) return;
+    let n = 0;
+    for (const st of allRels()) {
+      const k = withRel(st, () => C.applyNativeActions(state, actions, ctx()));
+      if (k) { n += k; if (st.partner) dirty.add(relOf(st)); }
     }
+    if (n) { save(); renderAll(); toast(`Marked ${n} task${n === 1 ? "" : "s"} done from a notification 🐾`); }
   }
 
   function onNative(type, data) {
@@ -2601,7 +3131,7 @@
     switch (type) {
       case "resume":
         takeInbox(); setTimeout(takeShared, 300);
-        applyPendingActions(); checkMissed(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync(); fetchProofMedia(false);
+        applyPendingActions(); checkMissed(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync(true); fetchProofMedia(false);
         break;
       case "notificationPermission":
         renderNotifStatus(); pushReminders();
@@ -2633,37 +3163,40 @@
       case "pairResult": {
         const wasRemote = !!(syncStatus.remoteInvite || syncStatus.remoteJoin || sasShowing);
         joinBusy = false; pairing = null; remotePairMsg = ""; closeSas();
-        const peer = data.peer || {};
-        if (data.ok && typeof peer.deviceId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(peer.deviceId)) {
-          state.partner = { deviceId: peer.deviceId, name: String(peer.name || "Partner").slice(0, 32), role: C.ROLES.includes(peer.role) ? peer.role : "solo", pairedAt: Date.now() };
-          // A record left from an earlier pairing mustn't decide the roles: use what the phone says now.
-          if (state.members[peer.deviceId]) state.members[peer.deviceId] = { ...state.members[peer.deviceId], role: state.partner.role };
-          C.settleRoles(state, Date.now());
-          state.activity.push({ id: C.newId("a"), at: Date.now(), by: state.deviceId, type: "paired", ref: "", text: state.partner.name });
-          persist(); refreshSyncStatus(); pushLive(); renderLive();
-          toast(data.remote ? `Paired with ${state.partner.name} 🤝 Internet sync is on.` : `Paired with ${state.partner.name} 🤝`);
+        const st = data.ok ? addPartner(data.peer || {}, pairRole()) : null;
+        if (st) {
+          state = st;
+          persist(); refreshSyncStatus(); pushLive(); renderLive(); fillSettingsForm(); renderAll();
+          const add = $("#add-partner"); if (add) add.open = false;
+          const name = partnerNameOf(st);
+          toast(data.remote ? `Paired with ${name} 🤝 Internet sync is on.` : `Paired with ${name} 🤝`);
           if (data.remote) setTimeout(offerLive, 1500);
-          if (data.initiator) startSync(false);
+          if (data.initiator) startSync(false, [relOf(st)]);
         } else {
           refreshSyncStatus();
           const el = $("#join-error");
-          const msg = data.error || "Pairing didn't work. Check the address and code and try again.";
+          const msg = (!data.ok && data.error) || "Pairing didn't work. Check the address and code and try again.";
           if (wasRemote) ask("Pairing didn't finish", msg, "OK", { alertOnly: true });
           else if (el) el.textContent = msg; else toast(msg);
         }
         break;
       }
-      case "syncResult":
-        syncBusy = false;
+      case "syncResult": {
+        const peer = String(data.peer || "");
+        syncBusy.delete(peer);
+        let msg;
         if (data.ok && data.payload) {
-          const r = mergeIncoming(String(data.payload));
-          lastSyncMsg = r.ok ? `Synced just now.` : "Your partner sent data this version can't read.";
-        } else if (data.ok) lastSyncMsg = "Synced just now."; // over the internet, our data went across in the partner's sync
-        else lastSyncMsg = data.error || "Couldn't reach your partner. Are both phones on the same Wi-Fi with the app open?";
+          const r = mergeIncoming(String(data.payload), null, peer);
+          msg = r.ok ? "Synced just now." : "Your partner sent data this version can't read.";
+        } else if (data.ok) msg = "Synced just now."; // over the internet, our data went across in the partner's sync
+        else msg = data.error || "Couldn't reach your partner. Are both phones on the same Wi-Fi with the app open?";
+        if (peer) syncMsg.set(peer, msg);
         refreshSyncStatus();
+        if (dirty.size) queueAutoSync(); // changes made while this one ran
         break;
+      }
       case "syncWaiting":
-        lastSyncMsg = "Not on the same Wi-Fi: trying over the internet. This can take up to a minute…";
+        if (data.peer) syncMsg.set(String(data.peer), "Not on the same Wi-Fi: trying over the internet. This can take up to a minute…");
         refreshSyncStatus();
         break;
       case "remoteTest":
@@ -2677,12 +3210,13 @@
         showSas(data);
         break;
       case "networkChanged":
-        // A new network (say Wi-Fi to mobile data): sync soon, which also tells the partner where this phone is now.
-        refreshSyncStatus(); queueAutoSync();
+        // A new network (say Wi-Fi to mobile data): sync soon, which also tells partners where this phone is now.
+        refreshSyncStatus(); queueAutoSync(true);
         break;
       case "peerFound":
-        // The partner just appeared on the network: catch up with anything that changed while apart.
-        refreshSyncStatus(); queueAutoSync();
+        // A partner just appeared on the network: catch up with anything that changed while apart.
+        refreshSyncStatus();
+        if (data.peer && book.rels[data.peer]) { dirty.add(String(data.peer)); queueAutoSync(); } else queueAutoSync(true);
         break;
       case "remindersChanged":
         renderNotifStatus();
@@ -2692,12 +3226,14 @@
     }
   }
 
-  /** Called by the Android sync host when the paired partner sends their data. Returns the merged payload. */
-  function handleSyncRequest(payloadText) {
-    const r = mergeIncoming(payloadText);
+  /** Called by the Android sync host when a partner sends their data. Returns what we share with them, merged. */
+  function handleSyncRequest(payloadText, peer) {
+    const r = mergeIncoming(payloadText, null, peer ? String(peer) : "");
     if (!r.ok) return JSON.stringify({ error: r.error });
-    lastSyncMsg = "Synced just now."; refreshSyncStatus();
-    return JSON.stringify(C.syncPayload(state, Date.now()));
+    const id = relOf(r.st);
+    if (id) { syncMsg.set(id, "Synced just now."); dirty.delete(id); } // the reply carries our changes
+    refreshSyncStatus();
+    return JSON.stringify(C.syncPayload(r.st, Date.now()));
   }
 
   window.PupApp = { onNative, handleBack, handleSyncRequest, openHandIn, openReview };
@@ -2722,6 +3258,6 @@
   }
   if (startupNotice) setTimeout(() => toast(startupNotice), 400);
   // Things that change with the clock alone: today's counts, letters becoming ready to open, a review falling due.
-  setInterval(() => { renderHeader(C.summary(state, Date.now())); renderLetters(); renderReviewPlan(); }, 60000);
+  setInterval(() => { renderHeader(); renderLetters(); renderReviewPlan(); }, 60000);
   setInterval(checkMissed, 15000);
 })();
