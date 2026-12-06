@@ -1,8 +1,9 @@
-# Pup Tracker — Android (v1.9.0)
+# Pup Tracker — Android (v1.10.0)
 
 A puppy-themed routine tracker for one person or two partners. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Two phones can pair and sync directly
-over the same Wi-Fi network. There is **no account, no cloud server and no third-party service**.
+over the same Wi-Fi network, and optionally straight over the internet when apart. There is **no account, no cloud
+server and no third-party service**.
 
 ## Features
 - **Owner and pup roles:** when two paired phones choose different roles (Owner/Pet, Dom/sub, Handler/Pup…):
@@ -142,16 +143,38 @@ You can also open this folder in Android Studio and use **Build → Build APK(s)
 
 Some networks block devices from talking to each other, such as guest Wi-Fi with client isolation. Use a home network for syncing.
 
+## Syncing when you're apart (beta)
+Settings → **Sync over the internet**. It's off until you turn it on, on both phones. Wi-Fi is always tried first, so
+nothing changes at home.
+
+1. Turn it on on both phones and sync once on the same Wi-Fi. The phones swap their internet addresses.
+2. When you're apart, a sync first tries the partner's address directly (IPv6, or a public address you set up with
+   port forwarding). If that's blocked, both phones try to connect to each other at the same moment, on the clock
+   every half minute ("firewall punch"). That gets through the usual home and mobile firewalls when both phones have IPv6.
+3. If one of you changed networks and syncing stopped, tap **Send my connection code** and send it by any messenger.
+   It's sealed with your pairing key, so only your partner's phone can read it. They paste it under **Connection code
+   from your partner**.
+4. **Test connection** says whether the partner can be reached and how.
+
+What it can't do: when neither phone has IPv6 (some older mobile networks put many customers behind one shared IPv4
+address), two phones can't reach each other without a server in the middle, and Pup Tracker doesn't use servers.
+Then sync when you're back on the same Wi-Fi, or set up port forwarding on one router and enter that address under
+**This phone's public address**. The partner's app must be open (or have Live notifications on) to answer.
+
+Security: pairing only ever happens on the local network. A connection from the internet gets no answer at all until it
+proves it holds your pairing key, connections are rate limited, and everything is encrypted with that key as on Wi-Fi.
+Unlinking deletes the key and the stored addresses.
+
 ## Requirements and limitations
 - Android 6.0 (API 23) or newer, with an up-to-date **Android System WebView** (Chrome 80 or newer recommended). If the WebView is too old, the app shows a message asking you to update it.
 - Reminders arrive at the exact minute where Android allows it. On Android 14 and newer, that needs **Alarms & reminders** to be allowed for the app; Settings in the app shows a button for it. Without it, reminders can be a minute or two late.
-- Sync only happens on the same network, and only while both apps are open, unless the receiving phone has Live notifications on. There is no internet sync. With Live notifications, the phone in the background answers with the data it had when it was last open, and catches up when you open it.
+- Sync happens on the same network (or over the internet with that setting on, see above), and only while both apps are open, unless the receiving phone has Live notifications on. With Live notifications, the phone in the background answers with the data it had when it was last open, and catches up when you open it.
 - Live notifications can be delayed while a phone is in deep sleep. Some phones (Samsung especially) stop background apps unless the app's Battery setting is "Unrestricted".
 - Due times follow the phone's local time. If the time zone changes, reminders move to the same local time automatically, even while the app is closed.
 - Only English is available; the UI strings are not yet set up for translation.
 - Both paired phones must run the same version. The sync format changed in 1.4, 1.6, 1.7, 1.8 and 1.9: a 1.9 phone refuses to sync with 1.8 or older and says so.
 - Routine steps are set out a day ahead whenever either app runs. If neither app is opened for two days, the day in between has no steps: it doesn't count towards the streak, and doesn't break it either.
-- Proof photos and recordings travel only when both phones are on the same Wi-Fi with the pup's app open (or Live notifications on). If the pup's phone can't be reached, the owner sees what was handed in as soon as it can, and the check screen keeps trying.
+- Proof photos and recordings travel only when the phones can reach each other (same Wi-Fi, or internet sync) with the pup's app open (or Live notifications on). If the pup's phone can't be reached, the owner sees what was handed in as soon as it can, and the check screen keeps trying.
 - A missed task is recorded when the app runs (a minute after the deadline if it's open, otherwise the next time it opens), dated at the deadline. The "missed" notification comes on time either way.
 
 See `PHONE_TESTING.md` for installing on real phones and a test checklist, and `CLAUDE_HANDOFF_AND_TEST_PLAN.md` for the architecture, data model, security model and test results.

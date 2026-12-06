@@ -130,6 +130,16 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] Agreements → **Regular reviews**: pick "Every month" on one phone; the other shows the same after a sync.
 - [ ] (Needs an agreement older than the review period.) The banner "Time to look over your agreements" appears; **Start the review**, then **Keep it** for each. The banner goes away, and the other person didn't have to agree again.
 
+**Sync over the internet (1.10, beta)**
+- [ ] With **Sync over the internet** off on both phones, Wi-Fi sync works exactly as before.
+- [ ] Turn it on on both phones and sync on the same Wi-Fi. Each phone's panel says the partner's addresses are known.
+- [ ] Take one phone off Wi-Fi (mobile data). Send a note from either phone. Note how long it takes to arrive (up to about a minute), or the message you get instead.
+- [ ] Tap **Test connection** on each phone while apart, and note the result (which route, or the reason).
+- [ ] Switch the travelling phone between Wi-Fi and mobile data. If syncing stops, **Send my connection code** from that phone, paste it on the other, and check syncing resumes.
+- [ ] Paste your own code, or a random text: the app says it isn't your partner's code.
+- [ ] Turn it off on one phone: the other can't reach it over the internet any more (Wi-Fi still works).
+- [ ] Please send back: both mobile networks' names, and the "This phone" line from each panel (whether each has IPv6).
+
 **Consequences**
 - [ ] Add a consequence agreement with a point cost. **Give** only appears after both of you agree to it.
 - [ ] Give it with a reason. The other phone gets a chime and a toast.

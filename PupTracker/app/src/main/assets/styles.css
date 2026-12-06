@@ -334,3 +334,9 @@ button.proof-thumb{padding:0;width:100%;min-height:0;display:block;font:inherit;
 /* Agreement reviews */
 .review-banner{border-color:var(--accent)}
 .review-banner h3{margin-top:0}
+
+/* internet sync */
+.beta-chip{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:2px 8px;border-radius:999px;background:var(--line);color:var(--muted);vertical-align:middle}
+#remote-more{display:grid;gap:8px;margin-top:8px}
+.remote-status{line-height:1.5;margin:0}
+.remote-how{padding-left:18px;margin:4px 0 0;display:grid;gap:6px}

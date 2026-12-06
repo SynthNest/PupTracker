@@ -1709,7 +1709,7 @@
     if (s && s.paired === false && state.partner) { C.forgetPartner(state, Date.now()); persist(); fillSettingsForm(); }
     if (syncStatus.pairing && !pairing) pairing = { code: syncStatus.code, addresses: syncStatus.addresses || [], port: syncStatus.port, expiresAt: syncStatus.expiresAt };
     if (!syncStatus.pairing) pairing = null;
-    renderTogether(); renderHeader(C.summary(state, Date.now()));
+    renderTogether(); renderRemote(); renderHeader(C.summary(state, Date.now()));
   }
 
   function deviceInfo() { return JSON.stringify({ deviceId: state.deviceId, name: state.profile.name, role: state.profile.role }); }
@@ -1814,6 +1814,89 @@
       C.forgetPartner(state, Date.now()); persist(); refreshSyncStatus(); pushLive(); renderLive(); fillSettingsForm(); renderAll(); toast("Unlinked. You're back to \"Just me\".");
     }
   });
+
+
+  // ------------------------------------------------------------ internet sync (optional, beta)
+
+  const ROUTE_LABEL = { wifi: "Wi-Fi", ipv6: "the internet (IPv6, direct)", internet: "the internet (direct)", punch: "the internet (both phones met)" };
+  let remoteTesting = false;
+
+  function remoteInfo() { return (syncStatus && syncStatus.remote) || null; }
+
+  function renderRemote() {
+    const card = $("#remote-card");
+    if (!card) return;
+    const r = remoteInfo();
+    const show = !!(native && syncStatus.paired && state.partner && r);
+    card.hidden = !show;
+    if (!show) return;
+    $("#remote-toggle").checked = !!r.on;
+    $("#remote-more").hidden = !r.on;
+    if (!r.on) return;
+    const mine = r.mine || [], v6 = mine.filter((a) => a.includes(":"));
+    const peerKnown = (r.peerAddrs || []).length > 0 || !!r.peerEndpoint;
+    const lines = [];
+    lines.push(`This phone: ${v6.length ? "has an IPv6 internet address ✓" : mine.length ? "has an internet address ✓" : "no IPv6 internet address on this network"}${r.endpoint ? `; public address ${esc(r.endpoint)}` : ""}.`);
+    lines.push(peerKnown ? `${esc(state.partner.name)}'s phone: addresses known (updated ${esc(fmtWhen(r.peerInfoAt || Date.now()))}).`
+      : `${esc(state.partner.name)}'s phone: no internet address yet. Sync once on the same Wi-Fi with this on for both of you, or use their connection code.`);
+    if (r.lastRoute && syncStatus.lastSync) lines.push(`Last synced over ${esc(ROUTE_LABEL[r.lastRoute] || r.lastRoute)}.`);
+    if (r.waiting || remoteTesting) lines.push("Trying to reach your partner over the internet…");
+    if (r.test) lines.push("Test mode: Wi-Fi is skipped.");
+    $("#remote-status").innerHTML = lines.join("<br>");
+    const ep = $("#remote-endpoint");
+    if (document.activeElement !== ep) ep.value = r.endpoint || "";
+    $("#remote-port").textContent = String(syncStatus.port || 47391);
+    $("#remote-test").disabled = remoteTesting;
+  }
+
+  function onRemoteTest(data) {
+    if (data.waiting) { remoteTesting = true; renderRemote(); return; }
+    remoteTesting = false;
+    if (data.ok) { $("#remote-error").textContent = ""; toast(`Reached ${state.partner ? state.partner.name : "your partner"} over ${ROUTE_LABEL[data.via] || "the internet"} 🌐`); }
+    else $("#remote-error").textContent = data.error || "Couldn't reach your partner over the internet.";
+    refreshSyncStatus();
+  }
+
+  document.addEventListener("change", (e) => {
+    if (e.target.id !== "remote-toggle") return;
+    const on = e.target.checked;
+    callNative("setRemoteSync", on);
+    $("#remote-error").textContent = "";
+    refreshSyncStatus();
+    if (on) { toast(`Internet sync is on. Turn it on on ${state.partner ? state.partner.name + "'s" : "your partner's"} phone too.`); syncSoon(); }
+  });
+
+  document.addEventListener("click", (e) => {
+    const id = e.target.id;
+    if (id === "remote-share") {
+      const code = callNative("remoteCode");
+      if (!code) { toast("Couldn't make a code right now."); return; }
+      callNative("shareText", `Pup Tracker connection code 🐾 Paste it in Settings → Sync over the internet:\n${code}`);
+    } else if (id === "remote-use") {
+      const v = $("#remote-code").value.trim();
+      if (!v) { $("#remote-error").textContent = "Paste the message with your partner's connection code."; $("#remote-code").focus(); return; }
+      const err = callNative("useRemoteCode", v);
+      if (err) { $("#remote-error").textContent = String(err); return; }
+      $("#remote-error").textContent = ""; $("#remote-code").value = "";
+      toast("Got it. Syncing…"); refreshSyncStatus(); syncSoon();
+    } else if (id === "remote-endpoint-save") {
+      const err = callNative("setMyEndpoint", $("#remote-endpoint").value);
+      if (err) { $("#remote-error").textContent = String(err); return; }
+      $("#remote-error").textContent = "";
+      toast("Saved. Your partner's phone learns it at the next sync."); refreshSyncStatus(); syncSoon();
+    } else if (id === "remote-test") {
+      $("#remote-error").textContent = "";
+      if (callNative("testRemote") === false) { $("#remote-error").textContent = "Turn internet sync on first."; return; }
+      remoteTesting = true; renderRemote();
+    }
+  });
+
+  // Apart, nothing arrives by itself unless one phone asks: with internet sync on, ask now and then while the app is open.
+  setInterval(() => {
+    const r = remoteInfo();
+    if (!r || !r.on || !state.partner || !syncStatus.paired || syncBusy || document.hidden) return;
+    if (Date.now() - (Number(syncStatus.lastSync) || 0) > 90000) startSync(true);
+  }, 30000);
 
   let autoSyncTimer = 0;
   /** Send right away (clicks): no waiting for the usual pause after changes. */
@@ -2394,8 +2477,20 @@
         if (data.ok && data.payload) {
           const r = mergeIncoming(String(data.payload));
           lastSyncMsg = r.ok ? `Synced just now.` : "Your partner sent data this version can't read.";
-        } else lastSyncMsg = data.error || "Couldn't reach your partner. Are both phones on the same Wi-Fi with the app open?";
+        } else if (data.ok) lastSyncMsg = "Synced just now."; // over the internet, our data went across in the partner's sync
+        else lastSyncMsg = data.error || "Couldn't reach your partner. Are both phones on the same Wi-Fi with the app open?";
         refreshSyncStatus();
+        break;
+      case "syncWaiting":
+        lastSyncMsg = "Not on the same Wi-Fi: trying over the internet. This can take up to a minute…";
+        refreshSyncStatus();
+        break;
+      case "remoteTest":
+        onRemoteTest(data);
+        break;
+      case "networkChanged":
+        // A new network (say Wi-Fi to mobile data): sync soon, which also tells the partner where this phone is now.
+        refreshSyncStatus(); queueAutoSync();
         break;
       case "peerFound":
         // The partner just appeared on the network: catch up with anything that changed while apart.

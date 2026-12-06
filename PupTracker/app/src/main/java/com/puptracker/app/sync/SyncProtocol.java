@@ -30,6 +30,10 @@ public final class SyncProtocol {
     public static final byte TYPE_PAIR = 'P';
     public static final byte TYPE_SYNC = 'S';
     public static final byte TYPE_MEDIA = 'M';
+    /** Where each phone can be reached from the internet (see {@link RemoteLink.Info}). */
+    public static final byte TYPE_ADDR = 'A';
+    /** Opens an internet session (see {@link RemoteLink}); sent instead of a request. */
+    public static final byte TYPE_KNOCK = 'K';
     public static final int MAX_FRAME = 16 * 1024 * 1024;
 
     private SyncProtocol() {}
@@ -48,6 +52,10 @@ public final class SyncProtocol {
         String onSync(String payloadJson) throws Exception;
         /** The partner asks for a proof photo or recording: its bytes, or null when we don't have it. */
         byte[] onMedia(String id);
+        /** A knock frame arrived instead of a request: true if it is valid and an internet session should follow. */
+        default boolean onKnock(byte[] frame) { return false; }
+        /** The partner sent where it can be reached: store it and return where we can be reached. */
+        default String onAddresses(String info) throws Exception { throw new ProtocolException("unknown request"); }
     }
 
     public static final class PairResult {
@@ -96,8 +104,11 @@ public final class SyncProtocol {
 
     // ----------------------------------------------------------------- host side
 
-    /** Serve one connection. Returns normally on success, throws on any failure. */
-    public static void serve(InputStream in, OutputStream out, Host host, SecureRandom random, int pbkdf2Iterations) throws Exception {
+    /**
+     * Serve one request. Returns normally on success, throws on any failure. Returns true when the request was a valid
+     * knock: the caller then continues the connection as an internet session.
+     */
+    public static boolean serve(InputStream in, OutputStream out, Host host, SecureRandom random, int pbkdf2Iterations) throws Exception {
         byte[] nonce = SyncCrypto.randomBytes(random, SyncCrypto.NONCE_BYTES);
         writeFrame(out, concat(MAGIC, nonce));
         byte[] req = readFrame(in);
@@ -136,9 +147,19 @@ public final class SyncProtocol {
             byte[] data = host.onMedia(id);
             if (data == null || data.length > MAX_FRAME - 64) data = new byte[0];
             writeFrame(out, typed(type, SyncCrypto.encrypt(key, data, replyAad(type, nonce), random)));
+        } else if (type == TYPE_ADDR) {
+            byte[] key = host.sharedKey();
+            if (key == null) throw new ProtocolException("not paired");
+            String info = new String(SyncCrypto.decrypt(key, blob, requestAad(type, nonce)), StandardCharsets.UTF_8);
+            String mine = host.onAddresses(info);
+            writeFrame(out, typed(type, SyncCrypto.encrypt(key, (mine == null ? "" : mine).getBytes(StandardCharsets.UTF_8), replyAad(type, nonce), random)));
+        } else if (type == TYPE_KNOCK) {
+            if (host.onKnock(req)) return true;
+            throw new ProtocolException("bad knock");
         } else {
             throw new ProtocolException("unknown request");
         }
+        return false;
     }
 
     // ----------------------------------------------------------------- client side
@@ -178,6 +199,14 @@ public final class SyncProtocol {
         byte[] blob = SyncCrypto.encrypt(key, payloadJson.getBytes(StandardCharsets.UTF_8), requestAad(TYPE_SYNC, nonce), random);
         writeFrame(out, typed(TYPE_SYNC, blob));
         return new String(readReply(in, TYPE_SYNC, key, nonce), StandardCharsets.UTF_8);
+    }
+
+    /** Tell the partner where this phone can be reached; returns where the partner can be (may be empty). */
+    public static String exchangeAddresses(InputStream in, OutputStream out, byte[] key, String myInfo, SecureRandom random) throws IOException, GeneralSecurityException {
+        byte[] nonce = readHello(in);
+        byte[] blob = SyncCrypto.encrypt(key, myInfo.getBytes(StandardCharsets.UTF_8), requestAad(TYPE_ADDR, nonce), random);
+        writeFrame(out, typed(TYPE_ADDR, blob));
+        return new String(readReply(in, TYPE_ADDR, key, nonce), StandardCharsets.UTF_8);
     }
 
     /** Ask the partner for one proof file. Returns its bytes, or null when the partner doesn't have it. */
