@@ -198,8 +198,18 @@
         <div class="badge-grid" id="badge-grid"></div>
       </div>
       <div class="panel card">
-        <h3>Recent activity</h3>
-        <ul class="plain-list activity" id="activity-list"></ul>
+        <div class="activity-head">
+          <h3>Recent activity</h3>
+          <label class="activity-keep">Keep for
+            <select id="activity-keep">
+              <option value="6h">6 hours</option><option value="12h">12 hours</option><option value="1d">1 day</option>
+              <option value="3d">3 days</option><option value="1w">1 week</option><option value="1m">1 month</option>
+              <option value="forever">Always</option><option value="off">Don't keep</option>
+            </select>
+          </label>
+        </div>
+        <p class="muted tiny" id="activity-keep-note">Only on this phone. Each of you picks for your own.</p>
+        <ul class="plain-list activity" id="activity-list" tabindex="0" aria-label="Recent activity"></ul>
       </div>
       <div class="panel note"><h3>Kind check-ins</h3><p>If a task is missed, use a check-in to talk about what happened, move the deadline, or remove the task. There are no penalties and nothing is shared outside your devices.</p></div>
     </section>

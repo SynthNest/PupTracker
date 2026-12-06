@@ -1724,3 +1724,48 @@ test("a saved book with a damaged relationship keeps the others", () => {
   assert.equal(res.source, "partial");
   assert.deepEqual(res.book.order, ["d-alex"]);
 });
+
+test("recent activity is kept for the chosen time; pause marks stay for streaks", () => {
+  const now = at("2026-12-06T12:00");
+  const st = C.createState({ now, deviceId: "d-me", empty: true });
+  const H = 3600000;
+  st.activity = [
+    { id: "a1", at: now - 30 * 24 * H, by: "d-me", type: "paused", ref: "", text: "" },
+    { id: "a2", at: now - 29 * 24 * H, by: "d-me", type: "resumed", ref: "", text: "" },
+    { id: "a3", at: now - 2 * 24 * H, by: "d-me", type: "task-added", ref: "", text: "Old" },
+    { id: "a4", at: now - 3 * H, by: "d-me", type: "task-added", ref: "", text: "New" }
+  ];
+  assert.equal(st.settings.activityKeep, "forever");
+  assert.equal(C.pruneActivity(st, now), 0);
+  assert.deepEqual(C.recentActivity(st, now).map((a) => a.id), ["a4", "a3", "a2", "a1"]);
+  st.settings.activityKeep = "1d";
+  assert.deepEqual(C.recentActivity(st, now).map((a) => a.id), ["a4"]);
+  assert.equal(C.pruneActivity(st, now), 1); // a3 goes; the pause marks stay, hidden
+  assert.deepEqual(st.activity.map((a) => a.id), ["a1", "a2", "a4"]);
+  st.settings.activityKeep = "off";
+  assert.deepEqual(C.recentActivity(st, now), []);
+  C.pruneActivity(st, now);
+  assert.deepEqual(st.activity.map((a) => a.id), ["a1", "a2"]);
+  for (const k of Object.keys(C.ACTIVITY_KEEP)) {
+    const v = C.validateData({ profile: st.profile, tasks: [], ledger: [], rewards: [], activity: [], settings: { ...st.settings, activityKeep: k } });
+    assert.ok(v.ok, k);
+  }
+  assert.ok(!C.validateData({ profile: st.profile, tasks: [], ledger: [], rewards: [], activity: [], settings: { ...st.settings, activityKeep: "2y" } }).ok);
+});
+
+test("a partner's older activity merged back in is hidden again by the keep time", () => {
+  const now = at("2026-12-06T12:00");
+  const a = C.createState({ now, deviceId: "d-a", empty: true });
+  const b = C.createState({ now, deviceId: "d-b", empty: true });
+  a.partner = { deviceId: "d-b", name: "B", role: "participant", pairedAt: 1 };
+  b.partner = { deviceId: "d-a", name: "A", role: "organizer", pairedAt: 1 };
+  b.activity.push({ id: "old", at: now - 10 * 24 * 3600000, by: "d-b", type: "task-added", ref: "", text: "Old" });
+  a.settings.activityKeep = "1w";
+  const v = C.validateSyncPayload(JSON.parse(JSON.stringify(C.syncPayload(b, now))));
+  assert.ok(v.ok);
+  C.applyMerge(a, C.mergeShared(a, v.data), now);
+  assert.equal(C.recentActivity(a, now).length, 0);
+  C.pruneActivity(a, now);
+  assert.equal(a.activity.length, 0);
+  assert.equal(b.activity.length, 1); // the partner keeps theirs
+});

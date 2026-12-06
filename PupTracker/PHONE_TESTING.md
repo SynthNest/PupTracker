@@ -167,6 +167,11 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] With Live notifications on A and the app closed, notes from B and C each arrive as "Something new from B/C", and each lands with the right partner when A is opened.
 - [ ] Unlink C on A: the dialog says what's removed from this phone; B keeps working as before.
 
+**Recent activity (2.1)**
+- [ ] Progress → Recent activity shows ten rows; with more, the list scrolls inside the card.
+- [ ] **Keep for → 1 day** on A: anything older disappears from A. B still shows it (B picks for B).
+- [ ] **Don't keep** on A: the list says activity isn't kept. A pause from before still doesn't break a routine streak.
+
 **Consequences**
 - [ ] Add a consequence agreement with a point cost. **Give** only appears after both of you agree to it.
 - [ ] Give it with a reason. The other phone gets a chime and a toast.
