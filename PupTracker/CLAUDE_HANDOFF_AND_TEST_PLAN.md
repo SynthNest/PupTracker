@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.0.0 (`versionCode 18`)
+**Project snapshot:** v2.1.0 (`versionCode 19`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1212,3 +1212,25 @@ lead / we both lead), so a person can lead one partner and follow another.
 **Open:** real-phone test with three people. Each new relationship starts with the default reward set (seen in the
 browser test); worth checking how that looks on the partner who doesn't lead. No per-partner pause (pause is about
 you, so it applies with everyone).
+
+## 28. v2.1.0 recent activity: keep for, and a scrolling list (2026-12-06)
+
+User request: recent activity never went away. Add a setting both people can set freely for how long it's kept
+(6 h, 12 h, 1 day, 3 days, week, month, indefinitely, not at all), and a scrolling list with ten rows visible.
+
+- **Setting:** `settings.activityKeep` (`6h|12h|1d|3d|1w|1m|forever|off`, default `forever` so updating deletes
+  nothing). It's a phone setting like the others: never synced, copied across relationships by `shareProfile`, so
+  each person picks their own. Picker sits beside the "Recent activity" heading on Progress (`#activity-keep`).
+- **core.js:** `ACTIVITY_KEEP`, `activityCutoff`, `recentActivity(state, now)` (newest first, within the period),
+  `pruneActivity(state, now)`. Pruning keeps `paused`/`resumed` marks (hidden), because `daysOff` uses them for
+  streaks. `cleanSettings` accepts the new key; older versions ignore it.
+- **Sync:** activity merges as a union, so a partner who keeps longer sends old entries back. They're hidden by
+  `recentActivity` and dropped again by `pruneActivity`, which `persist()` runs on every relationship. Nothing is
+  removed from the partner's phone.
+- **List:** shows up to 300 kept entries across relationships. `fitActivityList()` measures the 10th row (rows can
+  wrap) and sets `max-height`; it reruns when the Progress view (`history`) opens and on resize, since a hidden
+  list can't be measured. Styled thin scrollbar.
+
+**Tests run:** Node 91 pass (2 new: keep-for/prune incl. pause marks and validation; a partner's old activity merged
+back in is hidden and pruned while theirs stays). Browser: 25 entries show 10 rows then scroll (desktop and 375 px);
+1 day keeps the 8 entries from the last 24 h; Don't keep empties the list and storage.

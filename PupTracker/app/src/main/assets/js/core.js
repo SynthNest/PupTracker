@@ -77,6 +77,12 @@
   // A small square photo, made on this phone (center crop, 160 px JPEG). Never a link to anything.
   const PHOTO_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
   const LEAD_TIMES = [0, 5, 10, 15, 30, 60, 120, 1440];
+  /** How long "Recent activity" is kept on this phone. */
+  const HOUR = 3600000;
+  const ACTIVITY_KEEP = {
+    "6h": 6 * HOUR, "12h": 12 * HOUR, "1d": 24 * HOUR, "3d": 72 * HOUR, "1w": 168 * HOUR, "1m": 720 * HOUR,
+    forever: Infinity, off: 0
+  };
   // Traffic-light check-ins: green = all good, yellow = slow down / need something, red = stop.
   const CHECKIN_COLORS = ["green", "yellow", "red"];
   const NEEDS = ["attention", "reassurance", "space", "rest", "structure", "play", "aftercare", "talk"];
@@ -285,7 +291,7 @@
       notificationPrivacy: "generic",
       paused: false, pausedAt: 0,
       roleNames: "organizer", checkinReminder: false, checkinTime: "20:00",
-      live: false
+      live: false, activityKeep: "forever"
     };
   }
 
@@ -507,6 +513,29 @@
 
   function isDone(state, taskId, folded) {
     return (folded || foldLedger(state.ledger)).done.has(taskId);
+  }
+
+  /** Start of the period "Recent activity" is kept for (Infinity: keep nothing, -Infinity: keep it all). */
+  function activityCutoff(settings, now) {
+    const keep = ACTIVITY_KEEP[settings && settings.activityKeep];
+    return keep === undefined || keep === Infinity ? -Infinity : keep === 0 ? Infinity : now - keep;
+  }
+  /** What "Recent activity" shows: entries newer than the cutoff, newest first. */
+  function recentActivity(state, now) {
+    const from = activityCutoff(state.settings, now);
+    return (state.activity || []).filter((a) => a.at >= from).sort((a, b) => b.at - a.at);
+  }
+  /**
+   * Forget activity older than the chosen period. Pause and resume marks stay (hidden), because
+   * streaks use them to skip paused days. Only this phone's copy changes: partners keep theirs.
+   * Returns how many entries were removed.
+   */
+  function pruneActivity(state, now) {
+    const from = activityCutoff(state.settings, now);
+    if (from === -Infinity || !Array.isArray(state.activity)) return 0;
+    const before = state.activity.length;
+    state.activity = state.activity.filter((a) => a.at >= from || a.type === "paused" || a.type === "resumed");
+    return before - state.activity.length;
   }
 
   function addActivity(state, entry) {
@@ -2533,6 +2562,7 @@
     const pick = (k, list) => { if (s[k] !== undefined) { if (!list.includes(s[k])) fail(errors, `${path}.${k}`, "unsupported value"); else out[k] = s[k]; } };
     bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder"); bool("live"); bool("countdown");
     pick("sound", SOUNDS); pick("notificationPrivacy", PRIVACY); pick("roleNames", Object.keys(ROLE_NAMES));
+    pick("activityKeep", Object.keys(ACTIVITY_KEEP));
     if (s.checkinTime !== undefined) { if (parseHHMM(s.checkinTime) === null) fail(errors, `${path}.checkinTime`, "must be HH:mm"); else out.checkinTime = s.checkinTime; }
     if (s.volume !== undefined) { if (typeof s.volume !== "number" || !(s.volume >= 0 && s.volume <= 1)) fail(errors, `${path}.volume`, "must be 0–1"); else out.volume = s.volume; }
     if (s.leadMinutes !== undefined) { if (!Number.isInteger(s.leadMinutes) || s.leadMinutes < 0 || s.leadMinutes > 10080) fail(errors, `${path}.leadMinutes`, "invalid"); else out.leadMinutes = s.leadMinutes; }
@@ -3030,7 +3060,7 @@
 
   return {
     SCHEMA_VERSION, BACKUP_FORMAT, LEGACY_BACKUP_FORMAT, SYNC_FORMAT, LIMITS,
-    REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, OWNER_AVATARS, ALL_AVATARS, AVATAR_FRAMES, AVATAR_BADGES, LEAD_TIMES,
+    REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, OWNER_AVATARS, ALL_AVATARS, AVATAR_FRAMES, AVATAR_BADGES, LEAD_TIMES, ACTIVITY_KEEP, activityCutoff, recentActivity, pruneActivity,
     validPhoto, avatarLook,
     CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, SHARED_KINDS, CONSEQUENCE_STATUS, ROLE_NAMES, REQUEST_KINDS, REQUEST_STATUS,
     roles, roleOf, roleLock, settleRoles, roleChangeBlocked, forgetPartner, earnerFor, pointsPerson, canManage, forOf,

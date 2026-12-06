@@ -360,3 +360,13 @@ button.proof-thumb{padding:0;width:100%;min-height:0;display:block;font:inherit;
 .partner-card p{margin:0}
 .remote-peer{display:inline}
 .remote-peer-actions{display:inline-flex;gap:6px;margin:4px 0;vertical-align:middle}
+
+/* Recent activity: "Keep for" beside the heading; ten rows, then it scrolls */
+.activity-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.activity-head h3{margin:0}
+.activity-keep{display:flex;align-items:center;gap:6px;font-size:13px;margin:0}
+.activity-keep select{width:auto;margin:0;padding:6px 8px;font-size:13px}
+#activity-keep-note{margin:6px 0 10px}
+.activity.scrolls{overflow-y:auto;overscroll-behavior:contain;padding-right:4px;scrollbar-width:thin;scrollbar-color:var(--field-line) transparent}
+.activity.scrolls::-webkit-scrollbar{width:6px}
+.activity.scrolls::-webkit-scrollbar-thumb{background:var(--field-line);border-radius:3px}

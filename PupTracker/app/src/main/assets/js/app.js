@@ -157,6 +157,8 @@
   function dialogRel(sel) { return relById($(sel).dataset.rel) || state; }
 
   function persist() {
+    const now = Date.now();
+    for (const st of allRels()) C.pruneActivity(st, now); // forget what's older than "Keep for"
     // One relationship (or none) is saved as before 2.0, so older versions still read it.
     const text = book.order.length > 1 ? C.serializeBook(book) : C.serializeState(allRels()[0]);
     if (!storageSet(STORAGE_KEY, text)) toast("Couldn't save. Storage may be full.");
@@ -801,12 +803,38 @@
     const badges = sets[0].map((b, i) => ({ ...b, earned: sets.some((list) => list[i] && list[i].earned) }));
     $("#badge-grid").innerHTML = badges.map((b) =>
       `<div class="badge ${b.earned ? "earned" : ""}${b.goal ? " trophy" : ""}" aria-label="${esc(b.name)}: ${b.earned ? "earned" : "not yet"}. ${esc(b.hint)}"><span aria-hidden="true">${b.emoji}</span><strong>${esc(b.name)}</strong><small>${esc(b.hint)}</small></div>`).join("");
-    const acts = eachRel(() => state.activity.slice(-30).map((a) => ({ at: a.at,
+    renderActivity(now);
+  }
+
+  const ACTIVITY_ROWS = 10, ACTIVITY_MAX = 300;
+  /** Everything kept, newest first, in a list that shows ten rows and scrolls for the rest. */
+  function renderActivity(now) {
+    const keep = state.settings.activityKeep || "forever";
+    $("#activity-keep").value = keep;
+    const acts = eachRel(() => C.recentActivity(state, now).slice(0, ACTIVITY_MAX).map((a) => ({ at: a.at,
       html: `<li><span>${relChip()}<strong>${esc(memberName(a.by))}</strong> ${esc(ACTIVITY_VERBS[a.type] || a.type)} ${a.text ? `“${esc(a.text)}”` : ""}</span><span class="muted">${esc(fmtWhen(a.at))}</span></li>` }))).flat();
     acts.sort((a, b) => b.at - a.at);
-    $("#activity-list").innerHTML = acts.length ? acts.slice(0, 30).map((x) => x.html).join("")
-      : `<li class="muted">Activity shows up here.</li>`;
+    const list = $("#activity-list");
+    list.innerHTML = acts.length ? acts.slice(0, ACTIVITY_MAX).map((x) => x.html).join("")
+      : `<li class="muted">${keep === "off" ? "Activity isn't kept on this phone." : "Activity shows up here."}</li>`;
+    fitActivityList();
   }
+  /** Cap the list at ten rows (rows can wrap, so measure them) and let it scroll. */
+  function fitActivityList() {
+    const list = $("#activity-list"), rows = list.children;
+    list.style.maxHeight = "";
+    list.classList.toggle("scrolls", rows.length > ACTIVITY_ROWS);
+    if (rows.length <= ACTIVITY_ROWS || !list.offsetParent) return; // hidden: measured when shown
+    const last = rows[ACTIVITY_ROWS - 1];
+    list.style.maxHeight = `${last.offsetTop - list.offsetTop + last.offsetHeight + 2}px`;
+    list.scrollTop = 0;
+  }
+  window.addEventListener("resize", () => { if (currentTab === "history") fitActivityList(); });
+  $("#activity-keep").addEventListener("change", (e) => {
+    if (!(e.target.value in C.ACTIVITY_KEEP)) return;
+    state.settings.activityKeep = e.target.value;
+    settingsChanged(e.target.value === "off" ? "Activity won't be kept" : "Saved");
+  });
 
   function renderAll() {
     renderHeader(); renderRequests(); renderTasks(); renderRewards(); renderConnect(); renderAgreements(); renderProgress(); renderTogether();
@@ -836,6 +864,7 @@
     if (id === "settings") refreshSyncStatus();
     if (id === "connect") renderLetters();
     if (id === "agreements") renderReviewPlan();
+    if (id === "history") fitActivityList();
   }
   function openMore() { $("#more-menu").hidden = false; $("#tab-more").setAttribute("aria-expanded", "true"); const f = $("#more-menu .more-item"); if (f) f.focus(); }
   function closeMore() { $("#more-menu").hidden = true; $("#tab-more").setAttribute("aria-expanded", "false"); }
