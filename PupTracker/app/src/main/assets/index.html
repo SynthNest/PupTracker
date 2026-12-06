@@ -66,6 +66,10 @@
         <div class="card-head"><h3 id="proof-panel-title">📸 Handed in</h3></div>
         <div class="agreement-list" id="proof-list"></div>
       </div>
+      <div class="panel card" id="routine-panel" hidden>
+        <div class="card-head"><h3 id="routine-panel-title">Routines</h3><button class="secondary small" id="add-routine-open">＋ Routine</button></div>
+        <div class="routine-list" id="routine-list"></div>
+      </div>
       <div class="section-head"><div><p class="eyebrow" id="tasks-eyebrow">YOUR ROUTINE</p><h2 id="tasks-title">Open tasks</h2></div><button class="primary" id="add-task-open">＋ Add task</button></div>
       <div id="task-list" class="task-list"></div>
       <details class="done-section" id="missed-section" hidden>
@@ -139,17 +143,34 @@
         </form>
         <ul class="plain-list notes-list" id="note-list"></ul>
       </div>
+
+      <div class="panel card" id="letter-panel">
+        <div class="card-head"><h3>💌 Sealed letters</h3><button class="secondary small" id="add-letter-open">✉️ Write one</button></div>
+        <p class="muted" id="letter-intro">Write something now that stays sealed until a date, or until a training goal is reached.</p>
+        <div class="agreement-list" id="letter-list"></div>
+      </div>
       <p class="footnote">Red always means stop, for either of you, at any time and for any reason. Calling red pauses your reminders and shows your partner a gentle note the next time your phones sync. Nobody else can undo it.</p>
     </section>
 
     <!-- AGREEMENTS -->
     <section id="agreements" class="view" role="region" aria-labelledby="tab-agreements" hidden>
       <div class="section-head"><div><p class="eyebrow">WHAT WE AGREED</p><h2>Agreements</h2></div><button class="primary" id="add-agreement-open">＋ Add</button></div>
+      <div class="panel card review-banner" id="areview-panel" hidden>
+        <h3>🗓️ Time to look over your agreements</h3>
+        <p class="muted" id="areview-text"></p>
+        <div class="row wrap"><button class="primary small" id="areview-start">Start the review</button></div>
+      </div>
       <div class="panel card" id="consequence-panel" hidden>
         <h3>Consequences</h3>
         <div class="agreement-list" id="consequence-list"></div>
       </div>
       <div id="agreement-groups"></div>
+      <div class="panel card">
+        <h3>Regular reviews</h3>
+        <label for="review-every">Look over every agreement together</label>
+        <select id="review-every"><option value="0">Never</option><option value="1">Every month</option><option value="3">Every 3 months</option><option value="6">Every 6 months</option></select>
+        <p class="muted tiny" id="review-next"></p>
+      </div>
       <p class="footnote">A rule or consequence counts only when both of you agree to its current wording. Changing one asks for fresh agreement, and either of you can withdraw at any time. A consequence can only be one you both agreed to in advance. The person receiving it can accept or decline, even after accepting, and never needs a reason. Declining or calling red returns any points. Limits and aftercare needs belong to the person who sets them: they apply straight away, and only that person can change or remove them.</p>
     </section>
 
@@ -161,6 +182,10 @@
         <article class="stat panel"><span>Points to spend</span><strong id="stat-points">0</strong></article>
         <article class="stat panel"><span>Open tasks</span><strong id="stat-open">0</strong></article>
         <article class="stat panel"><span>Day streak</span><strong id="stat-streak">0</strong><small class="muted" id="stat-best"></small></article>
+      </div>
+      <div class="panel card" id="goal-panel">
+        <div class="card-head"><h3>🎯 Training goals</h3><button class="secondary small" id="add-goal-open">＋ Goal</button></div>
+        <div class="agreement-list" id="goal-list"></div>
       </div>
       <div class="panel card">
         <h3>This week</h3>
@@ -346,6 +371,89 @@
       <label for="task-note">Optional note</label>
       <textarea id="task-note" maxlength="180" placeholder="Helpful details or encouragement"></textarea>
       <div class="dialog-actions"><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="save-task">Add task</button></div>
+    </form>
+  </dialog>
+
+  <!-- Routine -->
+  <dialog id="routine-dialog" aria-labelledby="routine-dialog-title">
+    <form method="dialog" id="routine-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">EVERY DAY, STEP BY STEP</p><h2 id="routine-dialog-title">Add a routine</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <div class="two-col">
+        <div><label for="routine-title">Name</label><input id="routine-title" maxlength="40" placeholder="e.g. Morning routine" autocomplete="off" aria-describedby="err-routine-title"></div>
+        <div><label for="routine-emoji">Icon</label><select id="routine-emoji"></select></div>
+      </div>
+      <p class="field-error" id="err-routine-title" role="alert"></p>
+      <fieldset><legend>On these days</legend><div class="weekday-picker" id="routine-days"></div></fieldset>
+      <p class="field-error" id="err-routine-days" role="alert"></p>
+      <label for="routine-by">Everything done by</label>
+      <input id="routine-by" type="time" aria-describedby="err-routine-by">
+      <p class="field-error" id="err-routine-by" role="alert"></p>
+      <fieldset>
+        <legend>Steps</legend>
+        <div id="routine-steps" class="routine-step-editor"></div>
+        <button type="button" class="secondary small" id="routine-add-step">＋ Add a step</button>
+        <p class="field-error" id="err-routine-steps" role="alert"></p>
+      </fieldset>
+      <label for="routine-bonus">Streak bonus (0–50 points)</label>
+      <input id="routine-bonus" type="number" min="0" max="50" inputmode="numeric" aria-describedby="routine-bonus-hint err-routine-bonus">
+      <p class="muted tiny" id="routine-bonus-hint">Given at 7 days in a row, three times as much at 30 days and ten times at 100. Days paused or after a yellow or red check-in never break a streak.</p>
+      <p class="field-error" id="err-routine-bonus" role="alert"></p>
+      <label class="check" for="routine-active"><input type="checkbox" id="routine-active"> Active (untick to rest it for a while; the streak waits)</label>
+      <div class="dialog-actions"><button type="button" class="danger-outline" id="routine-delete" hidden>Remove</button><span class="spacer"></span><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="save-routine">Add routine</button></div>
+    </form>
+  </dialog>
+
+  <!-- Training goal -->
+  <dialog id="goal-dialog" aria-labelledby="goal-dialog-title">
+    <form method="dialog" id="goal-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">TRAINING</p><h2 id="goal-dialog-title">Add a goal</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <div class="two-col">
+        <div><label for="goal-title">Goal</label><input id="goal-title" maxlength="70" placeholder="e.g. Learn the morning rituals" autocomplete="off" aria-describedby="err-goal-title"></div>
+        <div><label for="goal-emoji">Icon</label><select id="goal-emoji"></select></div>
+      </div>
+      <p class="field-error" id="err-goal-title" role="alert"></p>
+      <label for="goal-details">What it's about (optional)</label>
+      <textarea id="goal-details" maxlength="400"></textarea>
+      <div id="goal-done-stages" hidden></div>
+      <label for="goal-stages" id="goal-stages-label">Stages, one per line, in order</label>
+      <textarea id="goal-stages" rows="5" placeholder="e.g.&#10;Learn the first ritual&#10;Do it three days running&#10;Do all five without reminders" aria-describedby="err-goal-stages"></textarea>
+      <p class="field-error" id="err-goal-stages" role="alert"></p>
+      <label for="goal-points">Points for each stage (0–100)</label>
+      <input id="goal-points" type="number" min="0" max="100" inputmode="numeric">
+      <p class="muted tiny" id="goal-hint"></p>
+      <div class="dialog-actions"><button type="button" class="danger-outline" id="goal-delete" hidden>Remove</button><span class="spacer"></span><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="save-goal">Add goal</button></div>
+    </form>
+  </dialog>
+
+  <!-- Sealed letter -->
+  <dialog id="letter-dialog" aria-labelledby="letter-dialog-title">
+    <form method="dialog" id="letter-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">SEALED UNTIL IT'S TIME</p><h2 id="letter-dialog-title">Write a letter</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <label for="letter-title">On the envelope (optional, can be seen before it's opened)</label>
+      <input id="letter-title" maxlength="60" placeholder="e.g. For our anniversary" autocomplete="off">
+      <label for="letter-body">Your letter</label>
+      <textarea id="letter-body" maxlength="1000" rows="7" aria-describedby="err-letter-body"></textarea>
+      <p class="field-error" id="err-letter-body" role="alert"></p>
+      <fieldset>
+        <legend>It can be opened</legend>
+        <label class="check" for="letter-when-date"><input type="radio" name="letter-when" id="letter-when-date" value="date" checked> On a date</label>
+        <input id="letter-opens" type="datetime-local" aria-label="Date and time it can be opened" aria-describedby="err-letter-opens">
+        <label class="check" for="letter-when-goal"><input type="radio" name="letter-when" id="letter-when-goal" value="goal"> When a training goal is reached</label>
+        <select id="letter-goal" aria-label="Training goal"></select>
+        <p class="field-error" id="err-letter-opens" role="alert"></p>
+      </fieldset>
+      <p class="muted tiny" id="letter-to"></p>
+      <div class="dialog-actions"><button type="button" class="danger-outline" id="letter-delete" hidden>Remove</button><span class="spacer"></span><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="save-letter">Seal it 💌</button></div>
+    </form>
+  </dialog>
+
+  <!-- Agreement review -->
+  <dialog id="areview-dialog" aria-labelledby="areview-title">
+    <form method="dialog" id="areview-form">
+      <div class="dialog-head"><div><p class="eyebrow">LOOKING BACK TOGETHER</p><h2 id="areview-title">Agreement review</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <p class="muted">For each one: still right for you? Keep it, change it, or let it go. Talking it through together first is a good idea.</p>
+      <div class="agreement-list" id="areview-list"></div>
+      <div class="dialog-actions"><span class="spacer"></span><button type="button" class="secondary" data-close>Later</button></div>
     </form>
   </dialog>
 

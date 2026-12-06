@@ -118,6 +118,18 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] Close the pup's app, then open the check screen on the owner's phone for a hand-in whose photos it doesn't have yet: it says it can't reach the pup's phone, and the photos appear by themselves shortly after the pup opens the app again.
 - [ ] With a "Missed tasks" agreement: hand in a minute before the deadline and approve later. Nothing is deducted.
 
+**Routines, training goals, sealed letters and reviews (1.9)**
+- [ ] Owner: Tasks → **＋ Routine** with 3 steps (one needs a photo), due a few minutes from now, every day, streak bonus 10.
+- [ ] Pup: the routine card shows today's 3 steps; the plain task list doesn't. One countdown notification comes for the routine (no Done button), not one per step.
+- [ ] Pup: tick the steps (hand in the photo for the photo step; the owner approves). The card says "All done today" and shows 🔥 1.
+- [ ] Owner: change a step's name; the pup's card shows the new name after a sync. Untick **Active**; today's open steps go away.
+- [ ] Owner: Progress → **＋ Goal** with 3 stages and points. Mark the first stage done: the pup gets the points and a notification. The pup can't mark stages. **Undo last** takes the points off.
+- [ ] Reach the goal: it shows 🏆 among the badges on both phones.
+- [ ] Either phone: Check-in → **✉️ Write one**, opening in 5 minutes. The other phone sees the envelope only, then gets a notification when it can be opened, and **Open it** shows the letter. The writer sees "opened".
+- [ ] Write a letter that opens when a goal is reached, then reach the goal: it can be opened.
+- [ ] Agreements → **Regular reviews**: pick "Every month" on one phone; the other shows the same after a sync.
+- [ ] (Needs an agreement older than the review period.) The banner "Time to look over your agreements" appears; **Start the review**, then **Keep it** for each. The banner goes away, and the other person didn't have to agree again.
+
 **Consequences**
 - [ ] Add a consequence agreement with a point cost. **Give** only appears after both of you agree to it.
 - [ ] Give it with a reason. The other phone gets a chime and a toast.

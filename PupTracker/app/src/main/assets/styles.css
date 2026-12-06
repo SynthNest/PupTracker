@@ -295,3 +295,42 @@ body.typing #toast{bottom:calc(20px + var(--safe-bottom))}
 .photo-viewer .icon-button{float:right;margin-bottom:6px}
 button.proof-thumb{padding:0;width:100%;min-height:0;display:block;font:inherit;color:inherit}
 .proof-photos.big{grid-template-columns:repeat(auto-fit,minmax(130px,1fr))}
+
+/* Routines (v1.9) */
+.routine-list{display:grid;gap:12px}
+.routine{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px;display:grid;gap:10px}
+.routine.complete{border-color:#4f8a6a}
+.routine-head{display:flex;align-items:center;gap:10px}
+.routine-emoji{font-size:26px;line-height:1}
+.routine-name{flex:1;min-width:0}
+.routine-name strong{overflow-wrap:anywhere}
+.streak-chip{white-space:nowrap;font-weight:700;font-size:14px;padding:3px 9px;border-radius:99px;background:#3a2a1f;color:var(--gold)}
+.routine-done{margin:0;color:var(--mint);font-weight:600}
+.routine .task-list{gap:8px}
+.task.step{background:var(--panel2)}
+.routine-step-editor{display:grid;gap:8px;margin-bottom:8px}
+.step-row{display:grid;grid-template-columns:1fr 64px;grid-template-areas:"title points" "proof remove";gap:6px;padding:8px;border:1px solid var(--line);border-radius:12px}
+.step-row .step-title{grid-area:title}.step-row .step-points{grid-area:points}.step-row .step-proof{grid-area:proof}
+.step-row [data-remove-step]{grid-area:remove;justify-self:end}
+
+/* Training goals */
+.goal-track{height:8px;border-radius:99px;background:#1c1424;overflow:hidden}
+.goal-track div{height:100%;background:linear-gradient(90deg,var(--accent2),var(--accent));border-radius:99px}
+.goal-stages{margin:0;padding:0;list-style:none;display:grid;gap:4px;font-size:14px}
+.goal-stages li{color:var(--muted);overflow-wrap:anywhere}
+.goal-stages li.done{color:var(--ink)}
+.goal-stages li.next{color:var(--ink);font-weight:600}
+.agreement.goal.finished{border-color:var(--gold)}
+.badge.trophy.earned{border-color:var(--gold)}
+
+/* Sealed letters */
+.agreement.letter.sealed{border-style:dashed}
+.agreement.letter.ready{border-color:var(--accent)}
+.letter-body{margin:0;white-space:pre-line;overflow-wrap:anywhere;padding:10px 12px;border-radius:10px;background:#2f2240;line-height:1.5}
+.letter-own summary{cursor:pointer;color:var(--muted);font-size:13px}
+.letter-own .letter-body{margin-top:6px}
+#letter-opens,#letter-goal{margin:2px 0 8px}
+
+/* Agreement reviews */
+.review-banner{border-color:var(--accent)}
+.review-banner h3{margin-top:0}

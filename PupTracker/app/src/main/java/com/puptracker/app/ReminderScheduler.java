@@ -61,7 +61,9 @@ public final class ReminderScheduler {
             // Several reminders (a countdown) can belong to one task: they share its notification and its Done button.
             String task = r.optString("task", id);
             o.put("task", ID.matcher(task).matches() ? task : id);
-            if ("missed".equals(r.optString("kind"))) o.put("kind", "missed");
+            String kind = r.optString("kind");
+            // "missed": a locked task's notice; "info": a letter that can be opened, an agreement review. Neither has buttons.
+            if ("missed".equals(kind) || "info".equals(kind)) o.put("kind", kind);
             // A task that needs proof (photos, a recording) can't be ticked from a notification.
             if (r.optBoolean("proof", false)) o.put("proof", true);
             return o;
