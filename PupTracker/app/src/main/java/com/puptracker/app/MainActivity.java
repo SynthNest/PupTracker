@@ -637,5 +637,29 @@ public class MainActivity extends Activity {
         @JavascriptInterface public boolean syncNow(String payloadJson) { return trusted() && lanSync.syncNow(payloadJson); }
 
         @JavascriptInterface public void unpair() { if (trusted()) lanSync.unpair(); }
+
+        // --- internet sync (optional, off by default; Wi-Fi is always tried first) ---
+
+        @JavascriptInterface public void setRemoteSync(boolean on) { if (trusted()) lanSync.setRemoteSync(on); }
+
+        @JavascriptInterface public String setMyEndpoint(String text) { return trusted() ? lanSync.setMyEndpoint(text) : "blocked"; }
+
+        @JavascriptInterface public String remoteCode() { return trusted() ? lanSync.connectionCode() : ""; }
+
+        @JavascriptInterface public String useRemoteCode(String text) { return trusted() ? lanSync.useConnectionCode(text) : "blocked"; }
+
+        @JavascriptInterface public boolean testRemote() { return trusted() && lanSync.testRemote(); }
+
+        /** Debug builds only: skip Wi-Fi so internet sync can be tried with both test phones in one place. */
+        @JavascriptInterface public void setRemoteTestMode(boolean on) { if (trusted() && BuildConfig.DEBUG) lanSync.setRemoteTestMode(on); }
+
+        /** Android's share sheet with a short text (a connection code), so the couple can send it however they like. */
+        @JavascriptInterface public void shareText(String text) {
+            if (!trusted() || text == null || text.isEmpty() || text.length() > 4000) return;
+            runOnUiThread(() -> {
+                Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+                try { startActivity(Intent.createChooser(send, getString(R.string.app_name))); } catch (ActivityNotFoundException ignored) { }
+            });
+        }
     }
 }

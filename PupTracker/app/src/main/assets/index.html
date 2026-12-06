@@ -263,6 +263,34 @@
         <h3>Pair two phones</h3>
         <div id="pair-body"></div>
       </div>
+      <div class="panel card" id="remote-card" hidden>
+        <h3>🌐 Sync over the internet <span class="beta-chip">beta</span></h3>
+        <p class="muted">For when you're apart. Wi-Fi is always tried first. The two phones connect straight to each other, encrypted with your pairing key: no server, no account, nothing stored anywhere else.</p>
+        <label class="check"><input type="checkbox" id="remote-toggle"> Allow syncing over the internet on this phone</label>
+        <div id="remote-more" hidden>
+          <p class="muted tiny remote-status" id="remote-status" role="status"></p>
+          <div class="row wrap">
+            <button class="secondary small" id="remote-share">💌 Send my connection code</button>
+            <button class="secondary small" id="remote-test">Test connection</button>
+          </div>
+          <label for="remote-code">Connection code from your partner</label>
+          <div class="row"><input id="remote-code" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="PUPC1.…"><button class="primary small" id="remote-use">Use</button></div>
+          <p class="field-error" id="remote-error" role="alert"></p>
+          <details class="join-box"><summary>This phone's public address (advanced)</summary>
+            <p class="muted tiny">Only if you've set up port forwarding (or an IPv6 firewall rule) on your router for this phone, port <span id="remote-port">47391</span>. Leave it empty otherwise.</p>
+            <div class="row"><input id="remote-endpoint" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="home.example.net:47391"><button class="secondary small" id="remote-endpoint-save">Save</button></div>
+          </details>
+          <details class="join-box"><summary>How it works, and when it can't</summary>
+            <ul class="muted tiny remote-how">
+              <li>Turn this on on <strong>both</strong> phones and sync once on the same Wi-Fi: the phones swap their internet addresses then.</li>
+              <li>When you're apart, a phone first tries the other's address directly, then both try to meet at the same moment, every half minute. That gets through most home and mobile firewalls when both phones have IPv6.</li>
+              <li>Your partner's app needs to be open, or Live notifications on, to answer. Syncs can take up to a minute.</li>
+              <li>If one of you changes networks and syncing stops, send a fresh connection code by any messenger. It's sealed with your pairing key, so only your partner's phone can read it.</li>
+              <li>Some networks can't work without a server in the middle, for example when neither phone has IPv6 (older mobile networks put many customers behind one shared address). Pup Tracker doesn't use servers, so then you sync when you're back on the same Wi-Fi, or set up port forwarding on one router.</li>
+            </ul>
+          </details>
+        </div>
+      </div>
       <div class="panel card">
         <h3>Take a break</h3>
         <p class="muted">Pausing stops all reminders on this phone and lets your partner know you're taking a break. Tasks and points are kept. You can resume at any time; nobody else can undo your pause.</p>

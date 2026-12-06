@@ -7,9 +7,11 @@
     <!-- Optional on Android 12+: lets the user choose precise reminder times ("Alarms & reminders").
          Without it reminders still work, but Android may deliver them a few minutes late. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
-    <!-- Local Wi-Fi pairing between two phones (no internet servers are contacted) -->
+    <!-- Pairing and sync directly between two phones: local Wi-Fi, or optionally straight over the internet (no servers are contacted) -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <!-- Internet sync (optional, off by default): notice a change of network so the partner learns the new address. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
     <!-- Live notifications (optional setting): keep listening for the partner on the local Wi-Fi while
          the app is closed, with a visible "Live notifications are on" notification. Clicks may vibrate. -->

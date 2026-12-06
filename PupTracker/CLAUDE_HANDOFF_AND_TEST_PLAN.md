@@ -2,12 +2,12 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.9.0 (`versionCode 14`)
+**Project snapshot:** v1.10.0 (`versionCode 15`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
-**Language mix:** Java (Android shell, reminders, LAN sync), HTML, CSS, vanilla JavaScript (ES2017)
+**Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
 **Build status:** builds from the command line with the included Gradle wrapper. Debug and release (R8-minified) APKs are produced. Lint is clean. Tested on API 35 and API 33 emulators.
-**Data model:** local-first. State lives in WebView `localStorage` (`pup_state_v2`). Optional direct phone-to-phone sync runs over the local Wi-Fi network. There is no server.
+**Data model:** local-first. State lives in WebView `localStorage` (`pup_state_v2`). Optional direct phone-to-phone sync runs over the local Wi-Fi network, or (opt-in, v1.10) straight over the internet between the two phones. There is no server.
 **Design direction:** dark purple/pink puppy-themed routine tracker with playful, accessible, positive reinforcement.
 
 ---
@@ -1000,3 +1000,58 @@ Following the project's consent rules (§4.8b–c), the automatic part only runs
 - Device: `routinesGoalsAndLettersWorkThroughTheUi` (routine card and grouped native reminder without Done, goal points, letter hidden with an "info" reminder).
 - Checked in the browser preview at phone size: routine dialog and card, goal card and trophy, letters (sealed, goal-opened), review banner and dialog.
 
+## 24. Feature pass: v1.10.0 internet sync, no servers (2026-12-05)
+
+The user asked for the ideas in a P2P/NAT note (direct sync over the internet, IPv6 first, hole punching, connection
+codes, automatic recovery) without third-party services, and without breaking Wi-Fi sync, which stays the primary path.
+
+**Design:**
+- Off by default (`remoteOn` pref, per phone). `syncNow`/`fetchMedia` first try the LAN exactly as before (same address,
+  timeouts, protocol and messages); with internet sync off nothing else happens. Only after the LAN fails are internet
+  routes tried.
+- `RemoteLink` (pure Java, JVM-tested): knock `'K'|nonce16|flags|HMAC(key,"PUPK1"|nonce|flags)`, answer
+  `"PUPOK"|HMAC(key,"PUPK2"|nonce)` (mutual proof of the key before any data), then a *session*: several
+  `SyncProtocol` exchanges on one connection (each with a fresh host nonce). Address info `PUPA1` text (port, punch
+  port, global IP literals only, optional user-typed endpoint, `at`). Connection code `PUPC1.` + base64url(AES-GCM(key,
+  info, aad "PUPC1")). `negotiate` for punched sockets (both knock; the side with work asks; tie → larger nonce).
+  `punch` = TCP simultaneous open from a fixed local port (47393) with retries until a deadline.
+- `SyncProtocol`: new request types `'A'` (swap addresses) and `'K'` (knock instead of a request → session).
+  `Host.onKnock`/`onAddresses` default to refusing, so 1.9 phones just close such connections.
+- `LanSync` server: private-address connections take the old path (pairing allowed; `'K'` upgrades to a session for
+  VPN/hairpin cases). Public addresses only with internet sync on, ≤30/min and 2 at a time, and the phone sends
+  nothing until a valid, non-replayed knock arrives (`readExact`, no large allocation). Pairing is never offered
+  over a session. Sessions never overwrite the LAN `peerHost`.
+- Client routes: LAN → the partner's endpoint (DNS only for that user-typed name) → its global IPv6/IPv4 literals
+  (5 s connect each) → otherwise queue the work (`Work`: payload, media ids, test) for the punch windows.
+- Punch windows: a thread runs while listening with internet sync on; every 30 s on the wall clock it opens a 12 s
+  window: pending work first tries direct again, then every (my global address × partner address of the same family)
+  pair dials at once; the first connection wins, roles are negotiated, the host serves a session (its data goes back in
+  the reply), the client runs its work. Work gives up after 3 windows with a specific reason. No punching when a Wi-Fi
+  sync happened in the last 2 minutes.
+- Addresses swap after each LAN sync (throttled: when they change or every 30 min) and at the end of each session.
+  A `ConnectivityManager` default-network callback emits `networkChanged` when this phone's addresses change; the page
+  then syncs. With internet sync on, the open page also syncs every 90 s while nothing came in.
+- Self-protection: own knocks are remembered (`RemoteLink.isOwn`) and refused by the server; a punched socket that
+  reads its own nonce fails; own addresses are never dialled, punched or stored as the partner's (found on the
+  emulators, where both phones share 10.0.2.15).
+- Debug builds only: `AndroidBridge.setRemoteTestMode(true)` skips the LAN and allows private addresses, so the
+  internet path can be exercised on two emulators.
+- Permission added: `ACCESS_NETWORK_STATE` (normal). Unlink clears the key, addresses and setting.
+
+**Not possible without a server, by design:** IPv4 NAT on both sides (carrier-grade NAT) can't be punched without an
+outside helper (STUN) to learn the public port, nor relayed without TURN. The app reports this instead of using one.
+UDP hole punching was not used: it would need a reliable transport on top for multi-megabyte proof files, and on IPv6
+(where punching works without STUN) TCP simultaneous open opens the same firewall states.
+
+**Tests:**
+- JVM: `RemoteLinkTest` 14 (knock, replay, own-knock, info parsing and filtering, endpoints, global ranges, code seal,
+  base64url, public and LAN-greeted sessions with sync + media + addresses, silence to strangers and oversized frames,
+  client refusing a partner without the key, role negotiation, punch deadline, simultaneous open on loopback). With
+  `SyncProtocolTest`: 29/29.
+- Device: `RemoteLinkDeviceTest` (simultaneous open on Android's TCP stack carrying a real sync; a socket connected to
+  itself is refused). `connectedDebugAndroidTest`: 40/40 on Android 13 and 15.
+- Live on two emulators: Wi-Fi sync with internet sync off (both ways) unchanged; addresses swapped over Wi-Fi; with
+  Wi-Fi skipped (test mode) notes went both ways over sessions; Test connection; connection code (partner's accepted,
+  own and junk refused); partner with internet sync off → refused, then a clear failure after the punch windows.
+- **Not tested:** real phones on real mobile networks or IPv6. The emulators have no IPv6 and sit behind QEMU's NAT, so
+  the cross-network punch was only verified on loopback (JVM and Android). See PHONE_TESTING.md for the checklist.
