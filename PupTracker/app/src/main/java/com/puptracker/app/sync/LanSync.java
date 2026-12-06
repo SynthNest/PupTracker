@@ -122,6 +122,18 @@ public final class LanSync {
     private volatile long lastSentInfoAt;
     private volatile String lastSeenInfo = "";
 
+    // Remote pairing (see RemotePair)
+    private volatile RemotePair.Invite invite;         // an invite this phone sent, waiting for the partner
+    private volatile String inviteReplyInfo;            // the joining phone's addresses, from its reply code
+    private volatile int inviteAttempts, inviteWrongKnocks;
+    private volatile RemotePair.Invite joining;        // an invite this phone is joining
+    private volatile String joinReply;                  // reply code for the inviting phone, when it couldn't be reached
+    private final AtomicBoolean pairingBusy = new AtomicBoolean();
+    private final LinkedBlockingQueue<Boolean> sasAnswer = new LinkedBlockingQueue<>();
+    private volatile JSONObject pendingSas;             // the check number on screen, waiting for an answer
+    private volatile boolean sasShown;
+    private Thread pairThread;                          // guarded by this
+
     /** Something waiting to be sent over the internet in the next punch window. */
     private static final class Work {
         String payload;                               // a sync to send, or null
@@ -176,6 +188,20 @@ public final class LanSync {
                 o.put("lastSync", p.getLong("lastSync", 0));
                 o.put("remote", remoteStatus());
             }
+            RemotePair.Invite inv = activeInvite();
+            if (inv != null) {
+                JSONObject i = new JSONObject();
+                i.put("invite", RemotePair.encodeInvite(inv)); i.put("expiresAt", inv.expiresAt); i.put("hasReply", inviteReplyInfo != null);
+                o.put("remoteInvite", i);
+            }
+            RemotePair.Invite j = joining;
+            if (j != null) {
+                JSONObject i = new JSONObject();
+                i.put("expiresAt", j.expiresAt);
+                if (joinReply != null) i.put("reply", joinReply);
+                o.put("remoteJoin", i);
+            }
+            if (pendingSas != null) o.put("remoteVerify", pendingSas);
             boolean pairing = activePairingCode() != null;
             o.put("pairing", pairing);
             if (pairing) {
@@ -199,6 +225,7 @@ public final class LanSync {
         foreground = false;
         pairingCode = null;
         if (background && isPaired()) return; // the Live notifications service keeps listening
+        if (activeInvite() != null || joining != null) return; // a remote pairing survives a trip to the messenger
         stopNsd();
         stopServer();
         stopRemote();
@@ -328,7 +355,7 @@ public final class LanSync {
                     runClient(r, key, w);
                 }
             } catch (Exception e) {
-                Log.w(TAG, "sync failed: " + e.getClass().getSimpleName());
+                Log.w(TAG, "sync failed: " + e.getClass().getSimpleName() + (com.puptracker.app.BuildConfig.DEBUG ? " " + e.getMessage() : ""));
                 emit("syncResult", "ok", false, "error", remote ? remoteFailure() : "Couldn't reach your partner. Both phones need the app open on the same Wi-Fi.");
             } finally {
                 if (r != null) r.close();
@@ -456,7 +483,7 @@ public final class LanSync {
             InetAddress remote = s.getInetAddress();
             if (isAllowedPeer(remote)) { handlers.execute(() -> handle(s)); continue; }
             // From the internet: only with internet sync on, a few at a time, and silent until the knock checks out.
-            if (!remoteOn() || !admitPublic()) { closeQuietly(s); continue; }
+            if ((!remoteOn() && activeInvite() == null) || !admitPublic()) { closeQuietly(s); continue; }
             try { publicHandlers.execute(() -> handlePublic(s)); }
             catch (RuntimeException e) { publicActive.decrementAndGet(); closeQuietly(s); }
         }
@@ -468,6 +495,7 @@ public final class LanSync {
             s.setSoTimeout(TIMEOUT_MS);
             PartnerHost host = new PartnerHost(remoteHost, true);
             boolean knocked = SyncProtocol.serve(s.getInputStream(), s.getOutputStream(), host, random, SyncCrypto.PBKDF2_ITERATIONS);
+            if (knocked && host.inviteKnock != null) { hostInvite(s, host.inviteKnock); return; }
             if (knocked && host.knock != null) {
                 // An internet session that arrived from a local address (a VPN, or the router looping it back).
                 byte[] key;
@@ -490,6 +518,7 @@ public final class LanSync {
         private final String remoteHost;
         private final boolean lan;  // reached from a local address with the plain protocol
         RemoteLink.Knock knock;     // set once this connection became an internet session
+        RemoteLink.Knock inviteKnock; // set once this connection became a remote pairing
 
         PartnerHost(String remoteHost, boolean lan) { this.remoteHost = remoteHost; this.lan = lan; }
 
@@ -542,6 +571,11 @@ public final class LanSync {
                 knock = k;
                 return true;
             } finally { SyncCrypto.wipe(key); }
+        }
+        @Override public boolean onInviteKnock(byte[] frame) {
+            if (!lan || knock != null || inviteKnock != null) return false;
+            inviteKnock = checkInviteKnock(frame);
+            return inviteKnock != null;
         }
         @Override public String onAddresses(String info) {
             if (!remoteOn()) return "";
@@ -1067,9 +1101,15 @@ public final class LanSync {
         byte[] key = null;
         try {
             s.setSoTimeout(8000);
+            byte[] frame = RemoteLink.readExact(s.getInputStream(), RemoteLink.KNOCK_LEN);
+            if (frame[0] == SyncProtocol.TYPE_INVITE) {
+                RemoteLink.Knock ik = checkInviteKnock(frame);
+                if (ik != null) hostInvite(s, ik);
+                return;
+            }
             synchronized (this) { key = loadKey(); }
             if (key == null || !remoteOn()) return;
-            RemoteLink.Knock k = RemoteLink.verifyKnock(key, RemoteLink.readExact(s.getInputStream(), RemoteLink.KNOCK_LEN));
+            RemoteLink.Knock k = RemoteLink.verifyKnock(key, frame);
             if (k == null || RemoteLink.isOwn(k.nonce) || !replay.add(k.nonce)) return;
             s.setSoTimeout(TIMEOUT_MS);
             PartnerHost host = new PartnerHost(s.getInetAddress().getHostAddress(), false);
@@ -1133,6 +1173,331 @@ public final class LanSync {
         if (now.equals(lastSeenInfo)) return;
         lastSeenInfo = now;
         emit("networkChanged", "changed", "1");
+    }
+
+    // ----------------------------------------------------------------- remote pairing (see RemotePair)
+
+    /** Start a remote pairing: returns { invite, expiresAt } to send by any messenger, or { error }. */
+    public synchronized String createInvite(String infoJson, String endpoint) {
+        JSONObject r = new JSONObject();
+        try {
+            if (isPaired()) { r.put("error", "This phone is already paired."); return r.toString(); }
+            if (parsePeer(infoJson) == null) { r.put("error", "Invalid device info."); return r.toString(); }
+            String ep = endpoint == null ? "" : endpoint.trim();
+            if (!ep.isEmpty() && RemoteLink.parseEndpoint(ep, DEFAULT_PORT) == null) { r.put("error", "Use a public address like 203.0.113.5:47391 or home.example.net:47391, or leave it empty."); return r.toString(); }
+            prefs().edit().putString("myEndpoint", ep).apply();
+            joining = null;
+            joinReply = null;
+            myInfoJson = infoJson;
+            if (!ensureServer()) { r.put("error", "Couldn't open a connection on this phone."); return r.toString(); }
+            RemoteLink.Info mine = myInfo();
+            if (mine.isEmpty()) {
+                if (activePairingCode() == null) stopServer();
+                r.put("error", "This phone has no internet address your partner could reach (no IPv6 on this network). Ask your partner to make the invite instead, try another network, or pair on the same Wi-Fi or a phone hotspot.");
+                return r.toString();
+            }
+            invite = RemotePair.Invite.create(RemoteLink.format(mine), System.currentTimeMillis(), random);
+            inviteReplyInfo = null;
+            inviteAttempts = 0;
+            inviteWrongKnocks = 0;
+            startPairThread();
+            r.put("invite", RemotePair.encodeInvite(invite));
+            r.put("expiresAt", invite.expiresAt);
+        } catch (JSONException ignored) { }
+        return r.toString();
+    }
+
+    public synchronized void cancelInvite() {
+        invite = null;
+        inviteReplyInfo = null;
+        joining = null;
+        joinReply = null;
+        if (pendingSas != null) sasAnswer.offer(false);
+        stopPairThread();
+        if (!isPaired() && activePairingCode() == null) stopServer();
+    }
+
+    private RemotePair.Invite activeInvite() {
+        RemotePair.Invite i = invite;
+        if (i == null) return null;
+        if (i.expired(System.currentTimeMillis()) || inviteAttempts >= RemotePair.MAX_ATTEMPTS) { invite = null; return null; }
+        return i;
+    }
+
+    /** The partner's phone couldn't reach this one directly and sent its addresses back: both now try to meet. */
+    public String useInviteReply(String text) {
+        RemotePair.Invite inv = activeInvite();
+        if (inv == null) return "There's no invite waiting. Make a new one.";
+        String info = RemotePair.decodeReply(inv, text);
+        if (info == null) return "That isn't a reply to this invite. Paste the whole message your partner sent back.";
+        RemoteLink.Info i = RemoteLink.parse(info, remoteTestMode);
+        if (i == null || i.isEmpty()) return "That reply has no address in it. Ask your partner to try again.";
+        inviteReplyInfo = info;
+        startPairThread();
+        emit("remotePairState", "stage", "meeting");
+        return "";
+    }
+
+    /** Join a partner's invite. Returns an error message, or "" when it started (events follow). */
+    public String joinInvite(String text, String infoJson) {
+        final RemotePair.Invite inv = RemotePair.decodeInvite(text);
+        synchronized (this) {
+            if (isPaired()) return "This phone is already paired.";
+            if (parsePeer(infoJson) == null) return "Invalid device info.";
+            if (inv == null) return "That isn't a Pup Tracker invite. Paste the whole message your partner sent.";
+            if (inv.expired(System.currentTimeMillis())) return "That invite has expired. Ask your partner for a new one.";
+            if (RemoteLink.parse(inv.info, remoteTestMode) == null) return "That invite couldn't be read. Ask your partner for a new one.";
+            if (invite != null && invite.sameAs(inv)) return "That's this phone's own invite. Send it to your partner instead.";
+            if (joining != null && joining.sameAs(inv)) return "";
+            invite = null;
+            inviteReplyInfo = null;
+            myInfoJson = infoJson;
+            joining = inv;
+            joinReply = null;
+        }
+        io.execute(() -> joinFirstTry(inv));
+        return "";
+    }
+
+    private void joinFirstTry(RemotePair.Invite inv) {
+        emit("remotePairState", "stage", "connecting");
+        if (tryJoinDirect(inv) || joining != inv) return;
+        RemoteLink.Info host = RemoteLink.parse(inv.info, remoteTestMode);
+        if (punchPairs(host).isEmpty()) {
+            joining = null;
+            emit("pairResult", "ok", false, "error", "Couldn't reach your partner's phone, and this phone has no IPv6 address to meet it with. Try another network (many mobile networks have IPv6), or pair on the same Wi-Fi or a phone hotspot.");
+            return;
+        }
+        try {
+            joinReply = RemotePair.encodeReply(inv, RemoteLink.format(myInfo()));
+            JSONObject d = new JSONObject();
+            d.put("stage", "needReply"); d.put("reply", joinReply);
+            listener.onSyncEvent("remotePairState", d);
+        } catch (Exception e) {
+            joining = null;
+            emit("pairResult", "ok", false, "error", "Couldn't prepare a reply. Try again.");
+            return;
+        }
+        startPairThread();
+    }
+
+    /** Connect straight to the inviting phone. True when this pairing finished (paired, or stopped for good). */
+    private boolean tryJoinDirect(RemotePair.Invite inv) {
+        for (InetSocketAddress t : directTargets(RemoteLink.parse(inv.info, remoteTestMode))) {
+            if (joining != inv) return true;
+            Socket s = new Socket();
+            try {
+                s.connect(t, REMOTE_CONNECT_MS);
+                s.setSoTimeout(15_000);
+                RemoteLink.openInvite(s.getInputStream(), s.getOutputStream(), inv.secret, random);
+            } catch (Exception e) {
+                closeQuietly(s);
+                continue;
+            }
+            try { return runJoin(s, inv); } finally { closeQuietly(s); }
+        }
+        return false;
+    }
+
+    /** Joining phone's side of the exchange. True when finished (paired or stopped for good), false to keep trying. */
+    private boolean runJoin(Socket s, RemotePair.Invite inv) {
+        sasShown = false;
+        sasAnswer.clear(); // a stale answer from an earlier try must not count
+        try {
+            s.setSoTimeout(RemotePair.CONFIRM_TIMEOUT_MS + 60_000);
+            emit("remotePairState", "stage", "connected");
+            RemotePair.Result res = RemotePair.join(s.getInputStream(), s.getOutputStream(), inv, myPairInfo(), sasConfirm, random);
+            finishRemotePairing(res, true);
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "remote pairing (joining) failed: " + e.getClass().getSimpleName());
+            remotePairFailed(e, false);
+            return joining != inv;
+        }
+    }
+
+    /** An invite knock: valid for the open invite, not our own, not replayed. Too many wrong ones cancel the invite. */
+    private RemoteLink.Knock checkInviteKnock(byte[] frame) {
+        RemotePair.Invite inv = activeInvite();
+        if (inv == null) return null;
+        RemoteLink.Knock k = RemoteLink.verifyInviteKnock(inv.secret, frame);
+        if (k == null) {
+            if (++inviteWrongKnocks >= RemotePair.MAX_WRONG_KNOCKS) {
+                invite = null;
+                emit("pairResult", "ok", false, "error", "Too many wrong tries, so the invite was cancelled. Make a new one.");
+            }
+            return null;
+        }
+        if (RemoteLink.isOwn(k.nonce) || !replay.add(k.nonce)) return null;
+        return k;
+    }
+
+    /** The inviting phone, on a direct connection whose knock checked out. */
+    private void hostInvite(Socket s, RemoteLink.Knock k) {
+        RemotePair.Invite inv = activeInvite();
+        if (inv == null || !pairingBusy.compareAndSet(false, true)) return;
+        try {
+            SyncProtocol.writeFrame(s.getOutputStream(), RemoteLink.inviteOk(inv.secret, k.nonce));
+            runHostPairing(s, inv);
+        } catch (Exception e) {
+            Log.w(TAG, "remote pairing (inviting) failed: " + e.getClass().getSimpleName());
+        } finally {
+            pairingBusy.set(false);
+        }
+    }
+
+    private void runHostPairing(Socket s, RemotePair.Invite inv) {
+        inviteAttempts++;
+        sasShown = false;
+        sasAnswer.clear(); // a stale answer from an earlier try must not count
+        try {
+            s.setSoTimeout(RemotePair.CONFIRM_TIMEOUT_MS + 60_000);
+            emit("remotePairState", "stage", "connected");
+            RemotePair.Result res = RemotePair.host(s.getInputStream(), s.getOutputStream(), inv, myPairInfo(), sasConfirm, random);
+            finishRemotePairing(res, false);
+        } catch (Exception e) {
+            Log.w(TAG, "remote pairing (inviting) failed: " + e.getClass().getSimpleName());
+            remotePairFailed(e, true);
+        }
+    }
+
+    private String myPairInfo() throws JSONException {
+        JSONObject o = new JSONObject(myInfoJson);
+        o.put("net", RemoteLink.format(myInfo()));
+        return o.toString();
+    }
+
+    /** Show both people the check number and wait for this person's answer. */
+    private boolean askSas(String number, String peerInfo) throws Exception {
+        JSONObject peer = parsePeer(peerInfo);
+        if (peer == null) return false;
+        sasShown = true;
+        JSONObject d = new JSONObject();
+        d.put("number", number); d.put("peer", peer);
+        pendingSas = d;
+        listener.onSyncEvent("remotePairVerify", d);
+        Boolean yes = sasAnswer.poll(RemotePair.CONFIRM_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        pendingSas = null;
+        return yes != null && yes;
+    }
+
+    /** How the pairing exchange asks this person about the number, and hears that the other phone stopped. */
+    private final RemotePair.Confirm sasConfirm = new RemotePair.Confirm() {
+        @Override public boolean confirm(String number, String peerInfo) throws Exception { return askSas(number, peerInfo); }
+        @Override public void peerStopped() { sasAnswer.offer(false); } // closes the question here right away
+    };
+
+    /** The person's answer to "do both phones show this number?". */
+    public void confirmRemotePair(boolean yes) { if (pendingSas != null) sasAnswer.offer(yes); }
+
+    private void remotePairFailed(Exception e, boolean hosting) {
+        pendingSas = null;
+        if (sasShown || e instanceof RemotePair.NotConfirmed) {
+            // Once the number has been shown, a "no" or no answer ends this invite for good.
+            if (hosting) invite = null; else joining = null;
+            boolean partner = e instanceof RemotePair.NotConfirmed && ((RemotePair.NotConfirmed) e).byPartner;
+            emit("pairResult", "ok", false, "error", (partner
+                    ? "Your partner's phone said the numbers didn't match, or the connection dropped. "
+                    : "Pairing stopped because the number wasn't confirmed on both phones. ")
+                    + "Nothing was saved. If the numbers were different, someone else may have seen the invite: make a new one and send it another way.");
+        } else if (hosting && activeInvite() == null) {
+            emit("pairResult", "ok", false, "error", "The connection kept breaking, so the invite was used up. Make a new one.");
+        } else {
+            emit("remotePairState", "stage", hosting ? "waiting" : "retrying");
+        }
+    }
+
+    private void finishRemotePairing(RemotePair.Result res, boolean initiator) throws Exception {
+        JSONObject peer = parsePeer(res.peerInfo);
+        if (peer == null) throw new IOException("bad peer info");
+        String net = new JSONObject(res.peerInfo).optString("net", "");
+        synchronized (this) {
+            storePairing(res.key, peer, "", DEFAULT_PORT);
+            prefs().edit().putBoolean("remoteOn", true).apply(); // paired from afar: they'll need internet sync
+            invite = null;
+            inviteReplyInfo = null;
+            joining = null;
+            joinReply = null;
+            pendingSas = null;
+            if (foreground || background) { ensureServer(); startNsd(); startRemote(); }
+        }
+        SyncCrypto.wipe(res.key);
+        storePeerInfo(net, true);
+        stopPairThread();
+        JSONObject d = new JSONObject();
+        d.put("ok", true); d.put("initiator", initiator); d.put("peer", peer); d.put("remote", true);
+        listener.onSyncEvent("pairResult", d);
+    }
+
+    private synchronized void startPairThread() {
+        if (pairThread != null && pairThread.isAlive()) return;
+        pairThread = new Thread(this::pairLoop, "pup-pair-punch");
+        pairThread.setDaemon(true);
+        pairThread.start();
+    }
+
+    private synchronized void stopPairThread() {
+        if (pairThread != null && pairThread != Thread.currentThread()) pairThread.interrupt();
+        pairThread = null;
+    }
+
+    /** While an invite waits for a reply, or this phone is joining one: try to meet every half minute. */
+    private void pairLoop() {
+        Thread me = Thread.currentThread();
+        try {
+            while (!me.isInterrupted()) {
+                long now = System.currentTimeMillis();
+                long start = now - now % WINDOW_MS;
+                if (now - start > 1500) start += WINDOW_MS;
+                try { if (start > now) Thread.sleep(start - now); } catch (InterruptedException e) { return; }
+                synchronized (this) { if (pairThread != me) return; }
+                RemotePair.Invite hosting = activeInvite(), join = joining;
+                if (hosting == null && join == null) return;
+                if (join != null && join.expired(System.currentTimeMillis())) {
+                    joining = null;
+                    emit("pairResult", "ok", false, "error", "The invite expired before the phones could reach each other. Ask your partner for a new one.");
+                    return;
+                }
+                try { pairWindow(hosting, join, start + WINDOW_OPEN_MS); }
+                catch (RuntimeException e) { Log.w(TAG, "pairing window failed: " + e.getClass().getSimpleName()); }
+                long after = System.currentTimeMillis();
+                try { if (after < start + WINDOW_OPEN_MS) Thread.sleep(start + WINDOW_OPEN_MS - after); } catch (InterruptedException e) { return; }
+            }
+        } finally {
+            synchronized (this) {
+                if (pairThread == me) pairThread = null;
+                if (!foreground && !background && !isPaired() && activeInvite() == null && joining == null && activePairingCode() == null) stopServer();
+            }
+        }
+    }
+
+    private void pairWindow(RemotePair.Invite hosting, RemotePair.Invite join, long deadline) {
+        RemoteLink.Info peer;
+        if (join != null) {
+            if (tryJoinDirect(join)) return;
+            peer = RemoteLink.parse(join.info, remoteTestMode);
+        } else {
+            String reply = inviteReplyInfo;
+            if (reply == null) return; // waiting for the partner to connect directly, or for their reply
+            peer = RemoteLink.parse(reply, remoteTestMode);
+        }
+        RemotePair.Invite inv = join != null ? join : hosting;
+        List<InetSocketAddress[]> pairs = punchPairs(peer);
+        if (pairs.isEmpty()) return;
+        Socket s = punchAny(pairs, deadline);
+        if (s == null) return;
+        try {
+            s.setSoTimeout(15_000);
+            int role = RemoteLink.negotiate(s.getInputStream(), s.getOutputStream(), inv.secret, join != null, replay, random);
+            if (join != null && role == RemoteLink.ROLE_CLIENT) runJoin(s, join);
+            else if (join == null && role == RemoteLink.ROLE_HOST && pairingBusy.compareAndSet(false, true)) {
+                try { runHostPairing(s, hosting); } finally { pairingBusy.set(false); }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "pairing punch failed: " + e.getClass().getSimpleName());
+        } finally {
+            closeQuietly(s);
+        }
     }
 
     // ----------------------------------------------------------------- helpers

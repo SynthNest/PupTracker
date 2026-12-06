@@ -87,28 +87,45 @@ public final class RemoteLink {
     public static boolean isOwn(byte[] nonce) { return OWN.contains(nonce); }
 
     public static byte[] knock(byte[] key, byte flags, SecureRandom random) throws GeneralSecurityException {
+        return knockWith(SyncProtocol.TYPE_KNOCK, KNOCK_LABEL, key, flags, random);
+    }
+
+    /** A knock for another purpose (a remote-pairing invite uses its own type, label and secret). */
+    static byte[] knockWith(byte type, byte[] label, byte[] key, byte flags, SecureRandom random) throws GeneralSecurityException {
         byte[] nonce = SyncCrypto.randomBytes(random, SyncCrypto.NONCE_BYTES);
         OWN.add(nonce);
         byte[] f = new byte[]{flags};
-        return SyncProtocol.concat(new byte[]{SyncProtocol.TYPE_KNOCK}, nonce, f, hmac(key, KNOCK_LABEL, nonce, f));
+        return SyncProtocol.concat(new byte[]{type}, nonce, f, hmac(key, label, nonce, f));
     }
 
     /** The knock in a frame, or null when it is malformed or made without the shared key. */
-    public static Knock verifyKnock(byte[] key, byte[] frame) {
-        if (key == null || frame == null || frame.length != KNOCK_LEN || frame[0] != SyncProtocol.TYPE_KNOCK) return null;
+    public static Knock verifyKnock(byte[] key, byte[] frame) { return verifyWith(SyncProtocol.TYPE_KNOCK, KNOCK_LABEL, key, frame); }
+
+    /** An invite knock made with this invite's secret, or null. */
+    public static Knock verifyInviteKnock(byte[] secret, byte[] frame) { return verifyWith(SyncProtocol.TYPE_INVITE, RemotePair.JOIN_LABEL, secret, frame); }
+
+    static Knock verifyWith(byte type, byte[] label, byte[] key, byte[] frame) {
+        if (key == null || frame == null || frame.length != KNOCK_LEN || frame[0] != type) return null;
         byte[] nonce = Arrays.copyOfRange(frame, 1, 1 + SyncCrypto.NONCE_BYTES);
         byte[] f = new byte[]{frame[1 + SyncCrypto.NONCE_BYTES]};
         try {
-            byte[] want = hmac(key, KNOCK_LABEL, nonce, f);
+            byte[] want = hmac(key, label, nonce, f);
             return MessageDigest.isEqual(want, Arrays.copyOfRange(frame, KNOCK_LEN - 32, KNOCK_LEN)) ? new Knock(nonce, f[0]) : null;
         } catch (GeneralSecurityException e) { return null; }
     }
 
-    static byte[] knockOk(byte[] key, byte[] nonce) throws GeneralSecurityException { return SyncProtocol.concat(OK_MAGIC, hmac(key, OK_LABEL, nonce)); }
+    static byte[] knockOk(byte[] key, byte[] nonce) throws GeneralSecurityException { return okWith(OK_LABEL, key, nonce); }
 
-    static boolean verifyKnockOk(byte[] key, byte[] nonce, byte[] frame) {
+    static byte[] okWith(byte[] label, byte[] key, byte[] nonce) throws GeneralSecurityException { return SyncProtocol.concat(OK_MAGIC, hmac(key, label, nonce)); }
+
+    /** The answer to an invite knock: proves the inviting phone holds the invite's secret. */
+    public static byte[] inviteOk(byte[] secret, byte[] nonce) throws GeneralSecurityException { return okWith(RemotePair.JOIN_OK_LABEL, secret, nonce); }
+
+    static boolean verifyKnockOk(byte[] key, byte[] nonce, byte[] frame) { return verifyOk(OK_LABEL, key, nonce, frame); }
+
+    static boolean verifyOk(byte[] label, byte[] key, byte[] nonce, byte[] frame) {
         if (frame == null || frame.length != OK_LEN) return false;
-        try { return MessageDigest.isEqual(knockOk(key, nonce), frame); } catch (GeneralSecurityException e) { return false; }
+        try { return MessageDigest.isEqual(okWith(label, key, nonce), frame); } catch (GeneralSecurityException e) { return false; }
     }
 
     /** Remembers recent knock nonces so a recorded knock can't be played back. */
@@ -159,14 +176,23 @@ public final class RemoteLink {
      * network greets every connection first (the plain protocol's hello); that greeting is skipped here.
      */
     public static void openSession(InputStream in, OutputStream out, byte[] key, SecureRandom random) throws IOException, GeneralSecurityException {
-        byte[] k = knock(key, FLAG_CLIENT, random);
+        openWith(SyncProtocol.TYPE_KNOCK, KNOCK_LABEL, OK_LABEL, key, in, out, random);
+    }
+
+    /** Joining phone: knock with the invite's secret and check the inviting phone holds it too. */
+    public static void openInvite(InputStream in, OutputStream out, byte[] secret, SecureRandom random) throws IOException, GeneralSecurityException {
+        openWith(SyncProtocol.TYPE_INVITE, RemotePair.JOIN_LABEL, RemotePair.JOIN_OK_LABEL, secret, in, out, random);
+    }
+
+    private static void openWith(byte type, byte[] label, byte[] okLabel, byte[] key, InputStream in, OutputStream out, SecureRandom random) throws IOException, GeneralSecurityException {
+        byte[] k = knockWith(type, label, key, FLAG_CLIENT, random);
         SyncProtocol.writeFrame(out, k);
         byte[] nonce = Arrays.copyOfRange(k, 1, 1 + SyncCrypto.NONCE_BYTES);
         byte[] f = readSmall(in, 64);
         if (f.length == SyncProtocol.MAGIC.length + SyncCrypto.NONCE_BYTES && Arrays.equals(Arrays.copyOf(f, SyncProtocol.MAGIC.length), SyncProtocol.MAGIC)) {
             f = readSmall(in, 64);
         }
-        if (!verifyKnockOk(key, nonce, f)) throw new SyncProtocol.ProtocolException("partner didn't prove the key");
+        if (!verifyOk(okLabel, key, nonce, f)) throw new SyncProtocol.ProtocolException("partner didn't prove the key");
     }
 
     /** Answering phone, after a valid knock: confirm, then answer requests until the other side is done. */

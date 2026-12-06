@@ -34,6 +34,8 @@ public final class SyncProtocol {
     public static final byte TYPE_ADDR = 'A';
     /** Opens an internet session (see {@link RemoteLink}); sent instead of a request. */
     public static final byte TYPE_KNOCK = 'K';
+    /** Opens a remote pairing with an invite's secret (see {@link RemotePair}); sent instead of a request. */
+    public static final byte TYPE_INVITE = 'J';
     public static final int MAX_FRAME = 16 * 1024 * 1024;
 
     private SyncProtocol() {}
@@ -54,6 +56,8 @@ public final class SyncProtocol {
         byte[] onMedia(String id);
         /** A knock frame arrived instead of a request: true if it is valid and an internet session should follow. */
         default boolean onKnock(byte[] frame) { return false; }
+        /** An invite knock arrived instead of a request: true if it is valid and a remote pairing should follow. */
+        default boolean onInviteKnock(byte[] frame) { return false; }
         /** The partner sent where it can be reached: store it and return where we can be reached. */
         default String onAddresses(String info) throws Exception { throw new ProtocolException("unknown request"); }
     }
@@ -156,6 +160,9 @@ public final class SyncProtocol {
         } else if (type == TYPE_KNOCK) {
             if (host.onKnock(req)) return true;
             throw new ProtocolException("bad knock");
+        } else if (type == TYPE_INVITE) {
+            if (host.onInviteKnock(req)) return true;
+            throw new ProtocolException("bad invite");
         } else {
             throw new ProtocolException("unknown request");
         }

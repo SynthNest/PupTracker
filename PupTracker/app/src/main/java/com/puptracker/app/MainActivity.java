@@ -653,6 +653,20 @@ public class MainActivity extends Activity {
         /** Debug builds only: skip Wi-Fi so internet sync can be tried with both test phones in one place. */
         @JavascriptInterface public void setRemoteTestMode(boolean on) { if (trusted() && BuildConfig.DEBUG) lanSync.setRemoteTestMode(on); }
 
+        // --- remote pairing (see RemotePair: invite + both people confirm the same number) ---
+
+        @JavascriptInterface public String createInvite(String infoJson, String endpoint) {
+            return trusted() ? lanSync.createInvite(infoJson, endpoint) : "{\"error\":\"blocked\"}";
+        }
+
+        @JavascriptInterface public void cancelInvite() { if (trusted()) lanSync.cancelInvite(); }
+
+        @JavascriptInterface public String useInviteReply(String text) { return trusted() ? lanSync.useInviteReply(text) : "blocked"; }
+
+        @JavascriptInterface public String joinInvite(String text, String infoJson) { return trusted() ? lanSync.joinInvite(text, infoJson) : "blocked"; }
+
+        @JavascriptInterface public void confirmRemotePair(boolean yes) { if (trusted()) lanSync.confirmRemotePair(yes); }
+
         /** Android's share sheet with a short text (a connection code), so the couple can send it however they like. */
         @JavascriptInterface public void shareText(String text) {
             if (!trusted() || text == null || text.isEmpty() || text.length() > 4000) return;

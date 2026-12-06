@@ -181,6 +181,23 @@ final class LiveAlerts {
         return Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
     }
 
+    /** Remote pairing is waiting for the person to compare the check number. */
+    static void pairingCheck(Context c) {
+        if (!ReminderReceiver.canNotify(c)) return;
+        ensureChannels(c);
+        Notification.Builder b = builder(c, CH_PARTNER)
+                .setSmallIcon(R.drawable.ic_stat_paw)
+                .setColor(0xFFE6A4EF)
+                .setContentTitle(c.getString(R.string.pair_check_title))
+                .setContentText(c.getString(R.string.pair_check_text))
+                .setAutoCancel(true)
+                .setContentIntent(openApp(c, 3));
+        if (Build.VERSION.SDK_INT >= 26) b.setTimeoutAfter(com.puptracker.app.sync.RemotePair.CONFIRM_TIMEOUT_MS);
+        Notification n = b.build();
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        try { if (nm != null) nm.notify(7200, n); } catch (SecurityException ignored) { }
+    }
+
     static PendingIntent openApp(Context c, int requestCode) {
         Intent open = new Intent(c, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         return PendingIntent.getActivity(c, requestCode, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);

@@ -1709,6 +1709,7 @@
     if (s && s.paired === false && state.partner) { C.forgetPartner(state, Date.now()); persist(); fillSettingsForm(); }
     if (syncStatus.pairing && !pairing) pairing = { code: syncStatus.code, addresses: syncStatus.addresses || [], port: syncStatus.port, expiresAt: syncStatus.expiresAt };
     if (!syncStatus.pairing) pairing = null;
+    if (syncStatus.remoteVerify && !sasShowing) showSas(syncStatus.remoteVerify); // e.g. back from the messenger
     renderTogether(); renderRemote(); renderHeader(C.summary(state, Date.now()));
   }
 
@@ -1724,6 +1725,16 @@
   }
 
   function renderTogether() {
+    // Keep what's typed in the far-away pairing fields when the card redraws.
+    const kept = {};
+    ["invite-text", "invite-reply", "invite-endpoint"].forEach((id) => { const el = document.getElementById(id); if (el) kept[id] = el.value; });
+    const farOpen = !!($("#far-box") && $("#far-box").open);
+    renderTogetherBody();
+    Object.keys(kept).forEach((id) => { const el = document.getElementById(id); if (el) el.value = kept[id]; });
+    if (farOpen && $("#far-box")) $("#far-box").open = true;
+  }
+
+  function renderTogetherBody() {
     renderRolePicker();
     const body = $("#pair-body");
     const partnerMember = state.partner && state.members[state.partner.deviceId];
@@ -1747,6 +1758,7 @@
         <button class="danger-outline" id="unpair">Unlink from ${esc(p.name)}</button>`;
       return;
     }
+    if (renderRemotePairing(body)) return;
     if (pairing) {
       const mins = Math.max(0, Math.ceil(((pairing.expiresAt || 0) - Date.now()) / 60000));
       body.innerHTML = `<p>On your partner's phone, open <strong>Settings → Enter a code</strong> and type:</p>
@@ -1756,14 +1768,15 @@
         <button class="secondary" id="pair-cancel">Cancel</button>`;
       return;
     }
-    body.innerHTML = `<p class="muted">Pair with one partner's phone to share tasks, completions and rewards. You both need the app open and the same Wi-Fi. Pairing creates a private key on the two phones; nothing goes to the internet.</p>
+    body.innerHTML = `<p class="muted">Pair with one partner's phone to share tasks, completions and rewards. Together, use the same Wi-Fi (or one phone's hotspot). Apart, use an invite. Pairing creates a private key on the two phones that never leaves them.</p>
       <div class="row wrap"><button class="primary" id="pair-host">Show a pairing code</button></div>
       <details class="join-box" ${joinBusy ? "open" : ""}><summary>Enter a code from your partner</summary>
         <label for="join-host">Partner's address</label><input id="join-host" inputmode="decimal" autocomplete="off" placeholder="192.168.1.20">
         <label for="join-code">Pairing code</label><input id="join-code" autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX" maxlength="14">
         <p class="field-error" id="join-error" role="alert"></p>
         <button class="primary" id="join-go" ${joinBusy ? "disabled" : ""}>${joinBusy ? "Pairing…" : "Pair"}</button>
-      </details>`;
+      </details>
+      ${farBoxHtml()}`;
   }
 
   function peerAddressText() {
@@ -1897,6 +1910,123 @@
     if (!r || !r.on || !state.partner || !syncStatus.paired || syncBusy || document.hidden) return;
     if (Date.now() - (Number(syncStatus.lastSync) || 0) > 90000) startSync(true);
   }, 30000);
+
+
+  // ------------------------------------------------------------ remote pairing (invite + compare a number)
+
+  let remotePairMsg = "";
+  let sasShowing = false;
+  const REMOTE_STAGE = {
+    connecting: "Connecting to your partner's phone…",
+    connected: "Connected. Getting the number ready…",
+    meeting: "Got their reply. Both phones are trying to reach each other every half minute…",
+    waiting: "The connection dropped. Still waiting for your partner…",
+    retrying: "The connection dropped. Trying again every half minute…",
+  };
+
+  function renderRemotePairing(body) {
+    const inv = syncStatus.remoteInvite, join = syncStatus.remoteJoin;
+    if (inv) {
+      const mins = Math.max(0, Math.ceil(((inv.expiresAt || 0) - Date.now()) / 60000));
+      body.innerHTML = `<p><strong>🌐 Pairing from far away</strong></p>
+        <p>Send this invite to your partner by any messenger. It works once and expires in about ${mins} min.</p>
+        <button class="primary" id="invite-share">💌 Send the invite</button>
+        <p class="muted tiny" role="status">${esc(remotePairMsg || (inv.hasReply ? REMOTE_STAGE.meeting : "Waiting for your partner to open it. Keep Pup Tracker open, or come back to it."))}</p>
+        <p class="muted tiny">When they join, both phones show the same 6-digit number. Compare it on a call or video chat before you confirm, so you know it's really them.</p>
+        <label for="invite-reply">Reply from your partner (only if their phone asks them to send one)</label>
+        <div class="row"><input id="invite-reply" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="PUPR1.…"><button class="secondary small" id="invite-reply-use">Use</button></div>
+        <p class="field-error" id="invite-error" role="alert"></p>
+        <button class="secondary" id="invite-cancel">Cancel</button>`;
+      return true;
+    }
+    if (join) {
+      body.innerHTML = `<p><strong>🌐 Joining your partner's invite</strong></p>
+        <p class="muted tiny" role="status">${esc(remotePairMsg || REMOTE_STAGE.connecting)}</p>
+        ${join.reply ? `<p>Your partner's phone couldn't be reached directly. Send them this reply. Then keep Pup Tracker open: the phones try to reach each other every half minute.</p>
+        <button class="primary" id="join-reply-share">💌 Send the reply</button>` : ""}
+        <button class="secondary" id="join-remote-cancel">Cancel</button>`;
+      return true;
+    }
+    return false;
+  }
+
+  function farBoxHtml() {
+    return `<details class="join-box" id="far-box"><summary>🌐 Pair from far away</summary>
+        <p class="muted tiny">For when you're not together. One of you makes an invite and sends it by any messenger; the other pastes it here. Then you compare a number on a call, so you both know it's really each other.</p>
+        <button class="primary" id="invite-create">Make an invite</button>
+        <label for="invite-text">Or paste an invite from your partner</label>
+        <div class="row"><input id="invite-text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="PUPI1.…"><button class="primary small" id="invite-join">Join</button></div>
+        <details><summary class="muted tiny">This phone's public address (advanced, optional)</summary>
+          <p class="muted tiny">Only if you set up port forwarding on your router for this phone. Leave it empty otherwise.</p>
+          <input id="invite-endpoint" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="home.example.net:47391">
+        </details>
+        <p class="field-error" id="far-error" role="alert"></p>
+      </details>`;
+  }
+
+  function showSas(v) {
+    if (!v || !v.number) return;
+    const d = $("#sas-dialog");
+    const name = (v.peer && v.peer.name) || "your partner";
+    $("#sas-title").textContent = `Is this really ${name}?`;
+    $("#sas-lead").textContent = `Call or video-chat ${name} and compare this number. Their phone shows one too.`;
+    $("#sas-number").textContent = v.number;
+    if (!d.open) openDialog(d);
+    sasShowing = true;
+    $("#sas-no").focus();
+  }
+
+  function answerSas(yes) {
+    const d = $("#sas-dialog");
+    if (d.open) d.close();
+    if (!sasShowing) return;
+    sasShowing = false;
+    callNative("confirmRemotePair", !!yes);
+    remotePairMsg = yes ? "Waiting for your partner to confirm too…" : "";
+    renderTogether();
+  }
+
+  $("#sas-yes").addEventListener("click", () => answerSas(true));
+  $("#sas-no").addEventListener("click", () => answerSas(false));
+  $("#sas-dialog").addEventListener("cancel", (e) => { e.preventDefault(); answerSas(false); });
+
+  function closeSas() {
+    sasShowing = false;
+    const d = $("#sas-dialog");
+    if (d.open) d.close();
+  }
+
+  document.addEventListener("click", (e) => {
+    const id = e.target.id;
+    if (id === "invite-create") {
+      const r = nativeJson("createInvite", deviceInfo(), ($("#invite-endpoint") || {}).value || "");
+      if (!r || r.error) { $("#far-error").textContent = (r && r.error) || "Couldn't make an invite."; return; }
+      remotePairMsg = ""; refreshSyncStatus();
+      shareInvite(r.invite);
+    } else if (id === "invite-share") {
+      if (syncStatus.remoteInvite) shareInvite(syncStatus.remoteInvite.invite);
+    } else if (id === "invite-join") {
+      const v = $("#invite-text").value.trim();
+      if (!v) { $("#far-error").textContent = "Paste the whole message with your partner's invite."; $("#invite-text").focus(); return; }
+      const err = callNative("joinInvite", v, deviceInfo());
+      if (err) { $("#far-error").textContent = String(err); return; }
+      remotePairMsg = REMOTE_STAGE.connecting; refreshSyncStatus();
+    } else if (id === "invite-reply-use") {
+      const err = callNative("useInviteReply", $("#invite-reply").value.trim());
+      if (err) { $("#invite-error").textContent = String(err); return; }
+      remotePairMsg = REMOTE_STAGE.meeting; refreshSyncStatus();
+    } else if (id === "join-reply-share") {
+      const j = syncStatus.remoteJoin;
+      if (j && j.reply) callNative("shareText", `Pup Tracker pairing reply 🐾 Paste it under "Reply from your partner" on your phone:\n${j.reply}`);
+    } else if (id === "invite-cancel" || id === "join-remote-cancel") {
+      callNative("cancelInvite"); remotePairMsg = ""; closeSas(); refreshSyncStatus();
+    }
+  });
+
+  function shareInvite(code) {
+    if (!code) return;
+    callNative("shareText", `Pup Tracker pairing invite 🐾 Open Pup Tracker → Settings → Pair from far away, and paste this. It works once, for 15 minutes:\n${code}`);
+  }
 
   let autoSyncTimer = 0;
   /** Send right away (clicks): no waiting for the usual pause after changes. */
@@ -2454,7 +2584,8 @@
         else if (data.error) ask("Couldn't open that file", data.error, "OK", { alertOnly: true });
         break;
       case "pairResult": {
-        joinBusy = false; pairing = null;
+        const wasRemote = !!(syncStatus.remoteInvite || syncStatus.remoteJoin || sasShowing);
+        joinBusy = false; pairing = null; remotePairMsg = ""; closeSas();
         const peer = data.peer || {};
         if (data.ok && typeof peer.deviceId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(peer.deviceId)) {
           state.partner = { deviceId: peer.deviceId, name: String(peer.name || "Partner").slice(0, 32), role: C.ROLES.includes(peer.role) ? peer.role : "solo", pairedAt: Date.now() };
@@ -2462,13 +2593,15 @@
           if (state.members[peer.deviceId]) state.members[peer.deviceId] = { ...state.members[peer.deviceId], role: state.partner.role };
           C.settleRoles(state, Date.now());
           state.activity.push({ id: C.newId("a"), at: Date.now(), by: state.deviceId, type: "paired", ref: "", text: state.partner.name });
-          persist(); refreshSyncStatus(); pushLive(); renderLive(); toast(`Paired with ${state.partner.name} 🤝`);
+          persist(); refreshSyncStatus(); pushLive(); renderLive();
+          toast(data.remote ? `Paired with ${state.partner.name} 🤝 Internet sync is on.` : `Paired with ${state.partner.name} 🤝`);
           if (data.initiator) startSync(false);
         } else {
           refreshSyncStatus();
           const el = $("#join-error");
           const msg = data.error || "Pairing didn't work. Check the address and code and try again.";
-          if (el) el.textContent = msg; else toast(msg);
+          if (wasRemote) ask("Pairing didn't finish", msg, "OK", { alertOnly: true });
+          else if (el) el.textContent = msg; else toast(msg);
         }
         break;
       }
@@ -2487,6 +2620,13 @@
         break;
       case "remoteTest":
         onRemoteTest(data);
+        break;
+      case "remotePairState":
+        remotePairMsg = data.stage === "needReply" ? "" : (REMOTE_STAGE[data.stage] || "");
+        refreshSyncStatus();
+        break;
+      case "remotePairVerify":
+        showSas(data);
         break;
       case "networkChanged":
         // A new network (say Wi-Fi to mobile data): sync soon, which also tells the partner where this phone is now.

@@ -640,6 +640,16 @@
     </form>
   </dialog>
 
+  <dialog id="sas-dialog" aria-labelledby="sas-title" aria-describedby="sas-lead">
+    <form method="dialog">
+      <h2 id="sas-title">Is this really your partner?</h2>
+      <p id="sas-lead">Call or video-chat them and compare this number. Their phone shows one too.</p>
+      <div class="pair-code sas-number" id="sas-number" aria-live="polite"></div>
+      <p class="muted tiny">Tap <strong>The numbers match</strong> only if their phone shows exactly the same number. If it's different, someone else may have seen the invite: tap <strong>Different</strong>, then make a new invite and send it another way. Nothing is saved until you both confirm.</p>
+      <div class="dialog-actions"><button type="button" class="secondary" id="sas-no">Different</button><button type="button" class="primary" id="sas-yes">The numbers match</button></div>
+    </form>
+  </dialog>
+
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="js/boot-check.js"></script>
   <script src="js/core.js"></script>
