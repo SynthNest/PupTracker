@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v1.8.0)
+# Pup Tracker — Android (v1.9.0)
 
 A puppy-themed routine tracker for one person or two partners. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Two phones can pair and sync directly
@@ -61,6 +61,20 @@ over the same Wi-Fi network. There is **no account, no cloud server and no third
   - On your own, handing in completes the task. As equals, the other person checks it.
   - Photos never go to the gallery and the app never uploads anything: the files stay in the app's private storage on the pup's phone and are copied to the owner's phone directly over your Wi-Fi, encrypted. They're deleted 30 days after being checked; backups contain only the record, not the files.
   - The microphone is only used while you're recording, and Android asks first. Leaving the app stops a recording.
+- **Routines** (Tasks → Routines; set up by the owner, or by you on your own): a checklist for the morning or evening, on the days you choose, all due by one time.
+  - Up to 10 steps, each with its own points, and each can ask for proof (photos and/or a recording) like any task.
+  - Each day's steps are set out as tasks the day before, so reminders, proof and the "Missed tasks" agreement work as usual. The phone gives one countdown for the whole routine, not one per step.
+  - A **streak** (🔥) counts the days in a row on which every step was done. Today doesn't break it while it's still going. Days the pup was paused or checked in yellow or red, and steps that were excused or forgiven, never break it.
+  - **Streak bonus** (0–50 points): given at 7 days in a row, three times as much at 30, and ten times at 100. Paid once per streak, even with two phones.
+  - A routine can be set to rest for a while (the streak waits), changed (today's untouched steps follow), or removed (points already earned stay).
+- **Training goals** (Progress → Training goals; set by the owner): something to work towards in stages, in order, each worth some points.
+  - The owner marks the next stage done when the pup gets there (on your own or as equals, anyone can). The points go to the pup. **Undo last** takes them off again.
+  - Editing keeps the stages already done; the stages still to do can be renamed, reordered, added or removed.
+  - A reached goal becomes a 🏆 trophy among the badges.
+- **Sealed letters** (Check-in → Sealed letters): write your partner (or, unpaired, your future self) a letter that stays sealed until a date and time, or until a training goal is reached.
+  - They see the envelope (and its optional title) straight away, and get a notification when it can be opened. The writer can change or remove it until it's opened, and sees when it was.
+  - The letter is stored on both phones while sealed; the app simply doesn't show it before its time.
+- **Agreement reviews** (Agreements → Regular reviews): every 1, 3 (the default) or 6 months, each of you is asked to look over the agreements you've agreed to. For each: **Keep it**, **Change** (which asks the other person to agree again, as always), **Withdraw** or **Remove**. Keeping doesn't need fresh agreement. Either of you can change how often; a notification says when a review is due.
 - **Reminders:**
   - Remind at the due time or up to 1 day before, with optional quiet hours.
   - Notification text can be generic (the default) or show the task title.
@@ -135,7 +149,8 @@ Some networks block devices from talking to each other, such as guest Wi-Fi with
 - Live notifications can be delayed while a phone is in deep sleep. Some phones (Samsung especially) stop background apps unless the app's Battery setting is "Unrestricted".
 - Due times follow the phone's local time. If the time zone changes, reminders move to the same local time automatically, even while the app is closed.
 - Only English is available; the UI strings are not yet set up for translation.
-- Both paired phones must run the same version. The sync format changed in 1.4, 1.6, 1.7 and 1.8: a 1.8 phone refuses to sync with 1.7 or older and says so.
+- Both paired phones must run the same version. The sync format changed in 1.4, 1.6, 1.7, 1.8 and 1.9: a 1.9 phone refuses to sync with 1.8 or older and says so.
+- Routine steps are set out a day ahead whenever either app runs. If neither app is opened for two days, the day in between has no steps: it doesn't count towards the streak, and doesn't break it either.
 - Proof photos and recordings travel only when both phones are on the same Wi-Fi with the pup's app open (or Live notifications on). If the pup's phone can't be reached, the owner sees what was handed in as soon as it can, and the check screen keeps trying.
 - A missed task is recorded when the app runs (a minute after the deadline if it's open, otherwise the next time it opens), dated at the deadline. The "missed" notification comes on time either way.
 

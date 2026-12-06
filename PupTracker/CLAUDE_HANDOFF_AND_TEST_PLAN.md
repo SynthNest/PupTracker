@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v1.8.0 (`versionCode 13`)
+**Project snapshot:** v1.9.0 (`versionCode 14`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -963,3 +963,40 @@ Following the project's consent rules (§4.8b–c), the automatic part only runs
 - Device (37 on each of Android 13 and 15): `aTaskThatNeedsProofIsHandedInWithAPhotoAndARecording`, `theCameraCanOnlyWriteTheOneCaptureFile`, `aTaskThatNeedsProofHasNoDoneButton`.
 - Live, two emulators paired as owner (Android 13) and pup (Android 15): camera capture through the provider, the microphone prompt and a real recording (7.6 s, plays on the owner's phone), hand-in, owner notified and files fetched, send back with a message, hand in again, approve (+15 pts on both phones); with the owner's app closed and Live on: notification posted and both photos fetched in the background; pup's app closed: "Couldn't reach", then the photo arrived 17 s after the pup's app reopened; pairing kept across reinstalling both apps.
 - Lint: no issues.
+
+## 23. Feature pass: v1.9.0 routines, training goals, sealed letters, agreement reviews (2026-12-05)
+
+**Asked for by the owner:** four of the ideas offered after 1.8: daily routines with streaks, training goals with stages, sealed letters, and regular agreement reviews.
+
+**Data (core.js), all synced (last-writer-wins per record), validated, and in backups:**
+- `routines`: `{ id "rt-…", title ≤40, emoji, days [0–6], by "HH:mm", bonus 0–50, steps [{ id /^[a-z][0-9a-f]{6}$/, title, points 0–100, proof|null }] (1–10), active, start "YYYY-MM-DD" (creation day), createdAt/By, updatedAt/By, deleted }`.
+- `goals`: `{ id "gl-…", title ≤70, emoji, details ≤400, stages [{ id, title, points, doneAt, doneBy, round }] (1–12), createdAt/By, updatedAt/By, deleted }`.
+- `letters`: `{ id "lt-…", at, by, to, title ≤60, body ≤1000, opensAt (local string) | goalId, openedAt, updatedAt/By, deleted }` (a deleted letter's body is blanked).
+- `reviewPlan`: `{ months 0|1|3|6 (default 3), updatedAt, updatedBy }`; `agreement.reviews`: `{ deviceId: at }`, merged by max and kept out of `updatedAt` so consents (tied to `updatedAt`) are untouched.
+- `task.routineId` on routine steps.
+- **Sync format `pup-tracker-sync-v6`**; v1–v5 get "older version".
+
+**Routines:**
+- `syncRoutineTasks` sets out today's and tomorrow's steps as ordinary tasks with deterministic ids `t-rt-<routine>-<yyyymmdd>-<step>` (both phones make the same ones; the merge dedupes by id), `seriesId s-<routine>-<step>`, due `<day>T<by>`, the pup as assignee in owner/pup mode. Untouched steps (not done, missed, excused or handed in) follow routine edits, and are tombstoned when their step/day is removed or the routine rests or is deleted. A step tombstoned after the routine's last change stays deleted.
+- `visibleTasks` leaves steps out of open/done (a missed step is still listed); `routineBoard` gives each routine's today steps, done count and streak.
+- `routineStreak`: walks scheduled days from `start` to today; a day counts when it has steps and all are done; today never breaks it; a day with no steps set out, an all-excused/forgiven day, or a `daysOff` day (yellow/red check-in, or paused per the paused/resumed activity entries and the current pause) is skipped. Returns `{ current, best, runStart, today, lastBy }`.
+- `processRoutines` (run every 15 s with `checkMissed`, after a step is ticked, and after every merge) sets out steps and pays `STREAK_BONUS` (7 → ×1, 30 → ×3, 100 → ×10 of `bonus`) as `adjust` entries with fixed ids `l-rb-<routine>-<runStart>-<days>`.
+- Reminders: one group per routine and day, id `rt-<routine>-<yyyymmdd>` (+ `_<minutes>` countdown, `_miss` with a "Missed tasks" agreement), `proof: true` so there's no Done button. `activeNoticeIds` (used by `pushReminders`) keeps group, letter and review notifications alive.
+
+**Goals:** `saveGoal` (canManage) keeps done stages first and replaces the rest; `markStage`/`undoStage` (owner in owner/pup mode, `canMarkGoal`) work in order; points via `adjust` ids `l-gs-<goal>-<stage>-<round>` and the reversal `l-gu-…`; `round` increments on undo so a re-mark pays again exactly once. Finished goals are appended to `badges()` as trophies.
+
+**Letters:** `saveLetter` (anyone; to the partner, or to yourself unpaired; ≤50 sealed per writer), editable by the writer until opened; `letterReady` (time reached, or goal finished/removed); `openLetter` by the recipient only; `deleteLetter` by the writer, or by the reader after opening. Reminder `lt-<id>` with `kind: "info"`.
+
+**Reviews:** `lastReviewed` = max(current-version consent time, `reviews[who]`), only for agreements the person currently agrees to; `agreementsToReview`, `nextReviewAt`, `keepAgreement`, `setReviewPlan`; reminder `review-<yyyymmdd>` (`kind: "info"`). The older per-agreement `reviewOn` date stays as it was.
+
+**Native:** `ReminderScheduler.clean` passes `kind: "info"`; `ReminderReceiver` shows such notifications without buttons.
+
+**Alerts (Live):** new routine (`rt:`), streak bonus (`rb:`), stage/goal (`gs:`), sealed letter (`lt:`), letter opened (`lo:`). Routine steps don't raise "new task" alerts.
+
+**App:** Routines card on Tasks (steps reuse the task row, without Edit/×), routine dialog with a step editor (title, points, proof); Training goals on Progress with progress bar, stage list, mark/undo; Sealed letters on Check-in with envelope/ready/opened states; review banner, review dialog (Keep it / Change / Withdraw / Remove) and the "Regular reviews" setting on Agreements. Toasts for incoming stages, letters, routines and bonuses.
+
+**Tests:**
+- `npm test`: 83/83. New: routine set-out, same ids on both phones, owner-only, grouped reminders, edits and deletion; streak with a day off, the 7-day bonus paid once, and a break; routine validation; goals (order, owner-only, undo/re-mark, edit keeps done stages, trophy, alert); letters (sealed, reminder, writer-only edits, reader-only opening, goal-based, alerts); reviews (due date, keep without re-agreeing, merge, plan change, validation).
+- Device: `routinesGoalsAndLettersWorkThroughTheUi` (routine card and grouped native reminder without Done, goal points, letter hidden with an "info" reminder).
+- Checked in the browser preview at phone size: routine dialog and card, goal card and trophy, letters (sealed, goal-opened), review banner and dialog.
+

@@ -45,6 +45,7 @@ public class ReminderReceiver extends BroadcastReceiver {
         String task = intent.getStringExtra("task");
         if (task == null || !ReminderScheduler.ID.matcher(task).matches()) task = taskId;
         boolean missed = "missed".equals(intent.getStringExtra("reminderKind"));
+        boolean info = "info".equals(intent.getStringExtra("reminderKind"));
         boolean proof = intent.getBooleanExtra("proof", false);
         ReminderScheduler.markFired(context, kind, taskId, task);
         if (!canNotify(context)) return; // permission denied: the app keeps working without reminders
@@ -77,7 +78,9 @@ public class ReminderReceiver extends BroadcastReceiver {
                 .setContentIntent(content);
         // A daily check-in can't be ticked off from the notification: it opens the app instead.
         // A missed task is locked, so its notice has no buttons. A task that needs proof is handed in in the app.
-        if (!missed) {
+        if (info) {
+            // Nothing to tick or snooze: tapping opens the app.
+        } else if (!missed) {
             if (!isCheckin(task) && !proof) nb.addAction(action(context, ReminderActionReceiver.ACTION_DONE, task, title, text, proof, R.string.action_done));
             nb.addAction(action(context, ReminderActionReceiver.ACTION_SNOOZE, task, title, text, proof, R.string.action_snooze));
         } else nb.setCategory(Notification.CATEGORY_STATUS);

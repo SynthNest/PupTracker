@@ -25,8 +25,9 @@
   // v2 (app 1.4): points belong to a person and owner/pup roles apply, so 1.3 and older can't sync with it.
   // v4 (app 1.7): missed tasks add the ledger types "miss", "excuse" and "forgive", which 1.6 rejects.
   // v5 (app 1.8): tasks can need proof (photos, a voice recording), handed in as "submissions".
-  const SYNC_FORMAT = "pup-tracker-sync-v5";
-  const OLD_SYNC_FORMATS = ["pup-tracker-sync-v1", "pup-tracker-sync-v2", "pup-tracker-sync-v3", "pup-tracker-sync-v4"];
+  // v6 (app 1.9): routines, training goals, sealed letters and agreement reviews.
+  const SYNC_FORMAT = "pup-tracker-sync-v6";
+  const OLD_SYNC_FORMATS = ["pup-tracker-sync-v1", "pup-tracker-sync-v2", "pup-tracker-sync-v3", "pup-tracker-sync-v4", "pup-tracker-sync-v5"];
 
   const LIMITS = Object.freeze({
     title: 70, note: 180, name: 32, pointsMax: 100,
@@ -38,8 +39,18 @@
     penaltyMax: 50, consequenceReason: 200, consequences: 500, openConsequences: 3,
     requestText: 200, requests: 500, openRequests: 10, deductionsPerDay: 3,
     photo: 60000, clicks: 20, alerts: 40, alertText: 160,
-    proofPhotosMax: 5, proofNote: 200, submissions: 1000
+    proofPhotosMax: 5, proofNote: 200, submissions: 1000,
+    routineTitle: 40, routines: 30, routineSteps: 10,
+    goalTitle: 70, goalDetails: 400, goals: 100, goalStages: 12,
+    letterTitle: 60, letterBody: 1000, letters: 200, sealedLetters: 50
   });
+  // Routine streak bonuses: [days in a row, how many times the routine's bonus].
+  const STREAK_BONUS = [[7, 1], [30, 3], [100, 10]];
+  // How often both people look over their agreements together (months; 0 = never).
+  const REVIEW_MONTHS = [0, 1, 3, 6];
+  const MONTH_MS = 30 * 86400000;
+  // Ids of steps inside a routine and stages inside a goal.
+  const PART_ID_RE = /^[a-z][0-9a-f]{6}$/;
   // Proof files are kept on the phones for this long after they were checked (then only the record stays).
   const PROOF_KEEP_MS = 30 * 86400000;
   const PROOF_STATUS = ["pending", "approved", "returned", "withdrawn"];
@@ -340,6 +351,10 @@
       consequences: [],
       requests: [],
       submissions: [],
+      routines: [],
+      goals: [],
+      letters: [],
+      reviewPlan: defaultReviewPlan(),
       members: { [deviceId]: memberFromProfile(profile, defaultSettings(), now) },
       partner: null
     };
@@ -854,6 +869,250 @@
     }
   }
 
+  // ------------------------------------------------------------ routines (a daily checklist with a streak)
+
+  function partId(prefix) { return prefix + randomHex(3); }
+
+  /**
+   * A routine: a checklist (up to 10 steps) on chosen weekdays, all due by one time. Each day the steps
+   * become ordinary tasks (so reminders, proof and missed-task rules work as for any task), shown together.
+   */
+  function validateRoutineInput(input, opts) {
+    const strict = !!(opts && opts.strict);
+    const errors = [];
+    const i = input || {};
+    const title = cleanText(i.title, LIMITS.routineTitle);
+    if (!title) errors.push({ field: "title", message: "Give the routine a name." });
+    if (strict && (typeof i.title !== "string" || i.title.length > LIMITS.routineTitle)) errors.push({ field: "title", message: "Name is too long." });
+    const emoji = cleanText(i.emoji || "🌅", 8) || "🌅";
+    const rawDays = Array.isArray(i.days) ? i.days : [];
+    const days = Array.from(new Set(rawDays.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))).sort((a, b) => a - b);
+    if (!days.length || (strict && days.length !== rawDays.length)) errors.push({ field: "days", message: "Pick at least one day." });
+    const by = String(i.by || "");
+    if (parseHHMM(by) === null) errors.push({ field: "by", message: "Choose the time it's due by." });
+    const rawBonus = i.bonus === undefined || i.bonus === null || i.bonus === "" ? 0 : Number(i.bonus);
+    if (!Number.isInteger(rawBonus) || rawBonus < 0 || rawBonus > LIMITS.praiseMax) errors.push({ field: "bonus", message: `Streak bonus must be 0–${LIMITS.praiseMax}.` });
+    const bonus = Number.isInteger(rawBonus) ? Math.min(LIMITS.praiseMax, Math.max(0, rawBonus)) : 0;
+    const rawSteps = Array.isArray(i.steps) ? i.steps : [];
+    if (!rawSteps.length) errors.push({ field: "steps", message: "Add at least one step." });
+    if (rawSteps.length > LIMITS.routineSteps) errors.push({ field: "steps", message: `Up to ${LIMITS.routineSteps} steps.` });
+    const steps = [], seen = new Set();
+    rawSteps.slice(0, LIMITS.routineSteps).forEach((x, n) => {
+      const st = isObj(x) ? x : {};
+      const t = cleanText(st.title, LIMITS.title);
+      if (!t) { errors.push({ field: "steps", message: `Step ${n + 1} needs a name.` }); return; }
+      let id = typeof st.id === "string" && PART_ID_RE.test(st.id) ? st.id : "";
+      if (strict && (!id || seen.has(id))) errors.push({ field: "steps", message: "Invalid step id." });
+      while (!id || seen.has(id)) id = partId("i");
+      seen.add(id);
+      let points = Number(st.points);
+      if (strict && (!Number.isInteger(points) || points < 0 || points > LIMITS.pointsMax)) errors.push({ field: "steps", message: `Points must be 0–${LIMITS.pointsMax}.` });
+      points = clampInt(points, 0, LIMITS.pointsMax, 0);
+      if (strict && st.proof !== undefined && st.proof !== null && (!isObj(st.proof) || !Number.isInteger(st.proof.photos) || st.proof.photos < 0 || st.proof.photos > LIMITS.proofPhotosMax || typeof st.proof.voice !== "boolean")) {
+        errors.push({ field: "steps", message: "Proof settings are not valid." });
+      }
+      steps.push({ id, title: t, points, proof: normalizeProof(st.proof) });
+    });
+    if (strict && typeof i.active !== "boolean") errors.push({ field: "active", message: "must be true/false" });
+    return { ok: errors.length === 0, errors, value: { title, emoji, days, by, bonus, steps, active: i.active !== false } };
+  }
+
+  function findRoutine(state, id) { return (state.routines || []).find((r) => r.id === id && !r.deleted) || null; }
+
+  /** Add or change a routine (the owner, in owner/pup mode). Today's and tomorrow's steps follow straight away. */
+  function saveRoutine(state, id, input, ctx) {
+    if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
+    const v = validateRoutineInput(input);
+    if (!v.ok) return { ok: false, errors: v.errors };
+    state.routines = state.routines || [];
+    let r = id ? findRoutine(state, id) : null;
+    if (id && !r) return { ok: false, errors: [{ field: "title", message: "Routine not found." }] };
+    if (!r) {
+      if (state.routines.filter((x) => !x.deleted).length >= LIMITS.routines) return { ok: false, errors: [{ field: "title", message: "Too many routines." }] };
+      r = { id: newId("rt"), start: dateKey(new Date(ctx.now)), createdAt: ctx.now, createdBy: ctx.by, deleted: false };
+      state.routines.push(r);
+    }
+    Object.assign(r, v.value, { updatedAt: Math.max(ctx.now, (r.updatedAt || 0) + 1), updatedBy: ctx.by });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: id ? "routine-edited" : "routine-added", ref: r.id, text: r.title });
+    syncRoutineTasks(state, ctx);
+    return { ok: true, routine: r };
+  }
+
+  function deleteRoutine(state, id, ctx) {
+    if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
+    const r = findRoutine(state, id);
+    if (!r) return { ok: false };
+    Object.assign(r, { deleted: true, updatedAt: Math.max(ctx.now, r.updatedAt + 1), updatedBy: ctx.by });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "routine-deleted", ref: id, text: r.title });
+    syncRoutineTasks(state, ctx);
+    return { ok: true };
+  }
+
+  /** Same id on both phones, so the step tasks they each make for a day merge into one. */
+  function routineTaskId(r, key, step) { return `t-rt-${r.id.slice(3)}-${key.replace(/-/g, "")}-${step.id}`; }
+
+  function routineScheduled(r, key) {
+    const c = parseDateKey(key);
+    return !!c && !r.deleted && r.active && key >= r.start && r.days.includes(weekday(c));
+  }
+
+  /**
+   * Make sure today's and tomorrow's steps of every routine exist as tasks (and match the routine), and
+   * remove steps that no longer belong (a step or day taken out, a routine paused or deleted), unless
+   * something already happened to them (done, missed, handed in). Returns true when anything changed.
+   */
+  function syncRoutineTasks(state, ctx) {
+    const routines = state.routines || [];
+    if (!routines.length) return false;
+    const folded = foldLedger(state.ledger);
+    const r0 = roles(state);
+    const t = new Date(ctx.now);
+    const keys = [0, 1].map((n) => dateKey(new Date(t.getFullYear(), t.getMonth(), t.getDate() + n)));
+    const byId = new Map(state.tasks.map((x) => [x.id, x]));
+    const handedIn = new Set((state.submissions || []).filter((x) => !x.deleted).map((x) => x.taskId));
+    const settled = (x) => folded.done.has(x.id) || folded.handled.has(x.id) || handedIn.has(x.id);
+    let changed = false;
+    for (const r of routines) {
+      const want = new Map();
+      for (const key of keys) if (routineScheduled(r, key)) for (const step of r.steps) want.set(routineTaskId(r, key, step), { key, step });
+      for (const [id, w] of want) {
+        const due = `${w.key}T${r.by}`;
+        const fields = { title: w.step.title, due, points: w.step.points, note: `${r.emoji} ${r.title}`, proof: w.step.proof ? { ...w.step.proof } : null };
+        const ex = byId.get(id);
+        if (!ex) {
+          const task = { id, ...fields, repeat: defaultRepeat("none", due), routineId: r.id, ...(r0.mode === "owner-pup" ? { assignee: r0.pup } : {}), seriesId: `s-${r.id}-${w.step.id}`, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
+          state.tasks.push(task); byId.set(id, task); changed = true;
+          continue;
+        }
+        if (settled(ex)) continue;
+        // A step removed by hand (the owner skipped one day) stays removed, unless the routine changed since.
+        if (ex.deleted && ex.updatedAt >= r.updatedAt) continue;
+        const differs = ex.deleted || ex.title !== fields.title || ex.due !== fields.due || ex.points !== fields.points || ex.note !== fields.note || JSON.stringify(ex.proof) !== JSON.stringify(fields.proof);
+        if (differs) { Object.assign(ex, fields, { deleted: false, updatedAt: Math.max(ctx.now, ex.updatedAt + 1), updatedBy: ctx.by }); changed = true; }
+      }
+      for (const x of state.tasks) {
+        if (x.routineId !== r.id || x.deleted || want.has(x.id) || !keys.includes(String(x.due).slice(0, 10)) || settled(x)) continue;
+        Object.assign(x, { deleted: true, updatedAt: Math.max(ctx.now, x.updatedAt + 1), updatedBy: ctx.by });
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /** Whose routine it is: the pup's in owner/pup mode, yours on your own, anyone's as equals (null). */
+  function routinePerson(state) {
+    const r = roles(state);
+    return r.mode === "owner-pup" ? r.pup : r.mode === "solo" ? state.deviceId : null;
+  }
+
+  /** Local dates (YYYY-MM-DD) on which `who` was paused or checked in yellow or red: they never break a streak. */
+  function daysOff(state, who, now) {
+    const out = new Set();
+    if (!who) return out;
+    for (const c of state.checkins || []) if (!c.deleted && c.by === who && (c.color === "yellow" || c.color === "red")) out.add(dateKey(new Date(c.at)));
+    const marks = (state.activity || []).filter((a) => a.by === who && (a.type === "paused" || a.type === "resumed")).sort((a, b) => a.at - b.at);
+    const m = state.members && state.members[who];
+    const pausedNow = who === state.deviceId ? state.settings.paused : !!(m && m.paused);
+    let from = null;
+    const span = (a, b) => {
+      const d = new Date(a), end = dateKey(new Date(b));
+      for (let i = 0; i < 400; i++) {
+        const key = dateKey(new Date(d.getFullYear(), d.getMonth(), d.getDate() + i));
+        out.add(key);
+        if (key >= end) break;
+      }
+    };
+    for (const a of marks) {
+      if (a.type === "paused") { if (from === null) from = a.at; }
+      else if (from !== null) { span(from, a.at); from = null; }
+    }
+    if (from !== null || pausedNow) span(from !== null ? from : (who === state.deviceId ? state.settings.pausedAt : now) || now, now);
+    return out;
+  }
+
+  /**
+   * A routine's streak: scheduled days in a row on which every step was done. Today doesn't break it
+   * while it's still going; days off (paused, yellow or red) and excused or forgiven steps are skipped,
+   * as are days on which no steps were set out. Returns { current, best, runStart, today, lastBy }.
+   */
+  function routineStreak(state, r, now) {
+    const folded = foldLedger(state.ledger);
+    const byDay = new Map();
+    for (const t of state.tasks) {
+      if (t.deleted || t.routineId !== r.id) continue;
+      const k = String(t.due).slice(0, 10);
+      if (!byDay.has(k)) byDay.set(k, []);
+      byDay.get(k).push(t);
+    }
+    const off = daysOff(state, routinePerson(state), now);
+    const todayKey = dateKey(new Date(now));
+    const start = parseDateKey(r.start);
+    let run = 0, best = 0, runStart = "", lastBy = "";
+    let today = { total: 0, done: 0 };
+    if (!start) return { current: 0, best: 0, runStart: "", today, lastBy: "" };
+    for (let c = start, i = 0; i < 5000; c = addDays(c, 1), i++) {
+      const key = civilKey(c);
+      if (key > todayKey) break;
+      if (!r.days.includes(weekday(c))) continue;
+      const list = byDay.get(key) || [];
+      const doneN = list.filter((t) => folded.done.has(t.id)).length;
+      if (key === todayKey) today = { total: list.length, done: doneN };
+      if (!list.length) continue;
+      if (doneN === list.length) {
+        if (!run) runStart = key;
+        run++; best = Math.max(best, run);
+        const last = list.map((t) => folded.done.get(t.id)).sort((a, b) => b.at - a.at)[0];
+        lastBy = last ? forOf(last) : lastBy;
+        continue;
+      }
+      if (key === todayKey) continue; // still going
+      const excused = list.every((t) => folded.done.has(t.id) || (folded.handled.has(t.id) && !folded.failed.has(t.id)));
+      if (excused || off.has(key)) continue;
+      run = 0; runStart = "";
+    }
+    return { current: run, best, runStart, today, lastBy };
+  }
+
+  /**
+   * Keep routine steps set out and give streak bonuses: the routine's bonus at 7 days in a row, three times
+   * it at 30 and ten times at 100. Ledger ids are fixed per run, so a bonus is never paid twice (not even by
+   * both phones). Returns the bonuses given now.
+   */
+  function processRoutines(state, ctx) {
+    const changed = syncRoutineTasks(state, ctx);
+    const out = [];
+    for (const r of state.routines || []) {
+      if (r.deleted || !r.bonus) continue;
+      const s = routineStreak(state, r, ctx.now);
+      if (!s.current || !s.runStart) continue;
+      const who = routinePerson(state) || s.lastBy;
+      if (!who) continue;
+      for (const [days, times] of STREAK_BONUS) {
+        if (s.current < days) continue;
+        const id = `l-rb-${r.id.slice(3)}-${s.runStart.replace(/-/g, "")}-${days}`;
+        if (state.ledger.some((e) => e.id === id)) continue;
+        const points = r.bonus * times;
+        state.ledger.push({ id, type: "adjust", points, at: ctx.now, by: ctx.by, for: who, title: cleanText(`🔥 ${days} days in a row: ${r.title}`, 140) });
+        addActivity(state, { at: ctx.now, by: who, type: "streak-bonus", ref: r.id, text: `${r.title}: ${days} days (+${points} pts)` });
+        out.push({ routine: r, days, points, for: who });
+      }
+    }
+    return { changed: changed || out.length > 0, bonuses: out };
+  }
+
+  /** Each live routine with today's steps (as tasks) and its streak, for the checklist on the Tasks screen. */
+  function routineBoard(state, now) {
+    const todayKey = dateKey(new Date(now));
+    const folded = foldLedger(state.ledger);
+    return (state.routines || []).filter((r) => !r.deleted).map((r) => {
+      const steps = state.tasks.filter((t) => !t.deleted && t.routineId === r.id && String(t.due).startsWith(todayKey))
+        .sort((a, b) => r.steps.findIndex((s) => t2s(a) === s.id) - r.steps.findIndex((s) => t2s(b) === s.id));
+      return { routine: r, today: routineScheduled(r, todayKey), steps, done: steps.filter((t) => folded.done.has(t.id)).length, streak: routineStreak(state, r, now), folded };
+    }).sort((a, b) => a.routine.by.localeCompare(b.routine.by) || a.routine.createdAt - b.routine.createdAt);
+  }
+  /** The step id a routine task was made from (the last part of its id). */
+  function t2s(t) { return String(t.id).slice(String(t.id).lastIndexOf("-") + 1); }
+
   /** Undo a completion. The next occurrence of a routine (if any) is kept. */
   function reopenTask(state, id, ctx) {
     const folded = foldLedger(state.ledger);
@@ -865,12 +1124,13 @@
     return { ok: true, points: c.points };
   }
 
+  /** Open, done and missed tasks. Routine steps are shown in their routine's checklist instead (but a missed one is listed). */
   function visibleTasks(state) {
     const folded = foldLedger(state.ledger);
     const sortKey = (t) => (parseLocal(t.due) ? t.due : "9999");
     const live = state.tasks.filter((t) => !t.deleted);
-    const open = live.filter((t) => !folded.done.has(t.id) && !folded.failed.has(t.id)).sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
-    const done = live.filter((t) => folded.done.has(t.id))
+    const open = live.filter((t) => !t.routineId && !folded.done.has(t.id) && !folded.failed.has(t.id)).sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+    const done = live.filter((t) => !t.routineId && folded.done.has(t.id))
       .sort((a, b) => folded.done.get(b.id).at - folded.done.get(a.id).at);
     const missed = live.filter((t) => folded.failed.has(t.id))
       .sort((a, b) => folded.failed.get(b.id).at - folded.failed.get(a.id).at);
@@ -966,21 +1226,18 @@
     const s = state.settings;
     if (!s.notifications || s.paused) return [];
     const lead = clampInt(s.leadMinutes, 0, 10080, 0);
-    const { open } = visibleTasks(state);
+    const { open, folded } = visibleTasks(state);
     const detailed = s.notificationPrivacy === "detailed";
     const r = roles(state);
     const missed = missedAgreement(state, now);
     const since = missed ? agreedSince(state, missed) : Infinity;
     const out = [];
-    for (const t of open) {
-      const dueMs = toMillis(t.due);
-      if (!Number.isFinite(dueMs) || dueMs + MISS_GRACE_MS <= now) continue;
-      // Handed in and waiting to be checked: no more nudges for it.
-      if (pendingSubmission(state, t.id)) continue;
-      const proof = needsProof(t);
-      const who = missTarget(state, t);
+    // One thing to be reminded of: a task, or a routine's steps for one day.
+    const remind = (u) => {
+      const dueMs = u.dueMs;
+      if (!Number.isFinite(dueMs) || dueMs + MISS_GRACE_MS <= now) return;
       // The person doing the task gets the countdown; an owner gets a single reminder when the pup's task is due.
-      const forOther = r.mode === "owner-pup" && who !== state.deviceId;
+      const forOther = r.mode === "owner-pup" && u.who !== state.deviceId;
       const offsets = forOther ? [0] : s.countdown ? COUNTDOWN.concat(lead > 60 ? [lead] : []) : [lead];
       const seen = new Set();
       for (const off of offsets) {
@@ -991,31 +1248,77 @@
         if (at === null || at <= now || seen.has(at)) continue;
         seen.add(at);
         const minutesBefore = Math.round((dueMs - at) / 60000);
-        const who2 = forOther ? memberNameOf(state, who) : "";
+        const who2 = forOther ? memberNameOf(state, u.who) : "";
         out.push({
-          id: off === 0 || !s.countdown ? t.id : `${t.id}_${off}`, task: t.id,
-          // A "Done" button can't hand in proof, so such reminders don't get one.
-          ...(proof ? { proof: true } : {}),
+          id: off === 0 || !s.countdown ? u.id : `${u.id}_${off}`, task: u.id,
+          // A "Done" button can't hand in proof (or tick a whole routine), so such reminders don't get one.
+          ...(u.proof ? { proof: true } : {}),
           at,
-          title: detailed ? t.title : "Pup Tracker",
+          title: detailed ? u.title : "Pup Tracker",
           text: detailed
-            ? (minutesBefore > 0 ? `Due ${describeLead(minutesBefore)}` : forOther ? `Due now for ${memberNameOf(state, who)}` : "Due now")
-            : `${forOther ? `${who2} has` : "You have"} a task due ${minutesBefore > 0 ? describeLead(minutesBefore) : "now"} 🐾`
+            ? (minutesBefore > 0 ? `${u.what ? u.what + ", due" : "Due"} ${describeLead(minutesBefore)}` : forOther ? `Due now for ${memberNameOf(state, u.who)}` : u.what ? `${u.what}, due now` : "Due now")
+            : `${forOther ? `${who2} has` : "You have"} ${u.generic || "a task"} due ${minutesBefore > 0 ? describeLead(minutesBefore) : "now"} 🐾`
         });
       }
       // With a missed-task agreement: say so a minute after the deadline (the app records it when it next runs).
-      if (missed && who && dueMs >= since && !missExcused(state, who, dueMs + MISS_GRACE_MS, now) && !handedInOnTime(state, t)) {
-        const pts = missed.points;
+      if (missed && u.who && dueMs >= since && !missExcused(state, u.who, dueMs + MISS_GRACE_MS, now) && !u.handedIn) {
+        const pts = missed.points * (u.count || 1);
         out.push({
-          id: `${t.id}_miss`, task: t.id, kind: "missed", at: dueMs + MISS_GRACE_MS,
-          title: detailed ? `⏰ Missed: ${t.title}` : "Pup Tracker",
-          text: forOther ? `${memberNameOf(state, who)} missed a task${pts ? ` (−${pts} pts)` : ""}.` : `A task was missed${pts ? `: −${pts} pts` : ""}. It's locked now.`
+          id: `${u.id}_miss`, task: u.id, kind: "missed", at: dueMs + MISS_GRACE_MS,
+          title: detailed ? `⏰ Missed: ${u.title}` : "Pup Tracker",
+          text: forOther ? `${memberNameOf(state, u.who)} missed ${u.count ? "routine steps" : "a task"}${pts ? ` (−${pts} pts)` : ""}.` : `${u.count ? "Routine steps were" : "A task was"} missed${pts ? `: −${pts} pts` : ""}. ${u.count ? "They're" : "It's"} locked now.`
+        });
+      }
+    };
+    for (const t of open) {
+      // Handed in and waiting to be checked: no more nudges for it.
+      if (pendingSubmission(state, t.id)) continue;
+      remind({ id: t.id, dueMs: toMillis(t.due), proof: needsProof(t), who: missTarget(state, t), title: t.title, handedIn: handedInOnTime(state, t) });
+    }
+    // Routine steps: one countdown per routine and day, not one per step.
+    for (const rt of state.routines || []) {
+      if (rt.deleted) continue;
+      const days = new Map();
+      for (const t of state.tasks) {
+        if (t.deleted || t.routineId !== rt.id || folded.done.has(t.id) || folded.failed.has(t.id) || pendingSubmission(state, t.id)) continue;
+        const k = String(t.due).slice(0, 10);
+        if (!days.has(k)) days.set(k, []);
+        days.get(k).push(t);
+      }
+      for (const [key, list] of days) {
+        const left = list.length;
+        const late = list.filter((t) => !handedInOnTime(state, t)).length;
+        remind({
+          id: `rt-${rt.id.slice(3)}-${key.replace(/-/g, "")}`, dueMs: toMillis(list[0].due), proof: true, who: missTarget(state, list[0]),
+          title: `${rt.emoji} ${rt.title}`, what: `${left} step${left === 1 ? "" : "s"} left`, generic: "a routine", count: late, handedIn: !late
         });
       }
     }
+    out.push(...letterReminders(state, now, detailed));
+    const review = reviewReminder(state, now);
+    if (review) out.push(review);
     out.sort((a, b) => a.at - b.at);
     const checkin = checkinReminder(state, now);
     return checkin ? [checkin, ...out.slice(0, LIMITS.reminders - 1)] : out.slice(0, LIMITS.reminders);
+  }
+
+  /**
+   * Notification ids that should stay on screen (and keep their snoozes): open tasks, a routine's day with steps
+   * still to do, letters to this person not opened yet, and the agreement review while it's due.
+   */
+  function activeNoticeIds(state, now) {
+    const { open, folded } = visibleTasks(state);
+    const ids = open.map((t) => t.id);
+    const groups = new Set();
+    for (const t of state.tasks) {
+      if (t.deleted || !t.routineId || folded.done.has(t.id) || folded.failed.has(t.id)) continue;
+      groups.add(`rt-${t.routineId.slice(3)}-${String(t.due).slice(0, 10).replace(/-/g, "")}`);
+    }
+    ids.push(...groups);
+    for (const l of state.letters || []) if (!l.deleted && l.to === state.deviceId && !l.openedAt) ids.push("lt-" + l.id.slice(3));
+    const due = nextReviewAt(state, state.deviceId);
+    if (due) ids.push("review-" + dateKey(new Date(due)).replace(/-/g, ""));
+    return ids;
   }
 
   function memberNameOf(state, id) {
@@ -1115,7 +1418,9 @@
 
   function badges(state, now, who) {
     const s = summary(state, now, who);
-    return BADGES.map((b) => ({ id: b.id, emoji: b.emoji, name: b.name, hint: b.hint, earned: !!b.test(s) }));
+    const trophies = (state.goals || []).filter((g) => !g.deleted && goalFinished(g))
+      .map((g) => ({ id: "goal-" + g.id, emoji: g.emoji, name: g.title, hint: "Training goal reached", earned: true, goal: true }));
+    return BADGES.map((b) => ({ id: b.id, emoji: b.emoji, name: b.name, hint: b.hint, earned: !!b.test(s) })).concat(trophies);
   }
 
   // ------------------------------------------------------------ check-ins (traffic light)
@@ -1352,9 +1657,29 @@
       add("c:" + c.id, c.at, "checkin", c.color === "red" ? `🔴 ${name} called red` : `🟡 ${name} checked in yellow`, c.color === "red" ? "Please check in gently." : "");
     }
     for (const t of state.tasks || []) {
-      if (t.deleted || t.assignee !== toId || t.updatedBy !== me) continue;
+      if (t.deleted || t.routineId || t.assignee !== toId || t.updatedBy !== me) continue;
       if ((state.tasks || []).some((o) => o.seriesId === t.seriesId && o.createdAt < t.createdAt)) continue; // only a new task, not its next repeat
       add("t:" + t.id, t.createdAt, "task", `🐾 New task from ${name}`, t.title);
+    }
+    const r = roles(state);
+    for (const rt of state.routines || []) {
+      if (!rt.deleted && rt.createdBy === me && r.mode === "owner-pup" && r.pup === toId) add("rt:" + rt.id, rt.createdAt, "task", `${rt.emoji} New routine from ${name}`, rt.title);
+    }
+    for (const e of state.ledger || []) {
+      if (e.id.startsWith("l-rb-") && e.by === me && forOf(e) === toId) add("rb:" + e.id, e.at, "note", "🔥 Streak bonus!", `${String(e.title || "").replace(/^🔥\s*/, "")} (+${e.points} pts)`);
+    }
+    for (const g of state.goals || []) {
+      if (g.deleted || r.mode !== "owner-pup" || r.pup !== toId) continue;
+      for (const st of g.stages) {
+        if (!st.doneAt || st.doneBy !== me) continue;
+        const last = st === g.stages[g.stages.length - 1];
+        add(`gs:${g.id}:${st.id}:${st.round}`, st.doneAt, "note", last && goalFinished(g) ? `🏆 Goal reached: ${g.title}` : `${g.emoji} ${name} marked a stage done`, `${st.title}${st.points ? ` (+${st.points} pts)` : ""}`);
+      }
+    }
+    for (const l of state.letters || []) {
+      if (l.deleted) continue;
+      if (l.by === me && l.to === toId && !l.openedAt) add("lt:" + l.id, l.at, "note", `💌 ${name} sealed a letter for you`, l.title ? `“${l.title}”. It stays sealed until it's time.` : "It stays sealed until it's time.");
+      if (l.to === me && l.by === toId && l.openedAt) add("lo:" + l.id, l.openedAt, "note", `💌 ${name} opened your letter`, l.title);
     }
     for (const a of state.agreements || []) {
       if (a.deleted || !SHARED_KINDS.includes(a.kind) || a.updatedBy !== me) continue;
@@ -1474,7 +1799,268 @@
   /** Wording is last-writer-wins; each person's agreement is kept separately (latest decision wins). */
   function mergeAgreement(a, b) {
     const w = newer(a, b);
-    return { ...w, consents: mergeConsents(a.consents, b.consents) };
+    const reviews = mergeReviews(a.reviews, b.reviews);
+    return { ...w, consents: mergeConsents(a.consents, b.consents), ...(Object.keys(reviews).length ? { reviews } : {}) };
+  }
+
+  // ------------------------------------------------------------ agreement reviews (every few months, together)
+
+  function defaultReviewPlan() { return { months: 3, updatedAt: 0, updatedBy: "" }; }
+
+  /** How often to look over the agreements together. Either person may change it. */
+  function setReviewPlan(state, months, ctx) {
+    const m = Number(months);
+    if (!REVIEW_MONTHS.includes(m)) return { ok: false };
+    const prev = state.reviewPlan || defaultReviewPlan();
+    state.reviewPlan = { months: m, updatedAt: Math.max(ctx.now, prev.updatedAt + 1), updatedBy: ctx.by };
+    return { ok: true };
+  }
+
+  /**
+   * When `who` last looked at an agreement: agreeing to (or acknowledging) its current wording, or keeping it
+   * in a review. Only agreements they currently agree to are reviewed: waiting or withdrawn ones need a
+   * different answer first. Returns 0 when it isn't theirs to review.
+   */
+  function lastReviewed(state, a, who) {
+    const c = a.consents && a.consents[who];
+    if (a.deleted || !c || c.v !== a.updatedAt || !c.yes) return 0;
+    return Math.max(c.at, (a.reviews && a.reviews[who]) || 0);
+  }
+
+  function reviewEvery(state) {
+    const p = state.reviewPlan || defaultReviewPlan();
+    return REVIEW_MONTHS.includes(p.months) ? p.months * MONTH_MS : 0;
+  }
+
+  /** Agreements `who` should look over again now (oldest first). Empty when reviews are off. */
+  function agreementsToReview(state, who, now) {
+    const every = reviewEvery(state);
+    if (!every) return [];
+    return (state.agreements || []).map((a) => ({ a, last: lastReviewed(state, a, who) }))
+      .filter((x) => x.last && x.last + every <= now).sort((x, y) => x.last - y.last).map((x) => x.a);
+  }
+
+  /** When the next review falls due for `who` (ms), or 0. */
+  function nextReviewAt(state, who) {
+    const every = reviewEvery(state);
+    if (!every) return 0;
+    const lasts = (state.agreements || []).map((a) => lastReviewed(state, a, who)).filter(Boolean);
+    return lasts.length ? Math.min(...lasts) + every : 0;
+  }
+
+  /** "Still happy with this": marks it reviewed by this person. The wording (and so everyone's agreement) stays. */
+  function keepAgreement(state, id, ctx) {
+    const a = (state.agreements || []).find((x) => x.id === id && !x.deleted);
+    if (!a || !lastReviewed(state, a, ctx.by)) return { ok: false };
+    a.reviews = { ...(a.reviews || {}), [ctx.by]: Math.max(ctx.now, ((a.reviews || {})[ctx.by] || 0) + 1) };
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "agreement-kept", ref: a.id, text: a.title });
+    return { ok: true };
+  }
+
+  function reviewReminder(state, now) {
+    if (!state.settings.notifications || state.settings.paused) return null;
+    const at = nextReviewAt(state, state.deviceId);
+    if (!at || at <= now) return null;
+    return { id: "review-" + dateKey(new Date(at)).replace(/-/g, ""), kind: "info", at, title: "Pup Tracker", text: "📜 Time to look over your agreements together" };
+  }
+
+  function mergeReviews(x, y) {
+    const out = { ...(x || {}) };
+    for (const [id, at] of Object.entries(y || {})) if (!(out[id] >= at)) out[id] = at;
+    return out;
+  }
+
+  // ------------------------------------------------------------ training goals (stages to work through)
+
+  function validateGoalInput(input, opts) {
+    const strict = !!(opts && opts.strict);
+    const errors = [];
+    const i = input || {};
+    const title = cleanText(i.title, LIMITS.goalTitle);
+    if (!title) errors.push({ field: "title", message: "Give the goal a name." });
+    if (strict && (typeof i.title !== "string" || i.title.length > LIMITS.goalTitle)) errors.push({ field: "title", message: "Name is too long." });
+    const emoji = cleanText(i.emoji || "🎯", 8) || "🎯";
+    if (strict && i.details !== undefined && (typeof i.details !== "string" || i.details.length > LIMITS.goalDetails)) errors.push({ field: "details", message: "Too long." });
+    const details = cleanText(i.details, LIMITS.goalDetails);
+    const raw = Array.isArray(i.stages) ? i.stages : [];
+    if (!raw.length) errors.push({ field: "stages", message: "Add at least one stage." });
+    if (raw.length > LIMITS.goalStages) errors.push({ field: "stages", message: `Up to ${LIMITS.goalStages} stages.` });
+    const stages = [], seen = new Set();
+    raw.slice(0, LIMITS.goalStages).forEach((x, n) => {
+      const st = isObj(x) ? x : {};
+      const t = cleanText(st.title, LIMITS.title);
+      if (!t) { errors.push({ field: "stages", message: `Stage ${n + 1} needs a name.` }); return; }
+      let id = typeof st.id === "string" && PART_ID_RE.test(st.id) ? st.id : "";
+      if (strict && (!id || seen.has(id))) errors.push({ field: "stages", message: "Invalid stage id." });
+      while (!id || seen.has(id)) id = partId("s");
+      seen.add(id);
+      let points = Number(st.points);
+      if (strict && (!Number.isInteger(points) || points < 0 || points > LIMITS.pointsMax)) errors.push({ field: "stages", message: `Points must be 0–${LIMITS.pointsMax}.` });
+      points = clampInt(points, 0, LIMITS.pointsMax, 0);
+      const doneAt = Number.isFinite(st.doneAt) && st.doneAt > 0 ? st.doneAt : 0;
+      const doneBy = doneAt && typeof st.doneBy === "string" && ID_RE.test(st.doneBy) ? st.doneBy : "";
+      const round = clampInt(st.round, 0, 1000, 0);
+      if (strict && (st.doneAt !== 0 && !doneAt || (doneAt && !doneBy) || !Number.isInteger(st.round))) errors.push({ field: "stages", message: "Invalid stage." });
+      stages.push({ id, title: t, points, doneAt, doneBy, round });
+    });
+    return { ok: errors.length === 0, errors, value: { title, emoji, details, stages } };
+  }
+
+  function findGoal(state, id) { return (state.goals || []).find((g) => g.id === id && !g.deleted) || null; }
+  function goalFinished(g) { return !!g && g.stages.length > 0 && g.stages.every((s) => s.doneAt); }
+
+  /** Who marks stages done: the owner in owner/pup mode; otherwise anyone. */
+  function canMarkGoal(state, by) { const r = roles(state); return r.mode !== "owner-pup" || r.owner === by; }
+
+  /**
+   * Add or change a goal. Stages already done stay as they are (first, in order); the stages given are the
+   * ones still to do, so editing can rename, reorder, add or remove only those.
+   */
+  function saveGoal(state, id, input, ctx) {
+    if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
+    const i = input || {};
+    let g = id ? findGoal(state, id) : null;
+    if (id && !g) return { ok: false, errors: [{ field: "title", message: "Goal not found." }] };
+    const done = g ? g.stages.filter((s) => s.doneAt) : [];
+    const doneIds = new Set(done.map((s) => s.id));
+    const todo = (Array.isArray(i.stages) ? i.stages : []).filter((s) => !(isObj(s) && doneIds.has(s.id)))
+      .map((s) => { const old = g && isObj(s) && g.stages.find((o) => o.id === s.id); return { ...(isObj(s) ? s : {}), round: old ? old.round : 0, doneAt: 0, doneBy: "" }; });
+    const v = validateGoalInput({ ...i, stages: done.concat(todo) });
+    if (!v.ok) return { ok: false, errors: v.errors };
+    state.goals = state.goals || [];
+    if (!g) {
+      if (state.goals.filter((x) => !x.deleted).length >= LIMITS.goals) return { ok: false, errors: [{ field: "title", message: "Too many goals." }] };
+      g = { id: newId("gl"), createdAt: ctx.now, createdBy: ctx.by, deleted: false };
+      state.goals.push(g);
+    }
+    Object.assign(g, v.value, { updatedAt: Math.max(ctx.now, (g.updatedAt || 0) + 1), updatedBy: ctx.by });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: id ? "goal-edited" : "goal-added", ref: g.id, text: g.title });
+    return { ok: true, goal: g };
+  }
+
+  function deleteGoal(state, id, ctx) {
+    if (!canManage(state, ctx.by)) return { ok: false };
+    const g = findGoal(state, id);
+    if (!g) return { ok: false };
+    Object.assign(g, { deleted: true, updatedAt: Math.max(ctx.now, g.updatedAt + 1), updatedBy: ctx.by });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "goal-deleted", ref: id, text: g.title });
+    return { ok: true };
+  }
+
+  const stageKey = (g, s) => `${g.id.slice(3)}-${s.id}-${s.round}`;
+
+  /** Mark the next stage done: its points go to the pup (or whoever marks it, as equals). */
+  function markStage(state, goalId, ctx) {
+    const g = findGoal(state, goalId);
+    if (!g) return { ok: false, reason: "That goal is gone." };
+    if (!canMarkGoal(state, ctx.by)) return { ok: false, reason: "Your owner marks stages done." };
+    const stage = g.stages.find((s) => !s.doneAt);
+    if (!stage) return { ok: false, reason: "Every stage is done already." };
+    stage.doneAt = ctx.now; stage.doneBy = ctx.by;
+    g.updatedAt = Math.max(ctx.now, g.updatedAt + 1); g.updatedBy = ctx.by;
+    const who = earnerFor(state, ctx.by);
+    const id = "l-gs-" + stageKey(g, stage);
+    if (stage.points && !state.ledger.some((e) => e.id === id)) {
+      state.ledger.push({ id, type: "adjust", points: stage.points, at: ctx.now, by: ctx.by, for: who, title: cleanText(`${g.emoji} ${stage.title}`, 140) });
+    }
+    const finished = goalFinished(g);
+    addActivity(state, { at: ctx.now, by: ctx.by, type: finished ? "goal-finished" : "goal-stage", ref: g.id, text: finished ? g.title : `${g.title}: ${stage.title}` });
+    return { ok: true, stage, points: stage.points, finished, goal: g };
+  }
+
+  /** Undo the last stage marked done (its points come off again). */
+  function undoStage(state, goalId, ctx) {
+    const g = findGoal(state, goalId);
+    if (!g || !canMarkGoal(state, ctx.by)) return { ok: false };
+    const stage = g.stages.filter((s) => s.doneAt).pop();
+    if (!stage) return { ok: false };
+    const given = state.ledger.find((e) => e.id === "l-gs-" + stageKey(g, stage));
+    if (given) state.ledger.push({ id: "l-gu-" + stageKey(g, stage), type: "adjust", points: -given.points, at: Math.max(ctx.now, given.at), by: ctx.by, for: forOf(given), title: cleanText(`Undone: ${stage.title}`, 140) });
+    stage.doneAt = 0; stage.doneBy = ""; stage.round++;
+    g.updatedAt = Math.max(ctx.now, g.updatedAt + 1); g.updatedBy = ctx.by;
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "goal-undone", ref: g.id, text: `${g.title}: ${stage.title}` });
+    return { ok: true };
+  }
+
+  // ------------------------------------------------------------ sealed letters
+
+  /** A letter that stays sealed until a date and time, or until a training goal is finished. */
+  function validateLetterInput(input, opts) {
+    const strict = !!(opts && opts.strict);
+    const errors = [];
+    const i = input || {};
+    const title = cleanText(i.title, LIMITS.letterTitle);
+    if (strict && (typeof i.title !== "string" || i.title.length > LIMITS.letterTitle)) errors.push({ field: "title", message: "Too long." });
+    const body = cleanText(i.body, LIMITS.letterBody);
+    if (strict ? typeof i.body !== "string" || i.body.length > LIMITS.letterBody : !body) errors.push({ field: "body", message: "Write your letter first." });
+    if (!strict && String(i.body || "").length > LIMITS.letterBody) errors.push({ field: "body", message: `Up to ${LIMITS.letterBody} characters.` });
+    const opensAt = i.opensAt ? String(i.opensAt) : "";
+    const goalId = i.goalId ? String(i.goalId) : "";
+    if (opensAt && !parseLocal(opensAt)) errors.push({ field: "opensAt", message: "Choose a valid date and time." });
+    if (goalId && !ID_RE.test(goalId)) errors.push({ field: "goalId", message: "Choose a goal." });
+    if (!opensAt && !goalId) errors.push({ field: "opensAt", message: "Choose when it can be opened." });
+    if (opensAt && goalId) errors.push({ field: "opensAt", message: "Choose a date or a goal, not both." });
+    return { ok: errors.length === 0, errors, value: { title, body, opensAt, goalId } };
+  }
+
+  function findLetter(state, id) { return (state.letters || []).find((l) => l.id === id && !l.deleted) || null; }
+
+  /** Write (or, while still sealed, change) a letter for the partner, or for yourself when not paired. */
+  function saveLetter(state, id, input, ctx) {
+    const v = validateLetterInput(input);
+    if (!v.ok) return { ok: false, errors: v.errors };
+    if (v.value.goalId && !findGoal(state, v.value.goalId)) return { ok: false, errors: [{ field: "goalId", message: "Choose a goal." }] };
+    state.letters = state.letters || [];
+    let l = id ? findLetter(state, id) : null;
+    if (id && (!l || l.by !== ctx.by)) return { ok: false, errors: [{ field: "body", message: "Only the writer can change a letter." }] };
+    if (l && l.openedAt) return { ok: false, errors: [{ field: "body", message: "It's been opened, so it can't be changed." }] };
+    if (!l) {
+      if (state.letters.filter((x) => !x.deleted && x.by === ctx.by && !x.openedAt).length >= LIMITS.sealedLetters) return { ok: false, errors: [{ field: "body", message: "That's a lot of sealed letters. Let some be opened first." }] };
+      l = { id: newId("lt"), at: ctx.now, by: ctx.by, to: state.partner ? state.partner.deviceId : ctx.by, openedAt: 0, deleted: false };
+      state.letters.push(l);
+    }
+    Object.assign(l, v.value, { updatedAt: Math.max(ctx.now, (l.updatedAt || 0) + 1), updatedBy: ctx.by });
+    state.letters = trimNewest(state.letters, LIMITS.letters);
+    addActivity(state, { at: ctx.now, by: ctx.by, type: id ? "letter-edited" : "letter-sealed", ref: l.id, text: l.title });
+    return { ok: true, letter: l };
+  }
+
+  /** Whether a letter may be opened now. A letter waiting for a goal opens if that goal was removed. */
+  function letterReady(state, l, now) {
+    if (l.opensAt) return toMillis(l.opensAt) <= now;
+    const g = (state.goals || []).find((x) => x.id === l.goalId);
+    return !g || g.deleted || goalFinished(g);
+  }
+
+  function openLetter(state, id, ctx) {
+    const l = findLetter(state, id);
+    if (!l || l.to !== ctx.by || l.openedAt) return { ok: false };
+    if (!letterReady(state, l, ctx.now)) return { ok: false, reason: "Not yet: it's still sealed." };
+    l.openedAt = ctx.now;
+    l.updatedAt = Math.max(ctx.now, l.updatedAt + 1); l.updatedBy = ctx.by;
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "letter-opened", ref: l.id, text: l.title });
+    return { ok: true, letter: l };
+  }
+
+  /** The writer can remove a letter any time; the reader once they've opened it. */
+  function deleteLetter(state, id, ctx) {
+    const l = findLetter(state, id);
+    if (!l || !(l.by === ctx.by || (l.to === ctx.by && l.openedAt))) return { ok: false };
+    Object.assign(l, { deleted: true, body: "", updatedAt: Math.max(ctx.now, l.updatedAt + 1), updatedBy: ctx.by });
+    return { ok: true };
+  }
+
+  /** A reminder when a letter to this person can be opened. */
+  function letterReminders(state, now, detailed) {
+    const out = [];
+    for (const l of state.letters || []) {
+      if (l.deleted || l.to !== state.deviceId || l.openedAt || !l.opensAt) continue;
+      const at = toMillis(l.opensAt);
+      if (!(at > now)) continue;
+      const from = l.by === state.deviceId ? "you" : memberNameOf(state, l.by);
+      out.push({ id: "lt-" + l.id.slice(3), kind: "info", at, title: detailed ? "💌 A sealed letter" : "Pup Tracker", text: `A letter from ${from} can be opened now 💌` });
+    }
+    return out;
   }
 
   // ------------------------------------------------------------ consequences (agreed in advance)
@@ -1719,6 +2305,7 @@
     if (typeof t.updatedBy !== "string" || t.updatedBy.length > LIMITS.idLength) fail(errors, `${path}.updatedBy`, "invalid");
     if (typeof t.deleted !== "boolean") fail(errors, `${path}.deleted`, "must be true/false");
     if (t.assignee !== undefined && (typeof t.assignee !== "string" || (t.assignee && !ID_RE.test(t.assignee)))) fail(errors, `${path}.assignee`, "invalid");
+    if (t.routineId !== undefined && (typeof t.routineId !== "string" || !ID_RE.test(t.routineId))) fail(errors, `${path}.routineId`, "invalid");
     return v.value;
   }
 
@@ -1746,7 +2333,7 @@
 
   function cleanTask(t) {
     const v = validateTaskInput(t, { strict: true }).value;
-    return { id: t.id, ...v, ...(t.assignee ? { assignee: t.assignee } : {}), seriesId: t.seriesId, createdAt: t.createdAt, updatedAt: t.updatedAt, updatedBy: t.updatedBy, deleted: t.deleted };
+    return { id: t.id, ...v, ...(t.assignee ? { assignee: t.assignee } : {}), ...(t.routineId ? { routineId: t.routineId } : {}), seriesId: t.seriesId, createdAt: t.createdAt, updatedAt: t.updatedAt, updatedBy: t.updatedBy, deleted: t.deleted };
   }
 
   function validateLedgerEntry(e, path, errors) {
@@ -1835,12 +2422,60 @@
     if (typeof a.createdBy !== "string") fail(errors, `${path}.createdBy`, "invalid");
     validateAgreementInput(a, { strict: true }).errors.forEach((e) => fail(errors, `${path}.${e.field}`, e.message));
     validateConsents(a.consents, `${path}.consents`, errors);
+    if (a.reviews !== undefined) {
+      if (!isObj(a.reviews) || Object.keys(a.reviews).length > 8) fail(errors, `${path}.reviews`, "invalid");
+      else for (const [id, at] of Object.entries(a.reviews)) if (!ID_RE.test(id) || !Number.isFinite(at) || at < 0) fail(errors, `${path}.reviews`, "invalid");
+    }
   }
 
   function cleanAgreement(a) {
     const consents = {};
     for (const [id, c] of Object.entries(a.consents)) consents[id] = { v: c.v, yes: c.yes, at: c.at };
-    return { id: a.id, ...validateAgreementInput(a, { strict: true }).value, createdAt: a.createdAt, createdBy: a.createdBy, updatedAt: a.updatedAt, updatedBy: String(a.updatedBy || a.createdBy), deleted: a.deleted, consents };
+    const reviews = isObj(a.reviews) ? { ...a.reviews } : null;
+    return { id: a.id, ...validateAgreementInput(a, { strict: true }).value, createdAt: a.createdAt, createdBy: a.createdBy, updatedAt: a.updatedAt, updatedBy: String(a.updatedBy || a.createdBy), deleted: a.deleted, consents, ...(reviews && Object.keys(reviews).length ? { reviews } : {}) };
+  }
+
+  function validateRoutineRecord(r, path, errors) {
+    if (!isObj(r)) return fail(errors, path, "must be an object");
+    validateMeta(r, path, errors, ["createdAt", "updatedAt"]);
+    if (typeof r.createdBy !== "string") fail(errors, `${path}.createdBy`, "invalid");
+    if (!parseDateKey(r.start)) fail(errors, `${path}.start`, "invalid date");
+    validateRoutineInput(r, { strict: true }).errors.forEach((e) => fail(errors, `${path}.${e.field}`, e.message));
+  }
+
+  function cleanRoutine(r) {
+    return { id: r.id, ...validateRoutineInput(r, { strict: true }).value, start: r.start, createdAt: r.createdAt, createdBy: r.createdBy, updatedAt: r.updatedAt, updatedBy: String(r.updatedBy || r.createdBy), deleted: r.deleted };
+  }
+
+  function validateGoalRecord(g, path, errors) {
+    if (!isObj(g)) return fail(errors, path, "must be an object");
+    validateMeta(g, path, errors, ["createdAt", "updatedAt"]);
+    if (typeof g.createdBy !== "string") fail(errors, `${path}.createdBy`, "invalid");
+    validateGoalInput(g, { strict: true }).errors.forEach((e) => fail(errors, `${path}.${e.field}`, e.message));
+  }
+
+  function cleanGoal(g) {
+    return { id: g.id, ...validateGoalInput(g, { strict: true }).value, createdAt: g.createdAt, createdBy: g.createdBy, updatedAt: g.updatedAt, updatedBy: String(g.updatedBy || g.createdBy), deleted: g.deleted };
+  }
+
+  function validateLetterRecord(l, path, errors) {
+    if (!isObj(l)) return fail(errors, path, "must be an object");
+    validateMeta(l, path, errors, ["at", "updatedAt", "openedAt"]);
+    for (const k of ["by", "to"]) if (typeof l[k] !== "string" || !ID_RE.test(l[k])) fail(errors, `${path}.${k}`, "invalid");
+    validateLetterInput(l, { strict: true }).errors.forEach((e) => fail(errors, `${path}.${e.field}`, e.message));
+  }
+
+  function cleanLetter(l) {
+    return { id: l.id, at: l.at, by: l.by, to: l.to, ...validateLetterInput(l, { strict: true }).value, openedAt: l.openedAt, updatedAt: l.updatedAt, updatedBy: String(l.updatedBy || l.by), deleted: l.deleted };
+  }
+
+  function cleanReviewPlan(p, errors, path) {
+    if (p === undefined) return defaultReviewPlan();
+    if (!isObj(p) || !REVIEW_MONTHS.includes(p.months) || !Number.isFinite(p.updatedAt) || p.updatedAt < 0 || typeof p.updatedBy !== "string" || p.updatedBy.length > LIMITS.idLength) {
+      fail(errors, path, "invalid");
+      return defaultReviewPlan();
+    }
+    return { months: p.months, updatedAt: p.updatedAt, updatedBy: p.updatedBy };
   }
 
   function validateConsequenceRecord(q, path, errors) {
@@ -1933,11 +2568,15 @@
     if (!isObj(d)) return { ok: false, errors: ["data: must be an object"] };
     for (const k of ["tasks", "ledger", "rewards"]) if (!Array.isArray(d[k])) fail(errors, k, "must be a list");
     // activity, checkins, notes and agreements are optional so older backups and partners still work.
-    for (const k of ["activity", "checkins", "notes", "agreements", "consequences", "requests", "submissions"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
+    for (const k of ["activity", "checkins", "notes", "agreements", "consequences", "requests", "submissions", "routines", "goals", "letters"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
     if (errors.length) return { ok: false, errors };
     const checkins = d.checkins || [], notes = d.notes || [], agreements = d.agreements || [], consequences = d.consequences || [], requests = d.requests || [];
     const submissions = d.submissions || [];
+    const routines = d.routines || [], goals = d.goals || [], letters = d.letters || [];
     if (submissions.length > LIMITS.submissions * 2) fail(errors, "submissions", "too many entries");
+    if (routines.length > LIMITS.routines * 5) fail(errors, "routines", "too many entries");
+    if (goals.length > LIMITS.goals * 5) fail(errors, "goals", "too many entries");
+    if (letters.length > LIMITS.letters * 2) fail(errors, "letters", "too many entries");
     if (checkins.length > LIMITS.checkins * 2) fail(errors, "checkins", "too many entries");
     if (notes.length > LIMITS.notes * 2) fail(errors, "notes", "too many entries");
     if (agreements.length > LIMITS.agreements * 5) fail(errors, "agreements", "too many entries");
@@ -1953,6 +2592,11 @@
     checkUnique(requests, "requests", errors);
     submissions.forEach((x, i) => validateSubmissionRecord(x, `submissions[${i}]`, errors));
     checkUnique(submissions, "submissions", errors);
+    routines.forEach((r, i) => validateRoutineRecord(r, `routines[${i}]`, errors));
+    goals.forEach((g, i) => validateGoalRecord(g, `goals[${i}]`, errors));
+    letters.forEach((l, i) => validateLetterRecord(l, `letters[${i}]`, errors));
+    checkUnique(routines, "routines", errors); checkUnique(goals, "goals", errors); checkUnique(letters, "letters", errors);
+    const reviewPlan = cleanReviewPlan(d.reviewPlan, errors, "reviewPlan");
     checkUnique(checkins, "checkins", errors); checkUnique(notes, "notes", errors); checkUnique(agreements, "agreements", errors);
     if (d.tasks.length > LIMITS.tasks) fail(errors, "tasks", "too many tasks");
     if (d.ledger.length > LIMITS.ledger) fail(errors, "ledger", "too many entries");
@@ -1977,7 +2621,11 @@
         agreements: agreements.map(cleanAgreement),
         consequences: trimNewest(consequences.map(cleanConsequence), LIMITS.consequences),
         requests: trimNewest(requests.map(cleanRequest), LIMITS.requests),
-        submissions: trimNewest(submissions.map(cleanSubmission), LIMITS.submissions)
+        submissions: trimNewest(submissions.map(cleanSubmission), LIMITS.submissions),
+        routines: routines.map(cleanRoutine),
+        goals: goals.map(cleanGoal),
+        letters: trimNewest(letters.map(cleanLetter), LIMITS.letters),
+        reviewPlan
       }
     };
   }
@@ -2040,7 +2688,8 @@
         profile: state.profile, settings: state.settings,
         tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity,
         checkins: state.checkins, notes: state.notes, agreements: state.agreements, consequences: state.consequences,
-        requests: state.requests, submissions: state.submissions || []
+        requests: state.requests, submissions: state.submissions || [],
+        routines: state.routines || [], goals: state.goals || [], letters: state.letters || [], reviewPlan: state.reviewPlan || defaultReviewPlan()
       }
     };
   }
@@ -2053,6 +2702,10 @@
     state.consequences = data.consequences || [];
     state.requests = data.requests || [];
     state.submissions = data.submissions || [];
+    state.routines = data.routines || [];
+    state.goals = data.goals || [];
+    state.letters = data.letters || [];
+    state.reviewPlan = data.reviewPlan || defaultReviewPlan();
     assignLedgerOwners(state);
     touchMember(state, now);
     settleRoles(state, now); // a restored backup can't change a locked role
@@ -2136,7 +2789,8 @@
         tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity, members: state.members,
         // Private check-ins never leave this phone.
         checkins: (state.checkins || []).filter((c) => !c.private), notes: state.notes || [], agreements: state.agreements || [],
-        consequences: state.consequences || [], requests: state.requests || [], submissions: state.submissions || []
+        consequences: state.consequences || [], requests: state.requests || [], submissions: state.submissions || [],
+        routines: state.routines || [], goals: state.goals || [], letters: state.letters || [], reviewPlan: state.reviewPlan || defaultReviewPlan()
       }
     };
   }
@@ -2184,7 +2838,11 @@
     const consequences = trimNewest(mergeById(local.consequences || [], remote.consequences || [], newer), LIMITS.consequences);
     const requests = trimNewest(mergeById(local.requests || [], remote.requests || [], newer), LIMITS.requests);
     const submissions = trimNewest(mergeById(local.submissions || [], remote.submissions || [], newer), LIMITS.submissions);
-    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests, submissions };
+    const routines = mergeById(local.routines || [], remote.routines || [], newer).sort(byCreation);
+    const goals = mergeById(local.goals || [], remote.goals || [], newer).sort(byCreation);
+    const letters = trimNewest(mergeById(local.letters || [], remote.letters || [], newer), LIMITS.letters);
+    const reviewPlan = newer(local.reviewPlan || defaultReviewPlan(), remote.reviewPlan || defaultReviewPlan());
+    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests, submissions, routines, goals, letters, reviewPlan };
   }
 
   /** Validate a partner's sync payload before merging. */
@@ -2213,13 +2871,18 @@
     state.agreements = (merged.agreements || []).map((a) => {
       const local = mine.get(a.id);
       let out = { ...a, consents: { ...a.consents } };
-      if (local && !SHARED_KINDS.includes(local.kind) && local.createdBy === state.deviceId) out = { ...local, consents: { ...a.consents } };
+      if (local && !SHARED_KINDS.includes(local.kind) && local.createdBy === state.deviceId) out = { ...local, consents: { ...a.consents }, ...(a.reviews ? { reviews: { ...a.reviews } } : {}) };
+      if (out.reviews) out.reviews = { ...out.reviews };
       if (local && local.consents && local.consents[state.deviceId]) out.consents[state.deviceId] = { ...local.consents[state.deviceId] };
       return out;
     });
     state.consequences = (merged.consequences || []).map((q) => ({ ...q }));
     state.requests = (merged.requests || []).map((q) => ({ ...q }));
     state.submissions = (merged.submissions || []).map((x) => ({ ...x, photos: x.photos.slice() }));
+    state.routines = (merged.routines || []).map((r) => ({ ...r, days: r.days.slice(), steps: r.steps.map((x) => ({ ...x, proof: x.proof ? { ...x.proof } : null })) }));
+    state.goals = (merged.goals || []).map((g) => ({ ...g, stages: g.stages.map((x) => ({ ...x })) }));
+    state.letters = (merged.letters || []).map((l) => ({ ...l }));
+    state.reviewPlan = { ...(merged.reviewPlan || defaultReviewPlan()) };
     assignLedgerOwners(state);
     // If one phone accepted while the other let it go, make sure the points come back.
     reconcileConsequencePoints(state);
@@ -2259,13 +2922,17 @@
     foldLedger, isDone, visibleTasks,
     validateTaskInput, addTask, updateTask, deleteTask, completeTask, reopenTask,
     validateRewardInput, saveReward, deleteReward, redeemReward,
-    computeReminders, applyQuietHours, describeLead, checkinReminderId,
+    computeReminders, activeNoticeIds, applyQuietHours, describeLead, checkinReminderId,
     validateCheckinInput, addCheckin, deleteCheckin, hasCheckinOn, latestCheckin, checkinHistory, partnerAlert,
     sendNote, deleteNote,
     canGiveConsequence, giveConsequence, respondConsequence, deleteConsequence,
     validateAgreementInput, saveAgreement, respondAgreement, deleteAgreement, agreementStatus, canEditAgreement, consentMembers,
     dailyCounts, streaks, summary, badges,
     validateData, migrateV1, parseBackup, serializeBackup, applyData, loadState, serializeState,
-    syncPayload, mergeShared, validateSyncPayload, applyMerge, applyNativeActions
+    syncPayload, mergeShared, validateSyncPayload, applyMerge, applyNativeActions,
+    STREAK_BONUS, validateRoutineInput, saveRoutine, deleteRoutine, findRoutine, syncRoutineTasks, routineStreak, processRoutines, routineBoard, routinePerson, daysOff,
+    REVIEW_MONTHS, defaultReviewPlan, setReviewPlan, lastReviewed, agreementsToReview, nextReviewAt, keepAgreement,
+    validateGoalInput, saveGoal, deleteGoal, findGoal, goalFinished, canMarkGoal, markStage, undoStage,
+    validateLetterInput, saveLetter, findLetter, letterReady, openLetter, deleteLetter
   };
 });

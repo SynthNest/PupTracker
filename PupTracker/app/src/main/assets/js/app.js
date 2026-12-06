@@ -94,7 +94,7 @@
     if (!native) return;
     const now = Date.now();
     const reminders = C.computeReminders(state, now);
-    const activeTaskIds = C.visibleTasks(state).open.map((t) => t.id);
+    const activeTaskIds = C.activeNoticeIds(state, now);
     // A shown or snoozed check-in reminder stays until today's check-in is done.
     const today = C.dateKey(new Date(now));
     if (!C.hasCheckinOn(state, state.deviceId, today)) activeTaskIds.push(C.checkinReminderId(today));
@@ -405,16 +405,19 @@
       }
     }
     const titleEl = lead.startsWith("<input") ? `<label class="task-title" for="chk-${esc(t.id)}">` : `<span class="task-title"${lead.includes("data-handin") ? ` data-handin="${esc(t.id)}"` : ""}>`;
-    return `<article class="task ${done ? "done" : ""}">
+    // A routine step: its time and routine are shown on the routine card, and it's changed through the routine.
+    const step = !!t.routineId;
+    const when = step ? (earlier ? `<span class="chip-soft">Late</span>` : "") : `${earlier ? `<span class="chip-soft">Earlier</span> ` : ""}${esc(fmtDue(t.due))}${t.note ? " · " + esc(t.note) : ""}`;
+    return `<article class="task ${done ? "done" : ""}${t.routineId ? " step" : ""}">
       ${lead}
       <div class="task-main">
         ${titleEl}${esc(t.title)}${label ? `<span class="task-repeat">${esc(label)}</span>` : ""}${titleEl.startsWith("<label") ? "</label>" : "</span>"}
-        <div class="task-meta">${proofMeta}${earlier ? `<span class="chip-soft">Earlier</span> ` : ""}${esc(fmtDue(t.due))}${t.note ? " · " + esc(t.note) : ""}</div>
+        ${proofMeta || when ? `<div class="task-meta">${proofMeta}${when}</div>` : ""}
       </div>
       <span class="points">+${t.points} pts</span>
-      ${canManage() || proofActions ? `<div class="task-actions">
+      ${(canManage() && !step) || proofActions ? `<div class="task-actions">
         ${proofActions}
-        ${canManage() ? `<button class="task-action" data-edit="${esc(t.id)}" aria-label="Edit ${esc(t.title)}">Edit</button>
+        ${canManage() && !step ? `<button class="task-action" data-edit="${esc(t.id)}" aria-label="Edit ${esc(t.title)}">Edit</button>
         <button class="task-action delete" data-delete="${esc(t.id)}" aria-label="Delete ${esc(t.title)}">×</button>` : ""}
       </div>` : ""}
     </article>`;
@@ -454,6 +457,7 @@
 
   function renderTasks() {
     renderProofPanel();
+    renderRoutines();
     const { open, done, missed, folded } = C.visibleTasks(state);
     const r = R();
     $("#add-task-open").hidden = !canManage();
@@ -549,7 +553,11 @@
     "consequence-cancelled": "let go of the consequence",
     "request-sent": "asked for", "request-approved": "approved", "request-declined": "declined",
     "request-withdrawn": "withdrew the request", "points-deducted": "deducted",
-    "proof-sent": "handed in", "proof-approved": "approved the proof for", "proof-returned": "sent back"
+    "proof-sent": "handed in", "proof-approved": "approved the proof for", "proof-returned": "sent back",
+    "routine-added": "added the routine", "routine-edited": "changed the routine", "routine-deleted": "removed the routine", "streak-bonus": "earned a streak bonus",
+    "goal-added": "set the goal", "goal-edited": "changed the goal", "goal-deleted": "removed the goal", "goal-stage": "marked a stage done:",
+    "goal-finished": "🏆 reached the goal", "goal-undone": "undid a stage:",
+    "letter-sealed": "sealed a letter", "letter-edited": "changed a sealed letter", "letter-opened": "opened a letter", "agreement-kept": "kept, after a review,"
   };
 
   function renderProgress(sum) {
@@ -559,6 +567,7 @@
     $("#stat-open").textContent = sum.open;
     $("#stat-streak").textContent = sum.streak.current;
     $("#stat-best").textContent = sum.streak.best ? `Best: ${sum.streak.best}` : "";
+    renderGoals();
     const max = Math.max(1, ...sum.week.days.map((d) => d.count));
     $("#week-chart").innerHTML = sum.week.days.map((d) => {
       const label = d.date.toLocaleDateString([], { weekday: "short" });
@@ -568,7 +577,7 @@
     $("#week-compare").textContent = `${sum.week.count} completed and ${sum.week.points} points in the last 7 days (the week before: ${sum.lastWeek.count}).`;
     $("#month-summary").textContent = `This month so far: ${sum.month.count} completed, ${sum.month.points} points.`;
     $("#badge-grid").innerHTML = C.badges(state, Date.now(), C.pointsPerson(state)).map((b) =>
-      `<div class="badge ${b.earned ? "earned" : ""}" aria-label="${esc(b.name)}: ${b.earned ? "earned" : "not yet"}. ${esc(b.hint)}"><span aria-hidden="true">${b.emoji}</span><strong>${esc(b.name)}</strong><small>${esc(b.hint)}</small></div>`).join("");
+      `<div class="badge ${b.earned ? "earned" : ""}${b.goal ? " trophy" : ""}" aria-label="${esc(b.name)}: ${b.earned ? "earned" : "not yet"}. ${esc(b.hint)}"><span aria-hidden="true">${b.emoji}</span><strong>${esc(b.name)}</strong><small>${esc(b.hint)}</small></div>`).join("");
     const acts = state.activity.slice(-30).reverse();
     $("#activity-list").innerHTML = acts.length ? acts.map((a) =>
       `<li><span><strong>${esc(memberName(a.by))}</strong> ${esc(ACTIVITY_VERBS[a.type] || a.type)} ${a.text ? `“${esc(a.text)}”` : ""}</span><span class="muted">${esc(fmtWhen(a.at))}</span></li>`).join("")
@@ -602,6 +611,8 @@
     // The sections sit below the home card: bring the chosen one into view (Tasks shows the home card too).
     if (scroll) { if (id === "tasks") window.scrollTo(0, 0); else $("#" + id).scrollIntoView({ block: "start" }); }
     if (id === "settings") refreshSyncStatus();
+    if (id === "connect") renderLetters();
+    if (id === "agreements") renderReviewPlan();
   }
   function openMore() { $("#more-menu").hidden = false; $("#tab-more").setAttribute("aria-expanded", "true"); const f = $("#more-menu .more-item"); if (f) f.focus(); }
   function closeMore() { $("#more-menu").hidden = true; $("#tab-more").setAttribute("aria-expanded", "false"); }
@@ -743,7 +754,7 @@
     }
     if (e.target.checked) {
       const r = C.completeTask(state, id, ctx());
-      if (r.ok) { playSound(); toast(r.next ? `Good job! +${r.points} pts · next one is ready 🐾` : `Good job! +${r.points} pts 🐾`); }
+      if (r.ok) { playSound(); toast(r.next ? `Good job! +${r.points} pts · next one is ready 🐾` : `Good job! +${r.points} pts 🐾`); if (t && t.routineId) setTimeout(checkRoutines, 1800); }
       else if (r.reason === "missed") toast("That task was missed, so it's locked.");
       else if (r.reason === "proof") { openHandIn(id); }
     } else {
@@ -1095,6 +1106,7 @@
     const recent = state.checkins.filter((c) => !c.deleted).sort((a, b) => b.at - a.at).slice(0, 20);
     $("#checkin-list").innerHTML = recent.length ? recent.map((c) => `<li><span>${esc(personName(c.by))}: ${checkinLine(c)}</span><span class="muted">${esc(fmtWhen(c.at))}${c.by === state.deviceId ? ` <button class="task-action delete" data-delete-checkin="${esc(c.id)}" aria-label="Remove this check-in">×</button>` : ""}</span></li>`).join("")
       : `<li class="muted">Check-ins show up here.</li>`;
+    renderLetters();
     const notes = state.notes.filter((n) => !n.deleted).sort((a, b) => b.at - a.at).slice(0, 30);
     $("#note-list").innerHTML = notes.length ? notes.map((n) => `<li><span>${n.clicks ? `<span class="click-chip">🔔${n.clicks > 1 ? ` ×${n.clicks}` : ""}</span>` : `<span aria-hidden="true">${esc(n.emoji)}</span>`} ${n.clicks && !n.text ? "Click!" : esc(n.text)}<br><small class="muted">From ${esc(personName(n.by))}${n.points ? ` · +${n.points} pts` : ""}</small></span><span class="muted">${esc(fmtWhen(n.at))}${n.by === state.deviceId ? ` <button class="task-action delete" data-delete-note="${esc(n.id)}" aria-label="Remove this note">×</button>` : ""}</span></li>`).join("")
       : `<li class="muted">No notes yet. A little praise goes a long way.</li>`;
@@ -1254,6 +1266,8 @@
   function renderAgreements() {
     const now = Date.now();
     renderConsequences(now);
+    renderReviewPlan();
+    if ($("#areview-dialog").open) renderAreview();
     const live = state.agreements.filter((a) => !a.deleted);
     $("#agreement-groups").innerHTML = live.length ? C.AGREEMENT_KINDS.map((k) => {
       const items = live.filter((a) => a.kind === k);
@@ -1830,8 +1844,10 @@
     if (state.partner && v.from !== state.partner.deviceId) return { ok: false, error: "unknown-device" };
     const before = { alert: (C.partnerAlert(state, Date.now()) || {}).id, notes: new Set(state.notes.map((n) => n.id)), consequences: new Set(state.consequences.map((q) => q.id)),
       requests: new Map(state.requests.map((q) => [q.id, q.status])), ledger: new Set(state.ledger.map((x) => x.id)),
-      subs: new Map((state.submissions || []).map((x) => [x.id, x.status])) };
+      subs: new Map((state.submissions || []).map((x) => [x.id, x.status])), letters: new Map((state.letters || []).map((l) => [l.id, l.openedAt])),
+      goals: new Map((state.goals || []).map((g) => [g.id, g.stages.filter((x) => x.doneAt).length])), routines: new Set((state.routines || []).map((r) => r.id)) };
     C.applyMerge(state, C.mergeShared(state, v.data), Date.now());
+    C.processRoutines(state, ctx()); // a new or changed routine: set out its steps here too
     announceIncoming(before, opts || {});
     fetchProofMedia(false);
     if (reviewingId && $("#review-dialog").open) renderReview();
@@ -1871,9 +1887,417 @@
     if (taken.length) { const x = taken[taken.length - 1]; toast(`${x.title} (${x.points} pts)`); return; }
     const given = state.consequences.filter((q) => !q.deleted && q.to === state.deviceId && q.status === "pending" && !before.consequences.has(q.id));
     if (given.length) { playSound("chime"); toast(`⚖️ ${memberName(given[given.length - 1].by)} gave you a consequence. See Agreements.`); return; }
+    const bonus = state.ledger.filter((x) => x.id.startsWith("l-rb-") && x.for === state.deviceId && !before.ledger.has(x.id));
+    if (bonus.length) { const x = bonus[bonus.length - 1]; playSound("chime"); buzz(2); toast(`${x.title}! +${x.points} pts`); return; }
+    const stage = (state.goals || []).filter((g) => !g.deleted && before.goals.has(g.id) && g.stages.filter((x) => x.doneAt).length > before.goals.get(g.id));
+    if (stage.length) {
+      const g = stage[stage.length - 1], s = g.stages.filter((x) => x.doneAt).pop();
+      playSound("chime"); toast(C.goalFinished(g) ? `🏆 Goal reached: ${g.title}!` : `${g.emoji} Stage done: ${s.title}${s.points ? ` (+${s.points} pts)` : ""}`); return;
+    }
+    const sealed = (state.letters || []).filter((l) => !l.deleted && l.to === state.deviceId && l.by !== state.deviceId && !before.letters.has(l.id));
+    if (sealed.length) { playSound("chime"); toast(`💌 ${memberName(sealed[sealed.length - 1].by)} sealed a letter for you. See Check-in.`); return; }
+    const opened = (state.letters || []).filter((l) => !l.deleted && l.by === state.deviceId && l.openedAt && before.letters.has(l.id) && !before.letters.get(l.id));
+    if (opened.length) { toast(`💌 ${memberName(opened[opened.length - 1].to)} opened your letter`); return; }
+    const routine = (state.routines || []).filter((r) => !r.deleted && r.createdBy !== state.deviceId && !before.routines.has(r.id));
+    if (routine.length) { playSound("chime"); toast(`${routine[routine.length - 1].emoji} New routine: ${routine[routine.length - 1].title}`); return; }
     const fresh = state.notes.filter((n) => !n.deleted && n.by !== state.deviceId && !before.notes.has(n.id));
     if (fresh.length) { playSound("chime"); toast(`${fresh[fresh.length - 1].emoji} New note from ${memberName(fresh[fresh.length - 1].by)}`); }
   }
+
+  // ------------------------------------------------------------ routines: a daily checklist with a streak
+
+  const ROUTINE_EMOJI = ["🌅", "🌙", "☀️", "🧹", "💪", "🧘", "🛁", "📚", "🐾", "⭐", "💧", "🦴"];
+  const GOAL_EMOJI = ["🎯", "🦮", "🐾", "🏅", "🎓", "💪", "🧠", "⭐", "🦴", "🌱", "🎀", "🔔"];
+  const STEP_PROOF = [["", "No proof"], ["p1", "📸 1 photo"], ["p2", "📸 2 photos"], ["p3", "📸 3 photos"], ["v", "🎙️ Recording"], ["p1v", "📸 + 🎙️"], ["p2v", "📸 2 + 🎙️"]];
+  $("#routine-emoji").innerHTML = ROUTINE_EMOJI.map((x) => `<option value="${x}">${x}</option>`).join("");
+  $("#goal-emoji").innerHTML = GOAL_EMOJI.map((x) => `<option value="${x}">${x}</option>`).join("");
+  $("#routine-days").innerHTML = WEEKDAYS.map((d, i) => `<label class="chip-check"><input type="checkbox" value="${i}"><span>${d}</span></label>`).join("");
+  let editingRoutineId = null, editingGoalId = null, editingLetterId = null;
+
+  function daysLabel(days) {
+    const k = days.join(",");
+    if (k === "0,1,2,3,4,5,6") return "Every day";
+    if (k === "1,2,3,4,5") return "Weekdays";
+    if (k === "0,6") return "Weekends";
+    return days.map((d) => WEEKDAYS[d]).join(", ");
+  }
+  function fmtTime(hhmm) {
+    const m = C.parseHHMM(hhmm);
+    return m === null ? hhmm : new Date(2000, 0, 1, Math.floor(m / 60), m % 60).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+  function proofCode(p) { return p ? `${p.photos ? "p" + p.photos : ""}${p.voice ? "v" : ""}` : ""; }
+  function proofFromCode(code) {
+    const m = /^(?:p(\d))?(v)?$/.exec(code || "");
+    return m && (m[1] || m[2]) ? { photos: m[1] ? Number(m[1]) : 0, voice: !!m[2] } : null;
+  }
+
+  function routineCard(b) {
+    const r = b.routine, st = b.streak;
+    const next = C.STREAK_BONUS.find(([d]) => st.current < d);
+    let body;
+    if (!r.active) body = `<p class="muted tiny">Resting for now. The streak waits.</p>`;
+    else if (!b.today) body = `<p class="muted tiny">Not today (${esc(daysLabel(r.days))}).</p>`;
+    else if (!b.steps.length) body = `<p class="muted tiny">Today's steps show up here.</p>`;
+    else body = `<div class="task-list">${b.steps.map((t) => (b.folded.failed.has(t.id) ? missedRow(t, b.folded) : taskRow(t, b.folded.done.has(t.id)))).join("")}</div>`;
+    const allDone = b.today && b.steps.length && b.done === b.steps.length;
+    const bonus = r.bonus && next && r.active ? `${next[0] - st.current} more day${next[0] - st.current === 1 ? "" : "s"} for +${r.bonus * next[1]} pts` : "";
+    return `<article class="routine ${allDone ? "complete" : ""}">
+      <div class="routine-head">
+        <span class="routine-emoji" aria-hidden="true">${esc(r.emoji)}</span>
+        <div class="routine-name"><strong>${esc(r.title)}</strong>
+          <div class="task-meta">By ${esc(fmtTime(r.by))} · ${esc(daysLabel(r.days))}${b.today && b.steps.length ? ` · ${b.done}/${b.steps.length} today` : ""}</div></div>
+        <span class="streak-chip" title="Best: ${st.best} days" aria-label="${st.current} days in a row, best ${st.best}">🔥 ${st.current}</span>
+        ${canManage() ? `<button class="task-action" data-edit-routine="${esc(r.id)}" aria-label="Edit ${esc(r.title)}">Edit</button>` : ""}
+      </div>
+      ${body}
+      ${allDone ? `<p class="routine-done">✨ All done today${st.current > 1 ? `: ${st.current} days in a row` : ""}!</p>` : ""}
+      ${bonus ? `<p class="muted tiny">${esc(bonus)}</p>` : ""}
+    </article>`;
+  }
+
+  function renderRoutines() {
+    const board = C.routineBoard(state, Date.now());
+    const panel = $("#routine-panel");
+    panel.hidden = !board.length && !canManage();
+    $("#add-routine-open").hidden = !canManage();
+    if (panel.hidden) return;
+    $("#routine-panel-title").textContent = iAmOwner() ? `${personName(R().pup)}'s routines` : "Routines";
+    $("#routine-list").innerHTML = board.length ? board.map(routineCard).join("")
+      : `<p class="muted tiny">A checklist for each morning or evening, with a streak and bonus points${iAmOwner() ? ` for ${esc(personName(R().pup))}` : ""}.</p>`;
+  }
+
+  function stepRow(s) {
+    const n = $$("#routine-steps .step-row").length + 1;
+    const code = proofCode(s && s.proof);
+    const opts = STEP_PROOF.some(([v]) => v === code) ? STEP_PROOF : STEP_PROOF.concat([[code, C.proofLabel(s.proof)]]);
+    const row = document.createElement("div");
+    row.className = "step-row";
+    if (s && s.id) row.dataset.stepId = s.id;
+    row.innerHTML = `<input class="step-title" maxlength="70" placeholder="Step ${n}" aria-label="Step ${n}" autocomplete="off" value="${esc(s ? s.title : "")}">
+      <input class="step-points" type="number" min="0" max="100" inputmode="numeric" aria-label="Points for step ${n}" value="${s ? s.points : 5}">
+      <select class="step-proof" aria-label="Proof for step ${n}">${opts.map(([v, l]) => `<option value="${v}"${v === code ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>
+      <button type="button" class="task-action delete" data-remove-step aria-label="Remove step ${n}">×</button>`;
+    $("#routine-steps").appendChild(row);
+    $("#routine-add-step").hidden = $$("#routine-steps .step-row").length >= C.LIMITS.routineSteps;
+    return row;
+  }
+
+  function openRoutineDialog(r) {
+    editingRoutineId = r ? r.id : null;
+    clearErrors($("#routine-form"));
+    $("#routine-dialog-title").textContent = r ? "Edit routine" : "Add a routine";
+    $("#save-routine").textContent = r ? "Save changes" : "Add routine";
+    $("#routine-title").value = r ? r.title : "";
+    $("#routine-emoji").value = r && ROUTINE_EMOJI.includes(r.emoji) ? r.emoji : "🌅";
+    const days = r ? r.days : [0, 1, 2, 3, 4, 5, 6];
+    $$("#routine-days input").forEach((x) => { x.checked = days.includes(Number(x.value)); });
+    $("#routine-by").value = r ? r.by : "09:00";
+    $("#routine-steps").innerHTML = "";
+    (r ? r.steps : [null, null]).forEach(stepRow);
+    $("#routine-bonus").value = r ? r.bonus : 10;
+    $("#routine-active").checked = r ? r.active : true;
+    $("#routine-delete").hidden = !r;
+    openDialog($("#routine-dialog"));
+    $("#routine-title").focus();
+  }
+  $("#add-routine-open").addEventListener("click", () => openRoutineDialog(null));
+  $("#routine-add-step").addEventListener("click", () => stepRow(null).querySelector(".step-title").focus());
+  $("#routine-steps").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-remove-step]");
+    if (!b) return;
+    b.closest(".step-row").remove();
+    $("#routine-add-step").hidden = false;
+  });
+  $("#routine-form").addEventListener("submit", (e) => {
+    e.preventDefault(); clearErrors(e.currentTarget);
+    const steps = $$("#routine-steps .step-row").map((row) => ({
+      id: row.dataset.stepId, title: row.querySelector(".step-title").value,
+      points: Number(row.querySelector(".step-points").value), proof: proofFromCode(row.querySelector(".step-proof").value)
+    })).filter((s) => s.title.trim());
+    const res = C.saveRoutine(state, editingRoutineId, {
+      title: $("#routine-title").value, emoji: $("#routine-emoji").value, by: $("#routine-by").value,
+      days: $$("#routine-days input:checked").map((x) => Number(x.value)), steps, bonus: $("#routine-bonus").value, active: $("#routine-active").checked
+    }, ctx());
+    if (!res.ok) return showErrors(res.errors, { title: ["#routine-title", "#err-routine-title"], days: ["#routine-days input", "#err-routine-days"], by: ["#routine-by", "#err-routine-by"], steps: ["#routine-steps .step-title", "#err-routine-steps"], bonus: ["#routine-bonus", "#err-routine-bonus"], _: ["#routine-title", "#err-routine-title"] });
+    toast(editingRoutineId ? "Routine updated" : `Routine added ${res.routine.emoji}`);
+    $("#routine-dialog").close(); editingRoutineId = null;
+    save(); renderAll();
+  });
+  $("#routine-delete").addEventListener("click", async () => {
+    const r = C.findRoutine(state, editingRoutineId);
+    $("#routine-dialog").close();
+    if (r && await ask("Remove this routine?", `"${r.title}" and its steps still to come are removed. Points already earned are kept.`, "Remove", { danger: true })) {
+      if (C.deleteRoutine(state, r.id, ctx()).ok) { save(); renderAll(); toast("Routine removed"); }
+    }
+  });
+
+  /** Set out routine steps and pay streak bonuses that are due. */
+  function checkRoutines() {
+    const res = C.processRoutines(state, ctx());
+    if (!res.changed) return false;
+    save(); renderAll();
+    const b = res.bonuses[res.bonuses.length - 1];
+    if (b) { playSound("chime"); buzz(2); toast(`🔥 ${b.days} days in a row: ${b.routine.title}! +${b.points} pts`); }
+    return true;
+  }
+
+  // ------------------------------------------------------------ training goals
+
+  function goalCard(g) {
+    const done = g.stages.filter((s) => s.doneAt).length, total = g.stages.length;
+    const finished = C.goalFinished(g);
+    const next = g.stages.find((s) => !s.doneAt);
+    const canMark = C.canMarkGoal(state, state.deviceId);
+    const pct = Math.round((done / total) * 100);
+    const stages = g.stages.map((s) => `<li class="${s.doneAt ? "done" : s === next ? "next" : ""}"><span aria-hidden="true">${s.doneAt ? "✅" : s === next ? "👉" : "◽"}</span> ${esc(s.title)}${s.points ? ` <span class="muted tiny">+${s.points}</span>` : ""}${s.doneAt ? ` <span class="muted tiny">${esc(fmtWhen(s.doneAt))}</span>` : ""}</li>`).join("");
+    const buttons = [];
+    if (next && canMark) buttons.push(`<button class="primary small" data-mark-stage="${esc(g.id)}">✓ ${esc(next.title)} done</button>`);
+    if (done && canMark) buttons.push(`<button class="task-action" data-undo-stage="${esc(g.id)}">Undo last</button>`);
+    if (canManage()) buttons.push(`<button class="task-action" data-edit-goal="${esc(g.id)}" aria-label="Edit ${esc(g.title)}">Edit</button>`);
+    return `<article class="agreement goal ${finished ? "finished" : ""}">
+      <h4><span aria-hidden="true">${esc(g.emoji)}</span> ${esc(g.title)}${finished ? ` <span class="chip-proof">🏆 Reached</span>` : ""}</h4>
+      ${g.details ? `<p class="agreement-details">${esc(g.details)}</p>` : ""}
+      <div class="goal-track" role="progressbar" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${done}" aria-label="${done} of ${total} stages"><div style="width:${pct}%"></div></div>
+      <p class="task-meta">${done} of ${total} stage${total === 1 ? "" : "s"}${!canMark && next ? ` · your ${esc(ownerWord().toLowerCase())} marks stages done` : ""}</p>
+      <ol class="goal-stages">${stages}</ol>
+      ${buttons.length ? `<div class="task-actions">${buttons.join("")}</div>` : ""}
+    </article>`;
+  }
+
+  function renderGoals() {
+    const goals = (state.goals || []).filter((g) => !g.deleted)
+      .sort((a, b) => (C.goalFinished(a) - C.goalFinished(b)) || a.createdAt - b.createdAt);
+    $("#add-goal-open").hidden = !canManage();
+    $("#goal-list").innerHTML = goals.length ? goals.map(goalCard).join("")
+      : `<p class="muted tiny">${canManage() ? "Something to work towards in stages, like a new ritual or skill. Each stage can earn points, and reaching the goal earns a trophy." : `Your ${esc(ownerWord().toLowerCase())} can set training goals here.`}</p>`;
+  }
+
+  function openGoalDialog(g) {
+    editingGoalId = g ? g.id : null;
+    clearErrors($("#goal-form"));
+    $("#goal-dialog-title").textContent = g ? "Edit goal" : "Add a goal";
+    $("#save-goal").textContent = g ? "Save changes" : "Add goal";
+    $("#goal-title").value = g ? g.title : "";
+    $("#goal-emoji").value = g && GOAL_EMOJI.includes(g.emoji) ? g.emoji : "🎯";
+    $("#goal-details").value = g ? g.details : "";
+    const done = g ? g.stages.filter((s) => s.doneAt) : [];
+    const todo = g ? g.stages.filter((s) => !s.doneAt) : [];
+    $("#goal-done-stages").hidden = !done.length;
+    $("#goal-done-stages").innerHTML = done.length ? `<p class="picker-label">Done already (these stay)</p><ul class="plain-list">${done.map((s) => `<li>✅ ${esc(s.title)}</li>`).join("")}</ul>` : "";
+    $("#goal-stages-label").textContent = done.length ? "Stages still to do, one per line, in order" : "Stages, one per line, in order";
+    $("#goal-stages").value = todo.map((s) => s.title).join("\n");
+    $("#goal-points").value = todo.length ? todo[0].points : g && done.length ? done[0].points : 10;
+    $("#goal-hint").textContent = R().mode === "owner-pup" ? `You mark each stage done when ${personName(R().pup)} gets there; the points go to them.` : "Mark each stage done when you get there.";
+    $("#goal-delete").hidden = !g;
+    openDialog($("#goal-dialog"));
+    $("#goal-title").focus();
+  }
+  $("#add-goal-open").addEventListener("click", () => openGoalDialog(null));
+  $("#goal-form").addEventListener("submit", (e) => {
+    e.preventDefault(); clearErrors(e.currentTarget);
+    const g = editingGoalId ? C.findGoal(state, editingGoalId) : null;
+    const todo = g ? g.stages.filter((s) => !s.doneAt) : [];
+    const points = Number($("#goal-points").value);
+    // Keep a stage's id (and so its history) when its line is unchanged.
+    const stages = $("#goal-stages").value.split("\n").map((x) => x.trim()).filter(Boolean)
+      .map((title) => { const old = todo.find((s) => s.title === title); return { ...(old ? { id: old.id } : {}), title, points }; });
+    const res = C.saveGoal(state, editingGoalId, { title: $("#goal-title").value, emoji: $("#goal-emoji").value, details: $("#goal-details").value, stages }, ctx());
+    if (!res.ok) return showErrors(res.errors, { title: ["#goal-title", "#err-goal-title"], stages: ["#goal-stages", "#err-goal-stages"], details: ["#goal-details", "#err-goal-title"], _: ["#goal-title", "#err-goal-title"] });
+    toast(editingGoalId ? "Goal updated" : `Goal added ${res.goal.emoji}`);
+    $("#goal-dialog").close(); editingGoalId = null;
+    save(); renderAll();
+  });
+  $("#goal-delete").addEventListener("click", async () => {
+    const g = C.findGoal(state, editingGoalId);
+    $("#goal-dialog").close();
+    if (g && await ask("Remove this goal?", `"${g.title}" is removed from both phones. Points already earned are kept. A letter waiting for it can then be opened.`, "Remove", { danger: true })) {
+      if (C.deleteGoal(state, g.id, ctx()).ok) { save(); renderAll(); toast("Goal removed"); }
+    }
+  });
+
+  // ------------------------------------------------------------ sealed letters
+
+  function fmtOpens(l) {
+    if (l.opensAt) {
+      const d = C.toDate(l.opensAt);
+      return d ? d.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : l.opensAt;
+    }
+    const g = (state.goals || []).find((x) => x.id === l.goalId);
+    return g && !g.deleted ? `“${g.title}” is reached` : "now";
+  }
+
+  function letterCard(l, now) {
+    const me = state.deviceId, forMe = l.to === me;
+    const ready = C.letterReady(state, l, now);
+    const env = l.title ? `“${esc(l.title)}”` : "A letter";
+    const buttons = [];
+    let body = "", meta;
+    if (forMe) {
+      const from = l.by === me ? "From you" : `From ${esc(personName(l.by))}`;
+      if (l.openedAt) {
+        body = `<p class="letter-body">${esc(l.body)}</p>`;
+        meta = `${from} · opened ${esc(fmtWhen(l.openedAt))}`;
+        buttons.push(`<button class="task-action delete" data-delete-letter="${esc(l.id)}" aria-label="Remove this letter">×</button>`);
+      } else if (ready) {
+        meta = `${from} · ready to open`;
+        buttons.push(`<button class="primary small" data-open-letter="${esc(l.id)}">Open it 💌</button>`);
+      } else {
+        meta = `${from} · sealed until ${esc(fmtOpens(l))}`;
+      }
+      if (l.by === me && !l.openedAt) buttons.push(`<button class="task-action" data-edit-letter="${esc(l.id)}">Edit</button>`);
+    } else {
+      meta = `To ${esc(personName(l.to))} · ${l.openedAt ? `opened ${esc(fmtWhen(l.openedAt))} 💞` : ready ? "ready, not opened yet" : `sealed until ${esc(fmtOpens(l))}`}`;
+      body = `<details class="letter-own"><summary>What you wrote</summary><p class="letter-body">${esc(l.body)}</p></details>`;
+      if (!l.openedAt) buttons.push(`<button class="task-action" data-edit-letter="${esc(l.id)}">Edit</button>`);
+      buttons.push(`<button class="task-action delete" data-delete-letter="${esc(l.id)}" aria-label="Remove this letter">×</button>`);
+    }
+    const sealed = forMe && !l.openedAt;
+    return `<article class="agreement letter ${sealed ? (ready ? "ready" : "sealed") : "opened"}">
+      <h4><span aria-hidden="true">${sealed ? (ready ? "💌" : "✉️") : "📨"}</span> ${env}</h4>
+      ${body}
+      <p class="task-meta">${meta}</p>
+      ${buttons.length ? `<div class="task-actions">${buttons.join("")}</div>` : ""}
+    </article>`;
+  }
+
+  function renderLetters() {
+    const now = Date.now();
+    const me = state.deviceId;
+    const list = (state.letters || []).filter((l) => !l.deleted && (l.to === me || l.by === me));
+    // Ready to open first, then still sealed, then the rest (newest first).
+    const rank = (l) => (l.to === me && !l.openedAt ? (C.letterReady(state, l, now) ? 0 : 1) : 2);
+    list.sort((a, b) => rank(a) - rank(b) || b.at - a.at);
+    $("#letter-intro").textContent = state.partner ? `Write ${personName(state.partner.deviceId)} something that stays sealed until a date, or until a training goal is reached.` : "Write something to your future self that stays sealed until a date, or until a training goal is reached.";
+    $("#letter-list").innerHTML = list.slice(0, 40).map((l) => letterCard(l, now)).join("");
+  }
+
+  function openLetterDialog(l) {
+    editingLetterId = l ? l.id : null;
+    clearErrors($("#letter-form"));
+    $("#letter-dialog-title").textContent = l ? "Change your letter" : "Write a letter";
+    $("#letter-title").value = l ? l.title : "";
+    $("#letter-body").value = l ? l.body : "";
+    const goals = (state.goals || []).filter((g) => !g.deleted && !C.goalFinished(g));
+    $("#letter-goal").innerHTML = goals.length ? goals.map((g) => `<option value="${esc(g.id)}">${esc(g.emoji)} ${esc(g.title)}</option>`).join("") : `<option value="">No goals in progress</option>`;
+    const byGoal = !!(l && l.goalId);
+    $("#letter-when-goal").disabled = !goals.length && !byGoal;
+    $("#letter-when-date").checked = !byGoal; $("#letter-when-goal").checked = byGoal;
+    if (byGoal) $("#letter-goal").value = l.goalId;
+    const week = new Date(Date.now() + 7 * 86400000); week.setHours(9, 0, 0, 0);
+    $("#letter-opens").value = l && l.opensAt ? l.opensAt : C.formatLocal(week);
+    syncLetterWhen();
+    $("#letter-to").textContent = state.partner ? `For ${personName(state.partner.deviceId)}. They'll see the envelope straight away, and the letter once it opens.` : "For you, later. Pair with your partner to write to them instead.";
+    $("#letter-delete").hidden = !l;
+    openDialog($("#letter-dialog"));
+    $("#letter-body").focus();
+  }
+  function syncLetterWhen() {
+    const byGoal = $("#letter-when-goal").checked;
+    $("#letter-opens").disabled = byGoal;
+    $("#letter-goal").disabled = !byGoal;
+  }
+  $$('input[name="letter-when"]').forEach((x) => x.addEventListener("change", syncLetterWhen));
+  $("#add-letter-open").addEventListener("click", () => openLetterDialog(null));
+  $("#letter-form").addEventListener("submit", (e) => {
+    e.preventDefault(); clearErrors(e.currentTarget);
+    const byGoal = $("#letter-when-goal").checked;
+    const opensAt = byGoal ? "" : $("#letter-opens").value;
+    if (!byGoal && C.toMillis(opensAt) <= Date.now() && !editingLetterId) { $("#err-letter-opens").textContent = "Pick a time in the future."; $("#letter-opens").focus(); return; }
+    const res = C.saveLetter(state, editingLetterId, { title: $("#letter-title").value, body: $("#letter-body").value, opensAt, goalId: byGoal ? $("#letter-goal").value : "" }, ctx());
+    if (!res.ok) return showErrors(res.errors, { body: ["#letter-body", "#err-letter-body"], opensAt: ["#letter-opens", "#err-letter-opens"], goalId: ["#letter-goal", "#err-letter-opens"], _: ["#letter-body", "#err-letter-body"] });
+    toast(editingLetterId ? "Letter changed ✉️" : "Sealed 💌");
+    $("#letter-dialog").close(); editingLetterId = null;
+    save(); renderAll();
+  });
+  $("#letter-delete").addEventListener("click", async () => {
+    const l = C.findLetter(state, editingLetterId);
+    $("#letter-dialog").close();
+    if (l && await ask("Remove this letter?", "It's removed from both phones at the next sync, unread.", "Remove", { danger: true })) {
+      if (C.deleteLetter(state, l.id, ctx()).ok) { save(); renderAll(); toast("Letter removed"); }
+    }
+  });
+
+  // ------------------------------------------------------------ agreement reviews
+
+  function renderReviewPlan() {
+    const now = Date.now();
+    const plan = state.reviewPlan || C.defaultReviewPlan();
+    $("#review-every").value = String(plan.months);
+    const due = C.agreementsToReview(state, state.deviceId, now);
+    $("#areview-panel").hidden = !due.length;
+    if (due.length) {
+      $("#areview-text").textContent = `${due.length === 1 ? "One agreement" : `${due.length} agreements`} ${due.length === 1 ? "has" : "have"} stood for a while. Look over ${due.length === 1 ? "it" : "them"} together: keep, change, or let go.`;
+    }
+    const next = C.nextReviewAt(state, state.deviceId);
+    $("#review-next").textContent = !plan.months ? "No regular reviews. You can still set a review date on a single agreement."
+      : due.length ? "A review is due now (see above)."
+      : next ? `Next review: ${new Date(next).toLocaleDateString([], { month: "long", day: "numeric", year: "numeric" })}. You'll get a reminder.`
+      : "Each agreement is looked at again this long after you agreed to it.";
+  }
+  $("#review-every").addEventListener("change", (e) => {
+    if (C.setReviewPlan(state, Number(e.target.value), ctx()).ok) { save(); renderAll(); toast("Saved for both of you 📜"); }
+  });
+
+  function renderAreview() {
+    const due = C.agreementsToReview(state, state.deviceId, Date.now());
+    if (!due.length) { if ($("#areview-dialog").open) { $("#areview-dialog").close(); toast("Review done. Thank you for talking it through 💜"); } return; }
+    $("#areview-list").innerHTML = due.map((a) => {
+      const shared = C.SHARED_KINDS.includes(a.kind);
+      const btns = [`<button class="primary small" data-keep-agreement="${esc(a.id)}">Keep it</button>`];
+      if (C.canEditAgreement(a, state.deviceId)) btns.push(`<button class="task-action" data-edit-agreement="${esc(a.id)}">Change</button>`);
+      if (shared) btns.push(`<button class="task-action" data-agree="${esc(a.id)}" data-yes="0">Withdraw</button>`);
+      if (C.canEditAgreement(a, state.deviceId)) btns.push(`<button class="task-action delete" data-drop-agreement="${esc(a.id)}">Remove</button>`);
+      return `<article class="agreement"><p class="eyebrow">${esc(KIND_INFO[a.kind].title)}</p><h4>${esc(a.title)}</h4>${a.details ? `<p class="agreement-details">${esc(a.details)}</p>` : ""}<div class="task-actions">${btns.join("")}</div></article>`;
+    }).join("");
+  }
+  $("#areview-start").addEventListener("click", () => { renderAreview(); openDialog($("#areview-dialog")); });
+
+  document.addEventListener("click", async (e) => {
+    const er = e.target.closest("[data-edit-routine]");
+    if (er) { const r = C.findRoutine(state, er.dataset.editRoutine); if (r) openRoutineDialog(r); return; }
+    const ms = e.target.closest("[data-mark-stage]");
+    if (ms) {
+      const res = C.markStage(state, ms.dataset.markStage, ctx());
+      if (!res.ok) { toast(res.reason); return; }
+      playSound(res.finished ? "chime" : undefined);
+      toast(res.finished ? `🏆 Goal reached: ${res.goal.title}!${res.points ? ` +${res.points} pts` : ""}` : `${res.goal.emoji} ${res.stage.title}: done!${res.points ? ` +${res.points} pts` : ""}`);
+      save(); renderAll();
+      return;
+    }
+    const us = e.target.closest("[data-undo-stage]");
+    if (us) {
+      const g = C.findGoal(state, us.dataset.undoStage);
+      const last = g && g.stages.filter((s) => s.doneAt).pop();
+      if (!last || !await ask(`Undo “${last.title}”?`, last.points ? `The ${last.points} points it gave come off again.` : "It goes back to not done.", "Undo")) return;
+      if (C.undoStage(state, g.id, ctx()).ok) { save(); renderAll(); toast("Undone"); }
+      return;
+    }
+    const eg = e.target.closest("[data-edit-goal]");
+    if (eg) { const g = C.findGoal(state, eg.dataset.editGoal); if (g) openGoalDialog(g); return; }
+    const ol = e.target.closest("[data-open-letter]");
+    if (ol) {
+      const res = C.openLetter(state, ol.dataset.openLetter, ctx());
+      if (!res.ok) { toast(res.reason || "This letter can't be opened."); return; }
+      playSound("chime"); buzz(1); save(); renderAll();
+      return;
+    }
+    const el = e.target.closest("[data-edit-letter]");
+    if (el) { const l = C.findLetter(state, el.dataset.editLetter); if (l) openLetterDialog(l); return; }
+    const dl = e.target.closest("[data-delete-letter]");
+    if (dl) {
+      if (await ask("Remove this letter?", "It's removed from both phones at the next sync.", "Remove", { danger: true }) && C.deleteLetter(state, dl.dataset.deleteLetter, ctx()).ok) { save(); renderAll(); }
+      return;
+    }
+    const ka = e.target.closest("[data-keep-agreement]");
+    if (ka) { if (C.keepAgreement(state, ka.dataset.keepAgreement, ctx()).ok) { save(); renderAll(); renderAreview(); } return; }
+    const da = e.target.closest("[data-drop-agreement]");
+    if (da) {
+      const a = state.agreements.find((x) => x.id === da.dataset.dropAgreement && !x.deleted);
+      if (a && await ask("Remove this agreement?", `"${a.title}" will be removed from both phones at the next sync.`, "Remove", { danger: true }) && C.deleteAgreement(state, a.id, ctx()).ok) {
+        save(); renderAll(); renderAreview(); toast("Agreement removed");
+      }
+    }
+  });
 
   // ------------------------------------------------------------ back button & native events
 
@@ -1887,6 +2311,7 @@
 
   /** Record tasks missed under a "missed tasks" agreement (a minute after their deadline). */
   function checkMissed() {
+    checkRoutines();
     const n = state.ledger.length;
     const missed = C.processMissed(state, ctx());
     if (!missed.length) { if (state.ledger.length !== n) { save(); renderAll(); } return; } // an on-time hand-in cancelled a miss
@@ -2012,6 +2437,7 @@
     callNative("requestNotifications");
   }
   if (startupNotice) setTimeout(() => toast(startupNotice), 400);
-  setInterval(() => { renderHeader(C.summary(state, Date.now())); }, 60000);
+  // Things that change with the clock alone: today's counts, letters becoming ready to open, a review falling due.
+  setInterval(() => { renderHeader(C.summary(state, Date.now())); renderLetters(); renderReviewPlan(); }, 60000);
   setInterval(checkMissed, 15000);
 })();

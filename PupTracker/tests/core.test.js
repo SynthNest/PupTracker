@@ -1181,13 +1181,13 @@ test("live alerts: what this phone did for the partner in the last day, once eac
   assert.equal(walks.length, 1);
 });
 
-test("sync format v5: older and newer partners get a clear message", () => {
+test("sync format v6: older and newer partners get a clear message", () => {
   const { a } = linked();
   const p = JSON.parse(JSON.stringify(C.syncPayload(a, 1)));
   p.from = "d-b";
   assert.ok(C.validateSyncPayload(p).ok);
-  assert.match(C.validateSyncPayload({ ...p, format: "pup-tracker-sync-v4" }).errors[0], /older version/);
-  assert.match(C.validateSyncPayload({ ...p, format: "pup-tracker-sync-v6" }).errors[0], /newer version/);
+  assert.match(C.validateSyncPayload({ ...p, format: "pup-tracker-sync-v5" }).errors[0], /older version/);
+  assert.match(C.validateSyncPayload({ ...p, format: "pup-tracker-sync-v7" }).errors[0], /newer version/);
 });
 
 // ------------------------------------------------------------ countdown reminders and missed tasks (v1.7)
@@ -1453,4 +1453,171 @@ test("proof: settings and hand-ins are validated", () => {
   assert.equal(C.validateData(d2).ok, false);
   d2.submissions[0].photos = [PH(1)];
   assert.ok(C.validateData(d2).ok);
+});
+
+// ------------------------------------------------------------ routines, training goals, sealed letters, reviews (v1.9)
+
+const ROUTINE = (extra) => ({ title: "Morning", emoji: "🌅", days: [0, 1, 2, 3, 4, 5, 6], by: "09:00", bonus: 10, steps: [{ title: "Make the bed", points: 5 }, { title: "Water", points: 2, proof: { photos: 1, voice: false } }], ...extra });
+const stepsOn = (s, key) => s.tasks.filter((t) => !t.deleted && t.routineId && t.due.startsWith(key));
+
+test("routines: the owner sets one up; each day's steps become tasks on both phones, with the same ids", () => {
+  const { owner, pup } = ownerPup();
+  assert.equal(C.saveRoutine(pup, null, ROUTINE(), P("2026-03-01T07:00")).ok, false, "only the owner");
+  assert.equal(C.saveRoutine(owner, null, ROUTINE({ steps: [] }), O("2026-03-01T07:00")).ok, false);
+  assert.equal(C.saveRoutine(owner, null, ROUTINE({ days: [] }), O("2026-03-01T07:00")).ok, false);
+  const r = C.saveRoutine(owner, null, ROUTINE(), O("2026-03-01T07:00")).routine;
+  assert.equal(stepsOn(owner, "2026-03-01").length, 2, "today");
+  assert.equal(stepsOn(owner, "2026-03-02").length, 2, "and tomorrow, so reminders are set");
+  const water = stepsOn(owner, "2026-03-01").find((t) => t.title === "Water");
+  assert.deepEqual(water.proof, { photos: 1, voice: false });
+  assert.equal(water.assignee, "d-b");
+  syncBoth(owner, pup, at("2026-03-01T07:01"));
+  assert.equal(C.processRoutines(pup, P("2026-03-01T07:02")).changed, false, "the pup's phone makes the same steps, not new ones");
+  assert.equal(C.visibleTasks(pup).open.length, 0, "steps aren't listed with the other tasks");
+  const board = C.routineBoard(pup, at("2026-03-01T07:03"));
+  assert.equal(board.length, 1);
+  assert.deepEqual(board[0].steps.map((t) => t.title), ["Make the bed", "Water"]);
+  assert.ok(C.completeTask(pup, board[0].steps[0].id, P("2026-03-01T07:05")).ok);
+  assert.equal(C.completeTask(pup, board[0].steps[1].id, P("2026-03-01T07:05")).reason, "proof", "a step can need proof");
+  // One countdown for the whole routine, without a Done button.
+  const rem = C.computeReminders(pup, at("2026-03-01T07:06")).filter((x) => x.task.startsWith("rt-"));
+  assert.ok(rem.length >= 2 && rem.every((x) => x.proof === true));
+  assert.equal(new Set(rem.map((x) => x.task)).size, 2, "today's and tomorrow's");
+  // Editing: a step removed goes from today's list unless something happened to it.
+  C.saveRoutine(owner, r.id, { ...ROUTINE(), steps: [{ id: r.steps[0].id, title: "Make the bed", points: 5 }] }, O("2026-03-01T07:10"));
+  syncBoth(owner, pup, at("2026-03-01T07:11"));
+  C.processRoutines(pup, P("2026-03-01T07:12"));
+  assert.deepEqual(stepsOn(pup, "2026-03-01").map((t) => t.title), ["Make the bed"]);
+  assert.equal(C.foldLedger(pup.ledger, "d-b").balance, 5, "points already earned stay");
+  C.deleteRoutine(owner, r.id, O("2026-03-01T07:20"));
+  assert.equal(stepsOn(owner, "2026-03-02").length, 0, "deleting removes the steps still to come");
+  assert.equal(stepsOn(owner, "2026-03-01").length, 1, "but keeps the one already done");
+});
+
+test("routines: a streak counts full days; days off don't break it; the bonus comes once at 7 days", () => {
+  const s = emptyState(at("2026-03-01T06:00"));
+  const r = C.saveRoutine(s, null, ROUTINE({ steps: [{ title: "Stretch", points: 1 }] }), ctx("2026-03-01T06:00")).routine;
+  const doDay = (d) => {
+    const when = `2026-03-${String(d).padStart(2, "0")}T08:00`;
+    C.processRoutines(s, ctx(when));
+    const step = stepsOn(s, when.slice(0, 10))[0];
+    assert.ok(C.completeTask(s, step.id, ctx(when)).ok);
+    return C.processRoutines(s, ctx(when));
+  };
+  for (let d = 1; d <= 3; d++) doDay(d);
+  assert.equal(C.routineStreak(s, r, at("2026-03-04T07:00")).current, 3, "today not done yet doesn't break it");
+  C.processRoutines(s, ctx("2026-03-04T07:00"));
+  // March 4: not done, but a yellow check-in that day makes it a day off.
+  C.addCheckin(s, { color: "yellow" }, ctx("2026-03-04T12:00"));
+  for (let d = 5; d <= 8; d++) {
+    const res = doDay(d);
+    if (d < 8) assert.equal(res.bonuses.length, 0);
+    else assert.deepEqual(res.bonuses.map((b) => [b.days, b.points]), [[7, 10]]);
+  }
+  assert.equal(C.routineStreak(s, r, at("2026-03-08T09:00")).current, 7);
+  assert.equal(C.processRoutines(s, ctx("2026-03-08T10:00")).bonuses.length, 0, "paid once");
+  assert.equal(C.foldLedger(s.ledger).balance, 7 + 10);
+  // March 9 missed without a reason: the streak starts again.
+  C.processRoutines(s, ctx("2026-03-09T08:00"));
+  doDay(10);
+  assert.equal(C.routineStreak(s, r, at("2026-03-10T09:00")).current, 1);
+  assert.equal(C.routineStreak(s, r, at("2026-03-10T09:00")).best, 7);
+});
+
+test("routines: validated in backups and sync", () => {
+  const s = emptyState();
+  C.saveRoutine(s, null, ROUTINE(), ctx("2026-03-01T07:00"));
+  const back = C.parseBackup(JSON.stringify(C.serializeBackup(s, 1)), ctx(1));
+  assert.ok(back.ok, back.errors && back.errors.join("; "));
+  assert.equal(back.data.routines.length, 1);
+  assert.ok(back.data.tasks.some((t) => t.routineId));
+  const bad = JSON.parse(JSON.stringify(C.serializeBackup(s, 1)));
+  bad.data.routines[0].steps[0].id = "<script>";
+  assert.equal(C.parseBackup(JSON.stringify(bad), ctx(1)).ok, false);
+});
+
+test("goals: stages in order, points to the pup, only the owner marks them; undo; editing keeps done stages", () => {
+  const { owner, pup } = ownerPup();
+  assert.equal(C.saveGoal(pup, null, { title: "Heel", stages: [{ title: "x" }] }, P("2026-03-01T10:00")).ok, false);
+  assert.equal(C.saveGoal(owner, null, { title: "Heel", stages: [] }, O("2026-03-01T10:00")).ok, false);
+  const g = C.saveGoal(owner, null, { title: "Heel", emoji: "🦮", stages: [{ title: "Indoors", points: 5 }, { title: "Outside", points: 10 }] }, O("2026-03-01T10:00")).goal;
+  syncBoth(owner, pup, at("2026-03-01T10:01"));
+  assert.equal(C.markStage(pup, g.id, P("2026-03-01T10:02")).ok, false, "the pup can't mark their own stage");
+  const m = C.markStage(owner, g.id, O("2026-03-01T10:03"));
+  assert.ok(m.ok); assert.equal(m.stage.title, "Indoors"); assert.equal(m.finished, false);
+  assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 5);
+  // Editing: the done stage stays; the rest can change.
+  C.saveGoal(owner, g.id, { title: "Heel well", stages: [{ title: "Outside, on a lead", points: 10 }, { title: "Off lead", points: 20 }] }, O("2026-03-01T10:04"));
+  assert.deepEqual(C.findGoal(owner, g.id).stages.map((s) => [s.title, !!s.doneAt]), [["Indoors", true], ["Outside, on a lead", false], ["Off lead", false]]);
+  C.undoStage(owner, g.id, O("2026-03-01T10:05"));
+  assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 0, "undo takes the points off");
+  for (let i = 0; i < 3; i++) C.markStage(owner, g.id, O(`2026-03-01T10:1${i}`));
+  assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 35, "marking again after an undo pays again, once");
+  assert.ok(C.goalFinished(C.findGoal(owner, g.id)));
+  syncBoth(owner, pup, at("2026-03-01T10:20"));
+  assert.ok(C.badges(pup, at("2026-03-01T10:21")).some((b) => b.goal && b.name === "Heel well" && b.earned), "a trophy");
+  assert.ok(C.alertsFor(owner, "d-b", at("2026-03-01T10:21")).some((a) => /Goal reached/.test(a.title)));
+  const back = C.parseBackup(JSON.stringify(C.serializeBackup(pup, 1)), ctx(1));
+  assert.ok(back.ok, back.errors && back.errors.join("; "));
+  assert.deepEqual(back.data.goals, pup.goals);
+});
+
+test("sealed letters: closed until the date (or a goal), opened only by the reader; the writer can change it until then", () => {
+  const { owner, pup } = ownerPup();
+  assert.equal(C.saveLetter(owner, null, { body: "", opensAt: "2026-03-05T09:00" }, O("2026-03-01T10:00")).ok, false);
+  assert.equal(C.saveLetter(owner, null, { body: "Hi" }, O("2026-03-01T10:00")).ok, false, "needs a time or a goal");
+  const l = C.saveLetter(owner, null, { title: "For later", body: "Proud of you.", opensAt: "2026-03-05T09:00" }, O("2026-03-01T10:00")).letter;
+  assert.equal(l.to, "d-b");
+  syncBoth(owner, pup, at("2026-03-01T10:01"));
+  assert.ok(C.alertsFor(owner, "d-b", at("2026-03-01T10:02")).some((a) => /sealed a letter/.test(a.title)));
+  const rem = C.computeReminders(pup, at("2026-03-01T10:02")).find((x) => x.id.startsWith("lt-"));
+  assert.equal(rem.at, at("2026-03-05T09:00")); assert.equal(rem.kind, "info");
+  assert.equal(C.openLetter(pup, l.id, P("2026-03-04T09:00")).ok, false, "still sealed");
+  assert.equal(C.saveLetter(pup, l.id, { body: "x", opensAt: "2026-03-02T09:00" }, P("2026-03-04T09:00")).ok, false, "only the writer edits");
+  assert.ok(C.saveLetter(owner, l.id, { title: "For later", body: "So proud of you.", opensAt: "2026-03-05T09:00" }, O("2026-03-04T09:00")).ok);
+  syncBoth(owner, pup, at("2026-03-04T09:01"));
+  assert.equal(C.openLetter(owner, l.id, O("2026-03-05T09:00")).ok, false, "the writer doesn't open it");
+  assert.ok(C.openLetter(pup, l.id, P("2026-03-05T09:00")).ok);
+  assert.equal(C.findLetter(pup, l.id).body, "So proud of you.");
+  syncBoth(owner, pup, at("2026-03-05T09:01"));
+  assert.equal(C.saveLetter(owner, l.id, { body: "late", opensAt: "2026-03-05T09:00" }, O("2026-03-05T09:02")).ok, false, "opened letters stay as they were");
+  assert.ok(C.alertsFor(pup, "d-a", at("2026-03-05T09:02")).some((a) => /opened your letter/.test(a.title)));
+  // Waiting for a goal.
+  const g = C.saveGoal(owner, null, { title: "Sit", stages: [{ title: "Sit", points: 1 }] }, O("2026-03-05T10:00")).goal;
+  const l2 = C.saveLetter(owner, null, { body: "You did it!", goalId: g.id }, O("2026-03-05T10:00")).letter;
+  syncBoth(owner, pup, at("2026-03-05T10:01"));
+  assert.equal(C.letterReady(pup, l2, at("2026-03-06T10:00")), false);
+  C.markStage(owner, g.id, O("2026-03-06T10:00"));
+  syncBoth(owner, pup, at("2026-03-06T10:01"));
+  assert.ok(C.openLetter(pup, l2.id, P("2026-03-06T10:02")).ok);
+  assert.ok(C.deleteLetter(pup, l2.id, P("2026-03-06T10:03")).ok, "the reader can remove it once opened");
+  const back = C.parseBackup(JSON.stringify(C.serializeBackup(owner, 1)), ctx(1));
+  assert.ok(back.ok, back.errors && back.errors.join("; "));
+});
+
+test("agreement reviews: due every few months; keeping one doesn't need anyone to agree again", () => {
+  const { a, b } = linked();
+  const g = C.saveAgreement(a, null, { kind: "rule", title: "Bedtime" }, as("d-a", "2026-03-01T10:00")).agreement;
+  syncBoth(a, b, at("2026-03-01T10:01"));
+  C.respondAgreement(b, g.id, true, as("d-b", "2026-03-01T10:02"));
+  syncBoth(a, b, at("2026-03-01T10:03"));
+  assert.equal(C.agreementsToReview(a, "d-a", at("2026-04-01T10:00")).length, 0);
+  assert.equal(C.nextReviewAt(a, "d-a"), at("2026-03-01T10:00") + 90 * 86400000, "three months by default");
+  assert.ok(C.computeReminders(a, at("2026-04-01T10:00")).some((x) => x.id.startsWith("review-") && x.kind === "info"));
+  const later = at("2026-06-01T10:00");
+  assert.equal(C.agreementsToReview(a, "d-a", later).length, 1);
+  assert.ok(C.keepAgreement(a, g.id, as("d-a", "2026-06-01T10:00")).ok);
+  assert.equal(C.agreementsToReview(a, "d-a", later).length, 0);
+  assert.equal(C.agreementStatus(a, a.agreements[0], later).active, true, "still agreed by both");
+  syncBoth(a, b, at("2026-06-01T10:01"));
+  assert.equal(b.agreements[0].reviews["d-a"], at("2026-06-01T10:00"), "reviews travel to the partner");
+  assert.equal(C.agreementsToReview(b, "d-b", later).length, 1, "each person reviews for themselves");
+  C.setReviewPlan(b, 0, as("d-b", "2026-06-01T10:02"));
+  syncBoth(a, b, at("2026-06-01T10:03"));
+  assert.equal(a.reviewPlan.months, 0, "either person can change how often");
+  assert.equal(C.agreementsToReview(b, "d-b", later).length, 0);
+  assert.equal(C.setReviewPlan(a, 2, as("d-a", "2026-06-01T10:04")).ok, false);
+  const back = C.parseBackup(JSON.stringify(C.serializeBackup(a, 1)), ctx(1));
+  assert.ok(back.ok, back.errors && back.errors.join("; "));
+  assert.deepEqual(back.data.agreements[0].reviews, a.agreements[0].reviews);
 });

@@ -532,6 +532,56 @@ public class WebUiTest {
         js("const p = JSON.parse(localStorage.getItem('pup_state_v2')).profile; return p.badge === '🗝️' && p.collar === 'black' && p.avatar === '👑';");
     }
 
+    @Test public void routinesGoalsAndLettersWorkThroughTheUi() throws Exception {
+        // A routine due later today: its steps show on its card, and the phone gets one reminder for the routine.
+        click("#add-routine-open");
+        type("#routine-title", "Evening");
+        js("document.querySelector('#routine-by').value = '23:58'; const rows = document.querySelectorAll('#routine-steps .step-title');" +
+           "rows[0].value = 'Brush teeth'; rows[1].value = 'Affirmation'; document.querySelectorAll('#routine-steps .step-proof')[1].value = 'v'; return true;");
+        click("#save-routine");
+        SystemClock.sleep(400);
+        js("return document.querySelectorAll('#routine-list .task').length === 2 && document.querySelectorAll('#task-list .task').length === 3;");
+        Context c = ApplicationProvider.getApplicationContext();
+        SharedPreferences p = c.getSharedPreferences(ReminderScheduler.PREFS, Context.MODE_PRIVATE);
+        org.json.JSONArray set = new org.json.JSONArray(p.getString("set", "[]"));
+        boolean group = false;
+        for (int i = 0; i < set.length(); i++) {
+            JSONObject r = set.getJSONObject(i);
+            if (r.getString("task").startsWith("rt-")) { group = true; assertTrue("no Done button for a routine", r.optBoolean("proof")); }
+        }
+        // (Only when the time is still ahead today.)
+        if (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) < 23) assertTrue("routine reminder in " + set, group);
+        eval("document.querySelector('#routine-list .task-check').click(); true");
+        SystemClock.sleep(400);
+        expectText("#routine-list", "1/2 today");
+
+        // A training goal: marking a stage gives its points.
+        click("#tab-history");
+        click("#add-goal-open");
+        type("#goal-title", "Sit");
+        type("#goal-stages", "Sit once" + (char) 10 + "Sit for a minute");
+        type("#goal-points", "7");
+        click("#save-goal");
+        click("[data-mark-stage]");
+        expectText("#goal-list", "1 of 2 stages");
+        js("const s = JSON.parse(localStorage.getItem('pup_state_v2')); return s.ledger.some(e => e.type === 'adjust' && e.points === 7);");
+
+        // A sealed letter: hidden until its time, with a reminder (without buttons) for when it opens.
+        click("#tab-connect");
+        click("#add-letter-open");
+        type("#letter-body", "See you soon");
+        click("#save-letter");
+        SystemClock.sleep(400);
+        js("const t = document.querySelector('#letter-list').textContent; return t.includes('sealed until') && !t.includes('See you soon') || t;");
+        set = new org.json.JSONArray(p.getString("set", "[]"));
+        boolean letter = false;
+        for (int i = 0; i < set.length(); i++) {
+            JSONObject r = set.getJSONObject(i);
+            if (r.getString("id").startsWith("lt-")) { letter = true; assertEquals("info", r.optString("kind")); }
+        }
+        assertTrue("letter reminder in " + set, letter);
+    }
+
     @Test public void syncStatusIsAvailableAndUnpaired() {
         js("const s = JSON.parse(AndroidBridge.getSyncStatus()); return s.paired === false && Array.isArray(s.addresses);");
         js("return AndroidBridge.syncNow('{}') === false;"); // not paired: nothing is sent
