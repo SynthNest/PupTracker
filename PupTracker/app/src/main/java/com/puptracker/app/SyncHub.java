@@ -25,6 +25,8 @@ final class SyncHub implements LanSync.Listener {
     @Override public void onSyncEvent(String type, JSONObject data) {
         // Our own sync's reply: whatever it announces will be shown by the open app.
         if ("syncResult".equals(type) && data.optBoolean("ok")) LiveAlerts.markSeen(app, data.optString("payload", ""));
+        // Remote pairing needs the person to compare a number: bring them back if they're in another app.
+        if ("remotePairVerify".equals(type) && MainActivity.resumedActivity() == null) LiveAlerts.pairingCheck(app);
         MainActivity a = MainActivity.currentActivity();
         if (a != null) a.sendEvent(type, data);
     }

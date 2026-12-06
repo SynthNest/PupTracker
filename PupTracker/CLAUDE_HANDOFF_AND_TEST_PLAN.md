@@ -1055,3 +1055,42 @@ UDP hole punching was not used: it would need a reliable transport on top for mu
   own and junk refused); partner with internet sync off → refused, then a clear failure after the punch windows.
 - **Not tested:** real phones on real mobile networks or IPv6. The emulators have no IPv6 and sit behind QEMU's NAT, so
   the cross-network punch was only verified on loopback (JVM and Android). See PHONE_TESTING.md for the checklist.
+
+## 25. Feature pass: v1.11.0 pairing from far away (2026-12-05)
+
+The user: remote pairing and syncing are "very important … as long as it is very secure". Pairing was LAN-only (a
+6-digit code that also works as a PBKDF2 password, which is fine on a LAN but too weak to expose to the internet).
+
+**Design (`RemotePair`, pure Java, JVM-tested):**
+- Invite `PUPI1.` + base64url(id 8 | secret 16 | expiresAt 8 | `PUPA1` address info). 15 min, single use, max 3
+  attempts, 5 wrong knocks cancel it. Reply `PUPR1.` + base64url(id | HMAC16(secret, "PUPR1"|id|info) | info) for when
+  the joiner can't reach the host directly; then both phones meet in the punch windows (`pairWindow`).
+- Knock `'J'` (same format as `'K'`, label `PUPJ1`, keyed with the invite secret), answered with
+  `"PUPOK"|HMAC(secret,"PUPJ2"|nonce)`. A server only listens for it while an invite is open.
+- Exchange: joiner → commit SHA-256("PUPC-COMMIT"|joinerKey); host → hostKey; joiner → joinerKey (checked against the
+  commit); ECDH P-256 `z`; transcript = SHA-256("PUPPAIR1"|id|len|hostKey|len|joinerKey); prk = HMAC(secret|id,
+  z|transcript); pair key, message key and the 6-digit number come from prk. Info swapped under AES-GCM(message key).
+- The secret only gates who may start (the messenger can read it). Protection against a go-between is the number
+  (short authentication string): two separate exchanges give unrelated numbers; the commitment stops a go-between
+  from choosing its key after seeing the other. 1 in 10^6 per attempt, ≤3 attempts per invite.
+- Confirmation is symmetric: each phone sends its own person's answer (AES-GCM, so a yes also proves equal keys) as soon
+  as it's given, while a reader thread waits for the other's; a "no" or a dropped connection calls
+  `Confirm.peerStopped()`, which closes the question on the other phone at once. `NotConfirmed.byPartner` picks the
+  message. 3 min timeout. After the number was shown, any failure burns the invite.
+- On success: `storePairing`, internet sync on, partner's addresses stored, `pairResult {remote:true}`. While an
+  invite or join is open, the server stays up in the background; a join while backgrounded posts notification 7200
+  ("Finish pairing in Pup Tracker").
+- UI: Settings → "🌐 Pair from far away" (`farBoxHtml`, `renderRemotePairing`), `#sas-dialog` (big number,
+  "Different" / "The numbers match"), share via `shareText`.
+
+**Tests:**
+- JVM: `RemotePairTest` 8 (invite/reply codes and tampering, same key and number on both, either "no" stops both and
+  says who, a "no" closes the other phone's question at once, fresh keys per run, a go-between gets different numbers,
+  commitment enforced, invite knocks need the secret). With `RemoteLinkTest` and `SyncProtocolTest`: 37 (1 skipped:
+  Windows has no loopback simultaneous open; the Android device test covers it).
+- Device: `RemotePairDeviceTest` (knock, ECDH and number check over a real socket with Android's providers).
+- Live on two emulators (test mode, via adb forwards): same number on both; "Different" on one closed both at once
+  and burned the invite; a damaged invite was refused; both confirming paired them with internet sync on; syncs then
+  went both ways over the internet route. Seen while testing: the share sheet that opens after "Make an invite"
+  puts the app in the background, so syncs to that phone fail until it's back in front (correct behaviour).
+- **Not tested:** real phones on real networks. Same reach limits as 1.10 (one side needs IPv6 or a forwarded port).

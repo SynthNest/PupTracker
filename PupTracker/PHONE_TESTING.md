@@ -140,6 +140,16 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] Turn it off on one phone: the other can't reach it over the internet any more (Wi-Fi still works).
 - [ ] Please send back: both mobile networks' names, and the "This phone" line from each panel (whether each has IPv6).
 
+**Pairing from far away (1.11, beta)**
+- [ ] Unlink both phones first (Settings → Unlink). Put them on different networks (one on mobile data).
+- [ ] Phone A: **🌐 Pair from far away → Make an invite**, send it by a messenger. Phone B: paste the whole message, **Join**.
+- [ ] Both phones show the same 6-digit number, with the other person's name. Tap **The numbers match** on both: both say "Paired" and internet sync is on.
+- [ ] Note whether it connected directly or B had to send a **reply** back (and how long it took after A pasted the reply).
+- [ ] Unlink and try again, tapping **Different** on one phone: both phones stop at once and nothing is saved. The invite can't be used again.
+- [ ] Paste a random text or a cut-off invite: "That isn't a Pup Tracker invite". Wait 15 minutes with an invite open: it expires.
+- [ ] Phone A in the background when B joins: A gets a "Finish pairing in Pup Tracker" notification; opening the app shows the number.
+- [ ] Please send back: both networks' names, and which step stopped if it didn't connect.
+
 **Consequences**
 - [ ] Add a consequence agreement with a point cost. **Give** only appears after both of you agree to it.
 - [ ] Give it with a reason. The other phone gets a chime and a toast.

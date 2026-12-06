@@ -142,6 +142,27 @@ You can also open this folder in Android Studio and use **Build → Build APK(s)
 5. The partner's address is found automatically on the local network. If that doesn't work (some routers block discovery), type it in.
 
 Some networks block devices from talking to each other, such as guest Wi-Fi with client isolation. Use a home network for syncing.
+A phone's hotspot works too: one phone shares its hotspot and the other joins it.
+
+### Pairing from far away
+For when you're not together. Both phones need version 1.11 or newer and the app open.
+
+1. Phone A: Settings → **🌐 Pair from far away** → **Make an invite**, then send it by any messenger. It works once and
+   expires after 15 minutes.
+2. Phone B: paste the whole message under **Or paste an invite from your partner** and tap **Join**.
+3. Both phones show the same 6-digit number. Call or video-chat and read it to each other. Tap **The numbers match**
+   only if it's exactly the same; otherwise tap **Different** and make a new invite, sent another way.
+4. Once both of you confirm, the phones are paired with internet sync on.
+
+If phone B can't reach phone A directly, B shows a **reply** to send back; A pastes it, and both phones then try to
+reach each other every half minute. The same limits as internet sync apply (see below): at least one phone needs IPv6
+or a forwarded port.
+
+Why the number: the invite travels through a messenger, which could read it. The phones agree on a new key with a fresh
+key exchange (P-256 ECDH) that never travels, and the number is taken from that exchange. Someone who copied the
+invite and sat between the phones would end up with different numbers on the two phones (a one-in-a-million chance
+per try, and an invite allows three tries). The joining phone commits to its key before it sees the other one, so
+nobody can steer the number. Nothing is saved until both people confirm, and a "Different" on either phone stops both.
 
 ## Syncing when you're apart (beta)
 Settings → **Sync over the internet**. It's off until you turn it on, on both phones. Wi-Fi is always tried first, so
@@ -161,8 +182,9 @@ address), two phones can't reach each other without a server in the middle, and 
 Then sync when you're back on the same Wi-Fi, or set up port forwarding on one router and enter that address under
 **This phone's public address**. The partner's app must be open (or have Live notifications on) to answer.
 
-Security: pairing only ever happens on the local network. A connection from the internet gets no answer at all until it
-proves it holds your pairing key, connections are rate limited, and everything is encrypted with that key as on Wi-Fi.
+Security: a connection from the internet gets no answer at all until it proves it holds your pairing key (or, while an
+invite is open, the invite's secret; five wrong tries cancel the invite). Connections are rate limited, and
+everything is encrypted with that key as on Wi-Fi. Pairing over the internet always needs the number check above.
 Unlinking deletes the key and the stored addresses.
 
 ## Requirements and limitations
