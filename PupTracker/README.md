@@ -1,11 +1,25 @@
-# Pup Tracker — Android (v1.10.0)
+# Pup Tracker — Android (v2.0.0)
 
-A puppy-themed routine tracker for one person or two partners. It is a native Android app that wraps a local
-web UI in a locked-down `WebView`. Everything is stored on the phone. Two phones can pair and sync directly
+A puppy-themed routine tracker for one person, two partners, or several. It is a native Android app that wraps a local
+web UI in a locked-down `WebView`. Everything is stored on the phone. Paired phones sync directly
 over the same Wi-Fi network, and optionally straight over the internet when apart. There is **no account, no cloud
 server and no third-party service**.
 
 ## Features
+- **Several partners (2.0):** a phone can pair with up to 8 partners. A sub can have several Doms, a Dom several subs,
+  and two switches can both lead. Each pairing is its own **private relationship**:
+  - A partner only ever receives what's between the two of you. Sam never sees Alex's tasks, notes, points or check-ins.
+  - Your role is chosen **per pairing**: you lead, they lead, or you both lead. You can lead one partner and follow another.
+  - **Points and rewards are per relationship:** each Dom has their own balance and reward shop for you.
+  - Everything shows on the same pages, merged. With more than one partner, each item has a small label:
+    "from Alex" (they lead), "for Sam" (you lead) or "with Kit" (you both lead).
+  - When you add a task, reward, routine, goal, note, letter or request, a **With** picker asks who it's for. It only
+    lists partners where you're allowed to (a sub's phone offers tasks only for partners they lead). Check-ins and
+    agreements can go to **Everyone**: each partner gets their own copy. **Red** always goes to everyone.
+  - Settings lists your partners, each with Sync now and Unlink. **➕ Pair with someone else** adds one, with your role
+    for that pairing. Unlinking one of several removes what you shared with them from this phone (they keep their copy);
+    unlinking the last one goes back to "Just me", keeping everything, as before.
+  - Name, look, pause and phone settings are yours and the same with everyone. Pausing pauses you with everyone.
 - **Owner and pup roles:** when two paired phones choose different roles (Owner/Pet, Dom/sub, Handler/Pup…):
   - the **owner** sets up tasks and rewards, sees the pup's day, points and check-ins on the home screen, answers requests, gives agreed consequences, and can deduct points within an allowance the pup agreed to;
   - the **pup** earns the points, completes tasks and sends **requests** (a reward, permission, attention, or a task change). The pup can always pause, call red, decline a consequence, withdraw agreement, or unlink.
@@ -141,6 +155,13 @@ You can also open this folder in Android Studio and use **Build → Build APK(s)
 4. The phones sync automatically when something changes while both apps are open. You can also tap **Sync now**.
 5. The partner's address is found automatically on the local network. If that doesn't work (some routers block discovery), type it in.
 
+### More partners
+Already paired? Settings → **➕ Pair with someone else**. Pick **your role with them** (I lead / they lead / we both
+lead), then pair the same way (a code on the same Wi-Fi, or an invite from far away). The new partner picks the
+matching role on their phone. Each partner has their own pairing key, so one partner's phone can never read what you
+share with another. A phone paired with several partners works with partners on older versions too: they just see
+your relationship with them.
+
 Some networks block devices from talking to each other, such as guest Wi-Fi with client isolation. Use a home network for syncing.
 A phone's hotspot works too: one phone shares its hotspot and the other joins it.
 
@@ -206,7 +227,8 @@ Unlinking deletes the key and the stored addresses.
 - Live notifications can be delayed while a phone is in deep sleep. Some phones (Samsung especially) stop background apps unless the app's Battery setting is "Unrestricted".
 - Due times follow the phone's local time. If the time zone changes, reminders move to the same local time automatically, even while the app is closed.
 - Only English is available; the UI strings are not yet set up for translation.
-- Both paired phones must run the same version. The sync format changed in 1.4, 1.6, 1.7, 1.8 and 1.9: a 1.9 phone refuses to sync with 1.8 or older and says so.
+- Both paired phones must run the same version. The sync format changed in 1.4, 1.6, 1.7, 1.8 and 1.9: a 1.9 phone refuses to sync with 1.8 or older and says so. 2.0 keeps the 1.9 format, so a 2.0 phone syncs with 1.9–1.12 phones.
+- Up to 8 partners per phone. With several partners, a backup holds all of them; importing it puts each back with the same partner.
 - Routine steps are set out a day ahead whenever either app runs. If neither app is opened for two days, the day in between has no steps: it doesn't count towards the streak, and doesn't break it either.
 - Proof photos and recordings travel only when the phones can reach each other (same Wi-Fi, or internet sync) with the pup's app open (or Live notifications on). If the pup's phone can't be reached, the owner sees what was handed in as soon as it can, and the check screen keeps trying.
 - A missed task is recorded when the app runs (a minute after the deadline if it's open, otherwise the next time it opens), dated at the deadline. The "missed" notification comes on time either way.

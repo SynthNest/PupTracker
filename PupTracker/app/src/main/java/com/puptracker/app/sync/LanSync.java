@@ -72,8 +72,8 @@ import javax.crypto.spec.GCMParameterSpec;
 public final class LanSync {
     public interface Listener {
         void onSyncEvent(String type, JSONObject data);
-        /** Merge the partner's payload into local data (runs the web app) and return our merged payload. */
-        String mergeFromPartner(String payloadJson) throws Exception;
+        /** Merge a partner's payload into that relationship's data (runs the web app) and return our merged payload. */
+        String mergeFromPartner(String peer, String payloadJson) throws Exception;
     }
 
     public static final int DEFAULT_PORT = 47391;
@@ -81,6 +81,8 @@ public final class LanSync {
     private static final String PREFS = "pup_sync";
     private static final String SERVICE_TYPE = "_puptracker._tcp";
     private static final String KEYSTORE_ALIAS = "pup_sync_wrap";
+    private static final String PEERS = "peers";          // paired partners' device ids, comma-separated, in pairing order
+    public static final int MAX_PEERS = 8;
     private static final long PAIRING_TTL_MS = 10 * 60 * 1000;
     private static final int MAX_PAIRING_FAILURES = 5;
     private static final int TIMEOUT_MS = 30_000;
@@ -124,13 +126,13 @@ public final class LanSync {
     private long publicMinute;
     private int publicCount;
     private final Object remoteLock = new Object();
-    private Work pending;                 // guarded by remoteLock
+    private final Map<String, Work> pending = new HashMap<>(); // per partner, guarded by remoteLock
     private Thread punchThread;           // guarded by this
     private Object netCallback;           // ConnectivityManager.NetworkCallback, guarded by this
     private volatile boolean remoteTestMode; // debug builds only: treat the partner as far away
-    private volatile String lastRoute = "";
-    private volatile String lastSentInfo = "";
-    private volatile long lastSentInfoAt;
+    private final Map<String, String> lastRoutes = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, String> lastSentInfo = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Long> lastSentInfoAt = new java.util.concurrent.ConcurrentHashMap<>();
     private volatile String lastSeenInfo = "";
     private volatile long lastActiveAt = System.currentTimeMillis(); // last time this phone was used or synced
     private volatile long wakeScheduledFor;
@@ -147,8 +149,10 @@ public final class LanSync {
     private volatile boolean sasShown;
     private Thread pairThread;                          // guarded by this
 
-    /** Something waiting to be sent over the internet in the next punch window. */
+    /** Something waiting to be sent to one partner over the internet in the next punch window. */
     private static final class Work {
+        final String peer;
+        Work(String peer) { this.peer = peer; }
         String payload;                               // a sync to send, or null
         final List<String> media = new ArrayList<>(); // proof files to fetch
         boolean test;                                 // the user tapped "Test connection"
@@ -166,7 +170,7 @@ public final class LanSync {
     }
 
     private NsdManager nsd;
-    private NsdManager.RegistrationListener registration;
+    private final Map<String, NsdManager.RegistrationListener> registrations = new HashMap<>();
     private NsdManager.DiscoveryListener discovery;
     private WifiManager.MulticastLock multicastLock;
 
@@ -174,6 +178,7 @@ public final class LanSync {
         this.ctx = context.getApplicationContext();
         this.listener = listener;
         this.allowLoopback = allowLoopback;
+        migrateSinglePeer();
     }
 
     /** Where proof photos and recordings live (app-private storage). */
@@ -181,26 +186,69 @@ public final class LanSync {
 
     private SharedPreferences prefs() { return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
 
+    // ----------------------------------------------------------------- partners
+
+    /** One partner's pairing: its wrapped key, name, role, local address, last sync and internet addresses. */
+    private SharedPreferences peerPrefs(String id) { return ctx.getSharedPreferences("pup_peer_" + id, Context.MODE_PRIVATE); }
+
+    /** The paired partners' device ids, in pairing order. */
+    public synchronized List<String> peers() {
+        List<String> out = new ArrayList<>();
+        for (String id : prefs().getString(PEERS, "").split(",")) if (ID.matcher(id).matches() && !out.contains(id)) out.add(id);
+        return out;
+    }
+
+    private void setPeers(List<String> ids) { prefs().edit().putString(PEERS, android.text.TextUtils.join(",", ids)).commit(); }
+
+    private static final String[] PEER_KEYS = {"key", "peerDeviceId", "peerName", "peerRole", "peerHost", "peerInfo", "knownByPartner"};
+
+    /** Before 2.0 there was one partner, kept in the main prefs: move it to its own. */
+    private synchronized void migrateSinglePeer() {
+        SharedPreferences p = prefs();
+        String id = p.getString("peerDeviceId", "");
+        if (!p.contains("key") || !ID.matcher(id).matches()) return;
+        SharedPreferences.Editor to = peerPrefs(id).edit();
+        for (String k : PEER_KEYS) if (p.contains(k)) to.putString(k, p.getString(k, ""));
+        to.putInt("peerPort", p.getInt("peerPort", DEFAULT_PORT)).putLong("pairedAt", p.getLong("pairedAt", 0)).putLong("lastSync", p.getLong("lastSync", 0));
+        if (!to.commit()) return;
+        SharedPreferences.Editor e = p.edit();
+        for (String k : PEER_KEYS) e.remove(k);
+        e.remove("peerPort").remove("pairedAt").remove("lastSync").putString(PEERS, id).commit();
+    }
+
     // ----------------------------------------------------------------- status
 
-    public synchronized boolean isPaired() { return loadKey() != null && prefs().contains("peerDeviceId"); }
+    /** Paired with anyone (whose key can be read). */
+    public synchronized boolean isPaired() {
+        for (String id : peers()) { byte[] k = loadKey(id); if (k != null) { SyncCrypto.wipe(k); return true; } }
+        return false;
+    }
+
+    private boolean isPeer(String id) { return id != null && peers().contains(id); }
 
     public synchronized String status() {
         JSONObject o = new JSONObject();
         try {
-            SharedPreferences p = prefs();
-            // Whether a pairing is stored. Not isPaired(): a moment's Keystore hiccup must not look like an unlink.
-            boolean paired = p.contains("key") && p.contains("peerDeviceId");
-            o.put("paired", paired);
-            if (paired) {
-                o.put("peerDeviceId", p.getString("peerDeviceId", ""));
-                o.put("peerName", p.getString("peerName", ""));
-                o.put("peerRole", p.getString("peerRole", "solo"));
-                o.put("peerHost", p.getString("peerHost", ""));
-                o.put("peerPort", p.getInt("peerPort", DEFAULT_PORT));
-                o.put("lastSync", p.getLong("lastSync", 0));
-                o.put("remote", remoteStatus());
+            // Whether pairings are stored. Not isPaired(): a moment's Keystore hiccup must not look like an unlink.
+            JSONArray list = new JSONArray();
+            for (String id : peers()) {
+                SharedPreferences p = peerPrefs(id);
+                if (!p.contains("key")) continue;
+                JSONObject q = new JSONObject();
+                q.put("deviceId", id);
+                q.put("name", p.getString("peerName", ""));
+                q.put("role", p.getString("peerRole", "solo"));
+                q.put("host", p.getString("peerHost", ""));
+                q.put("port", p.getInt("peerPort", DEFAULT_PORT));
+                q.put("lastSync", p.getLong("lastSync", 0));
+                q.put("pairedAt", p.getLong("pairedAt", 0));
+                q.put("remote", peerRemoteStatus(id));
+                list.put(q);
             }
+            o.put("paired", list.length() > 0);
+            o.put("peers", list);
+            o.put("maxPeers", MAX_PEERS);
+            o.put("remote", remoteStatus());
             RemotePair.Invite inv = activeInvite();
             if (inv != null) {
                 JSONObject i = new JSONObject();
@@ -269,6 +317,7 @@ public final class LanSync {
         JSONObject r = new JSONObject();
         try {
             if (parsePeer(infoJson) == null) { r.put("error", "Invalid device info."); return r.toString(); }
+            if (peers().size() >= MAX_PEERS) { r.put("error", "You're paired with " + MAX_PEERS + " partners, the most this app allows. Unlink one first."); return r.toString(); }
             List<String> addrs = localAddresses();
             if (addrs.isEmpty()) { r.put("error", "Connect to Wi-Fi first."); return r.toString(); }
             myInfoJson = infoJson;
@@ -311,6 +360,7 @@ public final class LanSync {
                 JSONObject peer = parsePeer(res.hostInfoJson);
                 if (peer == null) throw new IOException("bad peer info");
                 synchronized (LanSync.this) {
+                    if (!roomFor(peer.optString("deviceId"))) throw new IOException("too many partners");
                     storePairing(res.key, peer, addr.getHostAddress(), port);
                     myInfoJson = infoJson;
                     if (foreground || background) { ensureServer(); startNsd(); }
@@ -330,20 +380,21 @@ public final class LanSync {
 
     // ----------------------------------------------------------------- sync
 
-    public synchronized void setPeerAddress(String host, int port) {
-        if (parseAllowedHost(host) == null || port < 1024 || port > 65535) return;
-        prefs().edit().putString("peerHost", host).putInt("peerPort", port).apply();
+    public synchronized void setPeerAddress(String peer, String host, int port) {
+        if (!isPeer(peer) || parseAllowedHost(host) == null || port < 1024 || port > 65535) return;
+        peerPrefs(peer).edit().putString("peerHost", host).putInt("peerPort", port).apply();
     }
 
     /** Start a sync with the partner. Returns false if not paired or the partner's address is unknown. */
-    public boolean syncNow(final String payloadJson) {
+    public boolean syncNow(final String peer, final String payloadJson) {
         final byte[] key;
         final InetAddress addr;
         final int port;
         final boolean remote;
         synchronized (this) {
-            key = loadKey();
-            SharedPreferences p = prefs();
+            if (!isPeer(peer)) return false;
+            key = loadKey(peer);
+            SharedPreferences p = peerPrefs(peer);
             addr = parseAllowedHost(p.getString("peerHost", ""));
             port = p.getInt("peerPort", DEFAULT_PORT);
             remote = remoteOn();
@@ -353,26 +404,26 @@ public final class LanSync {
             Route r = null;
             try {
                 // The local network first, exactly as without internet sync; then the partner's internet addresses.
-                r = openRoute(addr, port, key, remote, TIMEOUT_MS);
+                r = openRoute(peer, addr, port, key, remote, TIMEOUT_MS);
                 if (r == null) {
-                    Work w = new Work();
+                    Work w = new Work(peer);
                     w.payload = payloadJson;
-                    if (remote && queueForWindow(w)) { emit("syncWaiting", "waiting", "1"); return; }
+                    if (remote && queueForWindow(w)) { emit("syncWaiting", "peer", peer, "waiting", "1"); return; }
                     throw new IOException("partner not reachable");
                 }
                 if (!r.session) {
                     String reply = SyncProtocol.sync(r.socket.getInputStream(), r.socket.getOutputStream(), key, payloadJson, random);
-                    syncSucceeded("wifi", reply);
+                    syncSucceeded(peer, "wifi", reply);
                     r.close();
-                    if (remote) shareAddressesOverLan(addr, port, key);
+                    if (remote) shareAddressesOverLan(peer, addr, port, key);
                 } else {
-                    Work w = new Work();
+                    Work w = new Work(peer);
                     w.payload = payloadJson;
                     runClient(r, key, w);
                 }
             } catch (Exception e) {
                 Log.w(TAG, "sync failed: " + e.getClass().getSimpleName() + (com.puptracker.app.BuildConfig.DEBUG ? " " + e.getMessage() : ""));
-                emit("syncResult", "ok", false, "error", remote ? remoteFailure() : "Couldn't reach your partner. Both phones need the app open on the same Wi-Fi.");
+                emitFail(peer, "syncResult", remote ? remoteFailure(peer) : "Couldn't reach your partner. Both phones need the app open on the same Wi-Fi.");
             } finally {
                 if (r != null) r.close();
                 SyncCrypto.wipe(key);
@@ -381,12 +432,12 @@ public final class LanSync {
         return true;
     }
 
-    private void syncSucceeded(String via, String reply) throws JSONException {
-        prefs().edit().putLong("lastSync", System.currentTimeMillis()).apply();
+    private void syncSucceeded(String peer, String via, String reply) throws JSONException {
+        peerPrefs(peer).edit().putLong("lastSync", System.currentTimeMillis()).apply();
         lastActiveAt = System.currentTimeMillis();
-        lastRoute = via;
+        lastRoutes.put(peer, via);
         JSONObject d = new JSONObject();
-        d.put("ok", true); d.put("payload", reply);
+        d.put("ok", true); d.put("payload", reply); d.put("peer", peer);
         listener.onSyncEvent("syncResult", d);
     }
 
@@ -394,7 +445,7 @@ public final class LanSync {
      * Fetch proof files from the partner, one connection each, and keep the ones that check out.
      * Reports "mediaReady" { got: [ids], missing: [ids], ok }.
      */
-    public boolean fetchMedia(final List<String> wanted) {
+    public boolean fetchMedia(final String peer, final List<String> wanted) {
         final ProofFiles files = proofFiles(ctx);
         final List<String> ids = new ArrayList<>();
         for (String id : wanted) if (ProofFiles.validId(id) && !files.has(id) && !ids.contains(id) && ids.size() < 30) ids.add(id);
@@ -404,8 +455,9 @@ public final class LanSync {
         final int port;
         final boolean remote;
         synchronized (this) {
-            key = loadKey();
-            SharedPreferences p = prefs();
+            if (!isPeer(peer)) return false;
+            key = loadKey(peer);
+            SharedPreferences p = peerPrefs(peer);
             addr = parseAllowedHost(p.getString("peerHost", ""));
             port = p.getInt("peerPort", DEFAULT_PORT);
             remote = remoteOn();
@@ -431,12 +483,12 @@ public final class LanSync {
                 }
                 if (!reached && remote) {
                     // Not on the same network: try over the internet, or in the next punch window.
-                    Route r = openDirect(key, TIMEOUT_MS);
+                    Route r = openDirect(peer, key, TIMEOUT_MS);
                     if (r != null) {
                         got = new JSONArray(); missing = new JSONArray();
                         try { reached = fetchOverSession(r, key, ids, got, missing); } finally { r.close(); }
                     } else {
-                        Work w = new Work();
+                        Work w = new Work(peer);
                         w.media.addAll(ids);
                         if (queueForWindow(w)) return; // reported when the window has run
                     }
@@ -446,23 +498,32 @@ public final class LanSync {
             }
             try {
                 JSONObject d = new JSONObject();
-                d.put("ok", reached); d.put("got", got); d.put("missing", missing);
+                d.put("ok", reached); d.put("got", got); d.put("missing", missing); d.put("peer", peer);
                 listener.onSyncEvent("mediaReady", d);
             } catch (JSONException ignored) { }
         });
         return true;
     }
 
-    public synchronized void unpair() {
+    /** Forget one partner: its key, addresses and settings. With nobody left, everything pairing-related goes. */
+    public synchronized void unpair(String peer) {
+        List<String> ids = peers();
+        if (!ids.remove(peer)) return;
+        peerPrefs(peer).edit().clear().commit();
+        setPeers(ids);
+        lastRoutes.remove(peer); lastSentInfo.remove(peer); lastSentInfoAt.remove(peer);
+        Work w;
+        synchronized (remoteLock) { w = pending.remove(peer); }
+        if (w != null) giveUp(w, "Unlinked.");
+        stopNsd();
+        if (!ids.isEmpty()) { if (server != null) startNsd(); return; }
         stopRemote();
-        lastRoute = "";
         prefs().edit().clear().apply();
         try {
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
             ks.deleteEntry(KEYSTORE_ALIAS);
         } catch (Exception ignored) { }
-        stopNsd();
         if (activePairingCode() == null) stopServer();
     }
 
@@ -513,13 +574,13 @@ public final class LanSync {
             PartnerHost host = new PartnerHost(remoteHost, true);
             boolean knocked = SyncProtocol.serve(s.getInputStream(), s.getOutputStream(), host, random, SyncCrypto.PBKDF2_ITERATIONS);
             if (knocked && host.inviteKnock != null) { hostInvite(s, host.inviteKnock); return; }
-            if (knocked && host.knock != null) {
+            if (knocked && host.knock != null && host.peer != null) {
                 // An internet session that arrived from a local address (a VPN, or the router looping it back).
                 byte[] key;
-                synchronized (this) { key = loadKey(); }
+                synchronized (this) { key = loadKey(host.peer); }
                 if (key == null) return;
                 try {
-                    if (RemoteLink.serveSession(s.getInputStream(), s.getOutputStream(), key, host.knock.nonce, host, random, SyncCrypto.PBKDF2_ITERATIONS) > 0) lastRoute = "internet";
+                    if (RemoteLink.serveSession(s.getInputStream(), s.getOutputStream(), key, host.knock.nonce, host, random, SyncCrypto.PBKDF2_ITERATIONS) > 0) lastRoutes.put(host.peer, "internet");
                 } finally { SyncCrypto.wipe(key); }
             }
         } catch (Exception e) {
@@ -537,10 +598,21 @@ public final class LanSync {
         RemoteLink.Knock knock;     // set once this connection became an internet session
         RemoteLink.Knock inviteKnock; // set once this connection became a remote pairing
 
-        PartnerHost(String remoteHost, boolean lan) { this.remoteHost = remoteHost; this.lan = lan; }
+        private final List<String> ids;   // the partners when the connection came in; a request's key picks one
+        volatile String peer;             // which partner this connection turned out to be
+
+        PartnerHost(String remoteHost, boolean lan) { this.remoteHost = remoteHost; this.lan = lan; this.ids = peers(); }
+        PartnerHost(String remoteHost, String peer) { this(remoteHost, false); this.peer = peer; }
 
         @Override public String pairingCode() { return lan && knock == null ? activePairingCode() : null; } // never over the internet
-        @Override public byte[] sharedKey() { synchronized (LanSync.this) { return loadKey(); } }
+        @Override public byte[] sharedKey() { String p = peer; synchronized (LanSync.this) { return p == null ? null : loadKey(p); } }
+        @Override public byte[][] sharedKeys() {
+            if (peer != null) { byte[] k = sharedKey(); return k == null ? new byte[0][] : new byte[][]{k}; }
+            byte[][] out = new byte[ids.size()][];
+            synchronized (LanSync.this) { for (int i = 0; i < ids.size(); i++) out[i] = loadKey(ids.get(i)); }
+            return out;
+        }
+        @Override public void usePeer(int index) { if (peer == null && index >= 0 && index < ids.size()) peer = ids.get(index); }
         @Override public void onPairingFailure() {
             if (!lan) return;
             if (++pairingFailures >= MAX_PAIRING_FAILURES) {
@@ -554,6 +626,7 @@ public final class LanSync {
             if (peer == null) throw new IOException("bad peer info");
             String info;
             synchronized (LanSync.this) {
+                if (!roomFor(peer.optString("deviceId"))) throw new IOException("too many partners");
                 storePairing(key, peer, remoteHost, DEFAULT_PORT);
                 pairingCode = null;
                 info = myInfoJson;
@@ -566,14 +639,16 @@ public final class LanSync {
             return info;
         }
         @Override public String onSync(String payloadJson) throws Exception {
+            String p = peer;
+            if (p == null) throw new IOException("unknown partner");
             String reply;
-            synchronized (mergeLock) { reply = listener.mergeFromPartner(payloadJson); }
-            SharedPreferences.Editor e = prefs().edit().putLong("lastSync", System.currentTimeMillis());
+            synchronized (mergeLock) { reply = listener.mergeFromPartner(p, payloadJson); }
+            SharedPreferences.Editor e = peerPrefs(p).edit().putLong("lastSync", System.currentTimeMillis());
             lastActiveAt = System.currentTimeMillis();
             if (lan && knock == null) {
                 // Learn the partner's current address so syncing from this side also works.
                 e.putString("peerHost", remoteHost);
-                lastRoute = "wifi";
+                lastRoutes.put(p, "wifi");
             }
             e.apply();
             return reply;
@@ -581,14 +656,12 @@ public final class LanSync {
         @Override public byte[] onMedia(String id) { return proofFiles(ctx).read(id); }
         @Override public boolean onKnock(byte[] frame) {
             if (!lan || knock != null || !remoteOn()) return false;
-            byte[] key;
-            synchronized (LanSync.this) { key = loadKey(); }
-            try {
-                RemoteLink.Knock k = RemoteLink.verifyKnock(key, frame);
-                if (k == null || RemoteLink.isOwn(k.nonce) || !replay.add(k.nonce)) return false; // not our own echo
-                knock = k;
-                return true;
-            } finally { SyncCrypto.wipe(key); }
+            String[] who = new String[1];
+            RemoteLink.Knock k = knockFromAnyPartner(frame, who);
+            if (k == null) return false;
+            knock = k;
+            peer = who[0];
+            return true;
         }
         @Override public boolean onInviteKnock(byte[] frame) {
             if (!lan || knock != null || inviteKnock != null) return false;
@@ -596,18 +669,42 @@ public final class LanSync {
             return inviteKnock != null;
         }
         @Override public String onAddresses(String info) {
-            if (!remoteOn()) return "";
-            storePeerInfo(info, false);
+            String p = peer;
+            if (!remoteOn() || p == null) return "";
+            storePeerInfo(p, info, false);
             String mine = RemoteLink.format(myInfo());
-            markInfoSent();
+            markInfoSent(p);
             return mine;
         }
     }
 
+    /** A valid, fresh knock from one of the partners (not our own echo): which one goes in who[0]. */
+    private RemoteLink.Knock knockFromAnyPartner(byte[] frame, String[] who) {
+        for (String id : peers()) {
+            byte[] key;
+            synchronized (this) { key = loadKey(id); }
+            if (key == null) continue;
+            try {
+                RemoteLink.Knock k = RemoteLink.verifyKnock(key, frame);
+                if (k == null) continue;
+                if (RemoteLink.isOwn(k.nonce) || !replay.add(k.nonce)) return null;
+                who[0] = id;
+                return k;
+            } finally { SyncCrypto.wipe(key); }
+        }
+        return null;
+    }
+
+    /** Room for one more partner (re-pairing someone already paired is always fine). */
+    private boolean roomFor(String id) {
+        List<String> ids = peers();
+        return ids.contains(id) || ids.size() < MAX_PEERS;
+    }
+
     // ----------------------------------------------------------------- discovery (mDNS, best effort)
 
-    private String serviceName() {
-        byte[] key = loadKey();
+    private String serviceName(String peer) {
+        byte[] key = loadKey(peer);
         if (key == null) return null;
         String n = "pup-" + SyncCrypto.fingerprint(key);
         SyncCrypto.wipe(key);
@@ -615,23 +712,27 @@ public final class LanSync {
     }
 
     private synchronized void startNsd() {
-        if (registration != null || server == null) return;
-        final String name = serviceName();
-        if (name == null) return;
+        if (!registrations.isEmpty() || server == null) return;
+        final Map<String, String> names = new HashMap<>(); // service name -> partner
+        for (String id : peers()) { String n = serviceName(id); if (n != null) names.put(n, id); }
+        if (names.isEmpty()) return;
         try {
             nsd = (NsdManager) ctx.getSystemService(Context.NSD_SERVICE);
             if (nsd == null) return;
-            NsdServiceInfo info = new NsdServiceInfo();
-            info.setServiceName(name);
-            info.setServiceType(SERVICE_TYPE);
-            info.setPort(server.getLocalPort());
-            registration = new NsdManager.RegistrationListener() {
-                @Override public void onServiceRegistered(NsdServiceInfo i) { }
-                @Override public void onRegistrationFailed(NsdServiceInfo i, int err) { }
-                @Override public void onServiceUnregistered(NsdServiceInfo i) { }
-                @Override public void onUnregistrationFailed(NsdServiceInfo i, int err) { }
-            };
-            nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, registration);
+            for (Map.Entry<String, String> en : names.entrySet()) {
+                NsdServiceInfo info = new NsdServiceInfo();
+                info.setServiceName(en.getKey());
+                info.setServiceType(SERVICE_TYPE);
+                info.setPort(server.getLocalPort());
+                NsdManager.RegistrationListener reg = new NsdManager.RegistrationListener() {
+                    @Override public void onServiceRegistered(NsdServiceInfo i) { }
+                    @Override public void onRegistrationFailed(NsdServiceInfo i, int err) { }
+                    @Override public void onServiceUnregistered(NsdServiceInfo i) { }
+                    @Override public void onUnregistrationFailed(NsdServiceInfo i, int err) { }
+                };
+                registrations.put(en.getValue(), reg);
+                nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, reg);
+            }
 
             WifiManager wm = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) { multicastLock = wm.createMulticastLock("pup-sync"); multicastLock.setReferenceCounted(false); multicastLock.acquire(); }
@@ -642,7 +743,9 @@ public final class LanSync {
                 @Override public void onStopDiscoveryFailed(String t, int e) { }
                 @Override public void onServiceLost(NsdServiceInfo i) { }
                 @Override public void onServiceFound(NsdServiceInfo i) {
-                    if (i.getServiceName() != null && i.getServiceName().startsWith(name)) resolve(i);
+                    String n = i.getServiceName();
+                    if (n == null) return;
+                    for (Map.Entry<String, String> en : names.entrySet()) if (n.startsWith(en.getKey())) { resolve(i, en.getValue()); return; }
                 }
             };
             nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discovery);
@@ -650,7 +753,7 @@ public final class LanSync {
     }
 
     @SuppressWarnings("deprecation")
-    private void resolve(NsdServiceInfo found) {
+    private void resolve(NsdServiceInfo found, final String peer) {
         try {
             nsd.resolveService(found, new NsdManager.ResolveListener() {
                 @Override public void onResolveFailed(NsdServiceInfo i, int e) { }
@@ -659,19 +762,23 @@ public final class LanSync {
                     if (h == null || !isAllowedPeer(h) || localAddresses().contains(h.getHostAddress())) return; // ourselves
                     if (!(h instanceof Inet4Address)) return;
                     synchronized (LanSync.this) {
-                        prefs().edit().putString("peerHost", h.getHostAddress()).putInt("peerPort", i.getPort()).apply();
+                        if (!isPeer(peer)) return;
+                        peerPrefs(peer).edit().putString("peerHost", h.getHostAddress()).putInt("peerPort", i.getPort()).apply();
                     }
-                    emit("peerFound", "host", h.getHostAddress(), "port", String.valueOf(i.getPort()));
+                    emit("peerFound", "peer", peer, "host", h.getHostAddress(), "port", String.valueOf(i.getPort()));
                 }
             });
         } catch (Exception ignored) { }
     }
 
     private synchronized void stopNsd() {
-        try { if (nsd != null && registration != null) nsd.unregisterService(registration); } catch (Exception ignored) { }
+        for (NsdManager.RegistrationListener reg : registrations.values()) {
+            try { if (nsd != null) nsd.unregisterService(reg); } catch (Exception ignored) { }
+        }
+        registrations.clear();
         try { if (nsd != null && discovery != null) nsd.stopServiceDiscovery(discovery); } catch (Exception ignored) { }
         try { if (multicastLock != null && multicastLock.isHeld()) multicastLock.release(); } catch (Exception ignored) { }
-        registration = null; discovery = null; multicastLock = null;
+        discovery = null; multicastLock = null;
     }
 
     // ----------------------------------------------------------------- internet sync
@@ -681,27 +788,27 @@ public final class LanSync {
     /** Turn internet sync on or off for this phone. Off stops answering and trying anything outside the local network. */
     public synchronized void setRemoteSync(boolean on) {
         prefs().edit().putBoolean("remoteOn", on).apply();
-        lastSentInfo = "";
+        lastSentInfo.clear();
         if (on) { if (isListening()) startRemote(); }
         else stopRemote();
     }
 
     /** Debug builds only: skip the local network so internet sync can be tried with two phones side by side. */
-    public void setRemoteTestMode(boolean on) { remoteTestMode = allowLoopback && on; lastSentInfo = ""; }
+    public void setRemoteTestMode(boolean on) { remoteTestMode = allowLoopback && on; lastSentInfo.clear(); }
 
     /** This phone's public address (port forwarding or a firewall rule on the router), or "" to clear it. Returns an error or "". */
     public synchronized String setMyEndpoint(String text) {
         String v = text == null ? "" : text.trim();
         if (!v.isEmpty() && RemoteLink.parseEndpoint(v, DEFAULT_PORT) == null) return "Use an address like 203.0.113.5:47391, [2001:db8::5]:47391 or home.example.net:47391.";
         prefs().edit().putString("myEndpoint", v).apply();
-        lastSentInfo = "";
+        lastSentInfo.clear();
         return "";
     }
 
     /** This phone's addresses, encrypted with the pair's key, for the couple to send each other. "" when unavailable. */
-    public String connectionCode() {
+    public String connectionCode(String peer) {
         byte[] key;
-        synchronized (this) { key = loadKey(); }
+        synchronized (this) { key = isPeer(peer) ? loadKey(peer) : null; }
         if (key == null || !remoteOn()) { SyncCrypto.wipe(key); return ""; }
         try { return RemoteLink.encodeCode(key, RemoteLink.format(myInfo()), random); }
         catch (Exception e) { return ""; }
@@ -710,37 +817,52 @@ public final class LanSync {
 
     /** Use a connection code the partner sent. Returns an error message, or "" when it worked. */
     public String useConnectionCode(String text) {
-        byte[] key;
-        synchronized (this) { key = loadKey(); }
-        if (key == null) return "Pair first.";
-        String info;
-        try { info = RemoteLink.decodeCode(key, text); } finally { SyncCrypto.wipe(key); }
-        if (info == null) return "That isn't a connection code from your partner's phone.";
+        JSONObject r = new JSONObject();
+        try {
+            String[] who = new String[1];
+            String err = applyConnectionCode(text, who);
+            if (err.isEmpty()) r.put("peer", who[0]); else r.put("error", err);
+        } catch (JSONException ignored) { }
+        return r.toString();
+    }
+
+    private String applyConnectionCode(String text, String[] who) {
+        List<String> ids = peers();
+        if (ids.isEmpty()) return "Pair first.";
+        String info = null;
+        for (String id : ids) {
+            byte[] key;
+            synchronized (this) { key = loadKey(id); }
+            if (key == null) continue;
+            try { info = RemoteLink.decodeCode(key, text); } finally { SyncCrypto.wipe(key); }
+            if (info != null) { who[0] = id; break; }
+        }
+        if (info == null) return "That isn't a connection code from one of your partners' phones.";
         RemoteLink.Info i = RemoteLink.parse(info, remoteTestMode);
         if (i == null) return "That code couldn't be read. Ask for a new one.";
         if (i.at < System.currentTimeMillis() - CODE_MAX_AGE_MS) return "That code is more than a week old. Ask for a new one.";
         if (i.samePlaces(myInfo())) return "That's this phone's own code. Paste the one from your partner's phone.";
         if (i.isEmpty()) return "Your partner's phone has no internet address right now. Ask them to try again on another network, or set a public address.";
-        storePeerInfo(info, true);
+        storePeerInfo(who[0], info, true);
         return "";
     }
 
     /** Try to reach the partner over the internet only. Reports "remoteTest" { ok, via | error }. */
-    public boolean testRemote() {
+    public boolean testRemote(final String peer) {
         final byte[] key;
-        synchronized (this) { key = loadKey(); }
+        synchronized (this) { key = isPeer(peer) ? loadKey(peer) : null; }
         if (key == null || !remoteOn()) { SyncCrypto.wipe(key); return false; }
         io.execute(() -> {
             Route r = null;
             try {
-                r = openDirect(key, TIMEOUT_MS);
-                Work w = new Work();
+                r = openDirect(peer, key, TIMEOUT_MS);
+                Work w = new Work(peer);
                 w.test = true;
                 if (r != null) { runClient(r, key, w); return; }
-                if (queueForWindow(w)) { emit("remoteTest", "waiting", "1"); return; }
-                emit("remoteTest", "ok", false, "error", remoteHint());
+                if (queueForWindow(w)) { emit("remoteTest", "peer", peer, "waiting", "1"); return; }
+                emitFail(peer, "remoteTest", remoteHint(peer));
             } catch (Exception e) {
-                emit("remoteTest", "ok", false, "error", remoteHint());
+                emitFail(peer, "remoteTest", remoteHint(peer));
             } finally {
                 if (r != null) r.close();
                 SyncCrypto.wipe(key);
@@ -756,15 +878,22 @@ public final class LanSync {
         r.put("test", remoteTestMode);
         r.put("endpoint", p.getString("myEndpoint", ""));
         r.put("mine", new JSONArray(myAddresses()));
-        RemoteLink.Info peer = peerInfo();
+        r.put("background", background);
+        r.put("exactAlarms", canUseExactAlarms());
+        return r;
+    }
+
+    /** One partner's side of internet sync: where we think they are, and how the last sync went. */
+    private JSONObject peerRemoteStatus(String id) throws JSONException {
+        JSONObject r = new JSONObject();
+        RemoteLink.Info peer = peerInfo(id);
         r.put("peerAddrs", new JSONArray(peer == null ? new ArrayList<String>() : peer.addrs));
         r.put("peerEndpoint", peer == null ? "" : peer.endpoint);
         r.put("peerInfoAt", peer == null ? 0 : peer.at);
-        r.put("lastRoute", lastRoute);
-        synchronized (remoteLock) { r.put("waiting", pending != null); }
-        r.put("background", background);
-        r.put("exactAlarms", canUseExactAlarms());
-        r.put("addressChanged", partnerLostUs());
+        String route = lastRoutes.get(id);
+        r.put("lastRoute", route == null ? "" : route);
+        synchronized (remoteLock) { r.put("waiting", pending.containsKey(id)); }
+        r.put("addressChanged", partnerLostUs(id));
         return r;
     }
 
@@ -838,29 +967,30 @@ public final class LanSync {
         return out;
     }
 
-    private RemoteLink.Info peerInfo() { return RemoteLink.parse(prefs().getString("peerInfo", null), remoteTestMode); }
+    private RemoteLink.Info peerInfo(String peer) { return RemoteLink.parse(peerPrefs(peer).getString("peerInfo", null), remoteTestMode); }
 
-    private void storePeerInfo(String text, boolean force) {
+    private void storePeerInfo(String peer, String text, boolean force) {
         RemoteLink.Info i = RemoteLink.parse(text, remoteTestMode);
         if (i == null || i.samePlaces(myInfo())) return; // never take our own addresses for the partner's
         synchronized (this) {
-            RemoteLink.Info old = peerInfo();
+            if (!isPeer(peer)) return;
+            RemoteLink.Info old = peerInfo(peer);
             if (!force && old != null && i.at < old.at) return;
-            prefs().edit().putString("peerInfo", text).apply();
+            peerPrefs(peer).edit().putString("peerInfo", text).apply();
         }
     }
 
-    private void markInfoSent() {
+    private void markInfoSent(String peer) {
         RemoteLink.Info mine = myInfo();
-        lastSentInfo = placesKey(mine);
-        lastSentInfoAt = System.currentTimeMillis();
-        rememberKnown(mine);
+        lastSentInfo.put(peer, placesKey(mine));
+        lastSentInfoAt.put(peer, System.currentTimeMillis());
+        rememberKnown(peer, mine);
     }
 
     /** The addresses the partner's phone has for us (as of the last time we told it). */
-    private void rememberKnown(RemoteLink.Info mine) {
-        if (mine.addrs.isEmpty()) return; // offline for a moment: that tells the partner nothing new
-        prefs().edit().putString("knownByPartner", android.text.TextUtils.join(",", mine.addrs)).apply();
+    private void rememberKnown(String peer, RemoteLink.Info mine) {
+        if (mine.addrs.isEmpty() || !isPeer(peer)) return; // offline for a moment: that tells the partner nothing new
+        peerPrefs(peer).edit().putString("knownByPartner", android.text.TextUtils.join(",", mine.addrs)).apply();
     }
 
     /**
@@ -868,9 +998,9 @@ public final class LanSync {
      * public address to fall back on: their phone can't find us until a sync from this side gets through, or they get
      * a fresh connection code.
      */
-    private boolean partnerLostUs() {
+    private boolean partnerLostUs(String peer) {
         if (!remoteOn() || !prefs().getString("myEndpoint", "").isEmpty()) return false;
-        String known = prefs().getString("knownByPartner", "");
+        String known = peerPrefs(peer).getString("knownByPartner", "");
         if (known.isEmpty()) return false;
         List<String> now = myAddresses();
         if (now.isEmpty()) return false; // offline: nothing to tell
@@ -878,24 +1008,25 @@ public final class LanSync {
         return true;
     }
 
-    private boolean needInfoSend() {
-        return !placesKey(myInfo()).equals(lastSentInfo) || System.currentTimeMillis() - lastSentInfoAt > ADDR_RESEND_MS;
+    private boolean needInfoSend(String peer) {
+        Long at = lastSentInfoAt.get(peer);
+        return !placesKey(myInfo()).equals(lastSentInfo.get(peer)) || at == null || System.currentTimeMillis() - at > ADDR_RESEND_MS;
     }
 
     /** The local network first (unchanged from before internet sync), then the partner's internet addresses. */
-    private Route openRoute(InetAddress lanAddr, int lanPort, byte[] key, boolean remote, int readTimeoutMs) {
+    private Route openRoute(String peer, InetAddress lanAddr, int lanPort, byte[] key, boolean remote, int readTimeoutMs) {
         if (lanAddr != null && !remoteTestMode) {
             try { return new Route(connect(lanAddr, lanPort, readTimeoutMs), false, "wifi"); }
             catch (IOException e) { /* not on the same network right now */ }
         }
-        return remote ? openDirect(key, readTimeoutMs) : null;
+        return remote ? openDirect(peer, key, readTimeoutMs) : null;
     }
 
     /** Connect straight to one of the partner's internet addresses and open a session. */
-    private Route openDirect(byte[] key, int readTimeoutMs) { return openDirect(key, readTimeoutMs, REMOTE_CONNECT_MS, 6); }
+    private Route openDirect(String peer, byte[] key, int readTimeoutMs) { return openDirect(peer, key, readTimeoutMs, REMOTE_CONNECT_MS, 6); }
 
-    private Route openDirect(byte[] key, int readTimeoutMs, int connectMs, int maxTargets) {
-        List<InetSocketAddress> targets = directTargets(peerInfo());
+    private Route openDirect(String peer, byte[] key, int readTimeoutMs, int connectMs, int maxTargets) {
+        List<InetSocketAddress> targets = directTargets(peerInfo(peer));
         for (InetSocketAddress t : targets.subList(0, Math.min(maxTargets, targets.size()))) {
             Socket s = new Socket();
             try {
@@ -939,27 +1070,27 @@ public final class LanSync {
         if (w.payload != null) {
             String reply = SyncProtocol.sync(in, out, key, w.payload, random);
             w.payload = null;
-            syncSucceeded(r.via, reply);
+            syncSucceeded(w.peer, r.via, reply);
         }
         if (!w.media.isEmpty()) {
             JSONArray got = new JSONArray(), missing = new JSONArray();
             boolean reached = fetchOverSession(r, key, w.media, got, missing);
             w.media.clear();
             JSONObject d = new JSONObject();
-            d.put("ok", reached); d.put("got", got); d.put("missing", missing);
+            d.put("ok", reached); d.put("got", got); d.put("missing", missing); d.put("peer", w.peer);
             listener.onSyncEvent("mediaReady", d);
         }
         try {
             String theirs = SyncProtocol.exchangeAddresses(in, out, key, RemoteLink.format(myInfo()), random);
-            storePeerInfo(theirs, false);
-            markInfoSent();
+            storePeerInfo(w.peer, theirs, false);
+            markInfoSent(w.peer);
         } catch (Exception e) {
             if (w.test) throw e;
         }
         if (w.test) {
             w.test = false;
-            lastRoute = r.via;
-            emit("remoteTest", "ok", "true", "via", r.via);
+            lastRoutes.put(w.peer, r.via);
+            emit("remoteTest", "peer", w.peer, "ok", "true", "via", r.via);
         }
     }
 
@@ -982,12 +1113,12 @@ public final class LanSync {
     }
 
     /** Together on the local network: tell each other where to find one another later. Best effort. */
-    private void shareAddressesOverLan(InetAddress addr, int port, byte[] key) {
-        if (!needInfoSend()) return;
+    private void shareAddressesOverLan(String peer, InetAddress addr, int port, byte[] key) {
+        if (!needInfoSend(peer)) return;
         try (Socket s = connect(addr, port, MEDIA_TIMEOUT_MS)) {
             String theirs = SyncProtocol.exchangeAddresses(s.getInputStream(), s.getOutputStream(), key, RemoteLink.format(myInfo()), random);
-            storePeerInfo(theirs, false);
-            markInfoSent();
+            storePeerInfo(peer, theirs, false);
+            markInfoSent(peer);
         } catch (Exception e) {
             Log.w(TAG, "address exchange skipped: " + e.getClass().getSimpleName());
         }
@@ -995,47 +1126,48 @@ public final class LanSync {
 
     /** Keep work for the next punch window. False when a punch can't work (no IPv6 on one side, nothing known). */
     private boolean queueForWindow(Work w) {
-        if (!canPunch()) return false;
+        if (!canPunch(w.peer)) return false;
         synchronized (remoteLock) {
-            if (pending == null) pending = w;
+            Work p = pending.get(w.peer);
+            if (p == null) pending.put(w.peer, w);
             else {
-                if (w.payload != null) pending.payload = w.payload; // the newest data replaces older
-                for (String id : w.media) if (!pending.media.contains(id)) pending.media.add(id);
-                pending.test |= w.test;
-                pending.since = Math.max(pending.since, w.since);
+                if (w.payload != null) p.payload = w.payload; // the newest data replaces older
+                for (String id : w.media) if (!p.media.contains(id)) p.media.add(id);
+                p.test |= w.test;
+                p.since = Math.max(p.since, w.since);
             }
         }
         return true;
     }
 
-    private boolean canPunch() {
+    private boolean canPunch(String peer) {
         Thread t;
         synchronized (this) { t = punchThread; }
-        return t != null && t.isAlive() && !punchPairs(peerInfo()).isEmpty();
+        return t != null && t.isAlive() && !punchPairs(peerInfo(peer)).isEmpty();
     }
 
     /** Try again next window, or give up and say so. */
     private void retryLater(Work w) {
-        if (System.currentTimeMillis() - w.since < PENDING_MS && remoteOn() && queueForWindow(w)) return;
-        giveUp(w, remoteFailure());
+        if (System.currentTimeMillis() - w.since < PENDING_MS && remoteOn() && isPeer(w.peer) && queueForWindow(w)) return;
+        giveUp(w, remoteFailure(w.peer));
     }
 
     private void giveUp(Work w, String why) {
-        if (w.payload != null) emit("syncResult", "ok", false, "error", why);
+        if (w.payload != null) emitFail(w.peer, "syncResult", why);
         if (!w.media.isEmpty()) {
             try {
                 JSONObject d = new JSONObject();
-                d.put("ok", false); d.put("got", new JSONArray()); d.put("missing", new JSONArray(w.media));
+                d.put("ok", false); d.put("got", new JSONArray()); d.put("missing", new JSONArray(w.media)); d.put("peer", w.peer);
                 listener.onSyncEvent("mediaReady", d);
             } catch (JSONException ignored) { }
         }
-        if (w.test) emit("remoteTest", "ok", false, "error", remoteHint());
+        if (w.test) emitFail(w.peer, "remoteTest", remoteHint(w.peer));
     }
 
     private void failPending(String why) {
-        Work w;
-        synchronized (remoteLock) { w = pending; pending = null; }
-        if (w != null) giveUp(w, why);
+        List<Work> ws;
+        synchronized (remoteLock) { ws = new ArrayList<>(pending.values()); pending.clear(); }
+        for (Work w : ws) giveUp(w, why);
     }
 
     private synchronized void startRemote() {
@@ -1090,7 +1222,7 @@ public final class LanSync {
     /** The next meeting slot: on the half minute in front or with a sync waiting, else every 2 or 6 minutes. */
     long nextSlot(long now) {
         boolean waiting;
-        synchronized (remoteLock) { waiting = pending != null; }
+        synchronized (remoteLock) { waiting = !pending.isEmpty(); }
         long every = slotEvery(foreground, waiting, now - lastActiveAt);
         long start = now - now % every;
         if (now - start > 1500) start += every;
@@ -1142,37 +1274,57 @@ public final class LanSync {
         return Math.min(75_000, slot + WINDOW_OPEN_MS + 3000 - now);
     }
 
+    /** Every partner gets the slot at once (each phone punches from the same port to different partners). */
     private void runWindow(long deadline) {
+        List<String> ids = peers();
+        if (ids.size() == 1) { runWindow(ids.get(0), deadline); return; }
+        List<Thread> ts = new ArrayList<>();
+        for (final String id : ids) {
+            Thread t = new Thread(() -> {
+                try { runWindow(id, deadline); }
+                catch (RuntimeException e) { Log.w(TAG, "punch window failed: " + e.getClass().getSimpleName()); }
+            }, "pup-sync-window");
+            t.setDaemon(true);
+            ts.add(t);
+            t.start();
+        }
+        for (Thread t : ts) {
+            try { t.join(Math.max(1, deadline - System.currentTimeMillis()) + 60_000); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+        }
+    }
+
+    private void runWindow(String peer, long deadline) {
         Work work;
-        synchronized (remoteLock) { work = pending; pending = null; }
+        synchronized (remoteLock) { work = pending.remove(peer); }
         byte[] key;
-        synchronized (this) { key = loadKey(); }
+        synchronized (this) { key = loadKey(peer); }
         Socket s = null;
         try {
             if (key == null) return;
             if (work != null) {
                 // The partner may be reachable directly by now. Quick tries only: the slot is for the punch below,
                 // and a firewall that silently drops the attempt would otherwise eat the whole slot.
-                Route r = openDirect(key, TIMEOUT_MS, (int) WINDOW_DIRECT_MS, 2);
+                Route r = openDirect(peer, key, TIMEOUT_MS, (int) WINDOW_DIRECT_MS, 2);
                 if (r != null) { try { runClient(r, key, work); } finally { r.close(); } return; }
-            } else if (recentlyOnWifi()) {
+            } else if (recentlyOnWifi(peer)) {
                 return; // together on the local network: nothing to punch for
             }
-            List<InetSocketAddress[]> pairs = punchPairs(peerInfo());
+            List<InetSocketAddress[]> pairs = punchPairs(peerInfo(peer));
             if (pairs.isEmpty()) return;
             s = punchAny(pairs, deadline);
             if (s == null) return;
             s.setSoTimeout(TIMEOUT_MS);
             int role = RemoteLink.negotiate(s.getInputStream(), s.getOutputStream(), key, work != null, replay, random);
             if (role == RemoteLink.ROLE_CLIENT) {
-                runClient(new Route(s, true, "punch"), key, work);
+                runClient(new Route(s, true, "punch"), key, work != null ? work : new Work(peer));
             } else if (role == RemoteLink.ROLE_HOST) {
-                int n = RemoteLink.serveLoop(s.getInputStream(), s.getOutputStream(), new PartnerHost(s.getInetAddress().getHostAddress(), false), random, SyncCrypto.PBKDF2_ITERATIONS);
+                int n = RemoteLink.serveLoop(s.getInputStream(), s.getOutputStream(), new PartnerHost(s.getInetAddress().getHostAddress(), peer), random, SyncCrypto.PBKDF2_ITERATIONS);
                 if (n > 0) {
-                    lastRoute = "punch";
+                    lastRoutes.put(peer, "punch");
                     // Our data went across in the reply to the partner's sync.
-                    if (work != null && work.payload != null) { work.payload = null; emit("syncResult", "ok", "true", "served", "1"); }
-                    if (work != null && work.test) { work.test = false; emit("remoteTest", "ok", "true", "via", "punch"); }
+                    if (work != null && work.payload != null) { work.payload = null; emit("syncResult", "peer", peer, "ok", "true", "served", "1"); }
+                    if (work != null && work.test) { work.test = false; emit("remoteTest", "peer", peer, "ok", "true", "via", "punch"); }
                 }
             }
         } catch (Exception e) {
@@ -1184,8 +1336,8 @@ public final class LanSync {
         }
     }
 
-    private boolean recentlyOnWifi() {
-        return "wifi".equals(lastRoute) && System.currentTimeMillis() - prefs().getLong("lastSync", 0) < 2 * 60 * 1000;
+    private boolean recentlyOnWifi(String peer) {
+        return "wifi".equals(lastRoutes.get(peer)) && System.currentTimeMillis() - peerPrefs(peer).getLong("lastSync", 0) < 2 * 60 * 1000;
     }
 
     /** Each of this phone's internet addresses with each of the partner's (same kind). */
@@ -1261,14 +1413,16 @@ public final class LanSync {
                 if (ik != null) hostInvite(s, ik);
                 return;
             }
-            synchronized (this) { key = loadKey(); }
-            if (key == null || !remoteOn()) return;
-            RemoteLink.Knock k = RemoteLink.verifyKnock(key, frame);
-            if (k == null || RemoteLink.isOwn(k.nonce) || !replay.add(k.nonce)) return;
+            if (!remoteOn()) return;
+            String[] who = new String[1];
+            RemoteLink.Knock k = knockFromAnyPartner(frame, who);
+            if (k == null) return;
+            synchronized (this) { key = loadKey(who[0]); }
+            if (key == null) return;
             s.setSoTimeout(TIMEOUT_MS);
-            PartnerHost host = new PartnerHost(s.getInetAddress().getHostAddress(), false);
+            PartnerHost host = new PartnerHost(s.getInetAddress().getHostAddress(), who[0]);
             host.knock = k;
-            if (RemoteLink.serveSession(s.getInputStream(), s.getOutputStream(), key, k.nonce, host, random, SyncCrypto.PBKDF2_ITERATIONS) > 0) lastRoute = "internet";
+            if (RemoteLink.serveSession(s.getInputStream(), s.getOutputStream(), key, k.nonce, host, random, SyncCrypto.PBKDF2_ITERATIONS) > 0) lastRoutes.put(who[0], "internet");
         } catch (Exception e) {
             Log.w(TAG, "internet connection rejected: " + e.getClass().getSimpleName());
         } finally {
@@ -1278,15 +1432,15 @@ public final class LanSync {
         }
     }
 
-    private String remoteFailure() {
-        RemoteLink.Info peer = peerInfo();
+    private String remoteFailure(String id) {
+        RemoteLink.Info peer = peerInfo(id);
         if (peer == null || peer.isEmpty()) return "Couldn't reach your partner on Wi-Fi, and this phone doesn't know an internet address for them yet. Sync once on the same Wi-Fi with internet sync on for both of you, or use their connection code.";
         return "Couldn't reach your partner on Wi-Fi or over the internet. Their phone needs internet sync on and the app open (or Live notifications on). Some mobile networks block direct connections.";
     }
 
     /** Why the internet route didn't work, as specifically as this phone can tell. */
-    private String remoteHint() {
-        RemoteLink.Info peer = peerInfo();
+    private String remoteHint(String id) {
+        RemoteLink.Info peer = peerInfo(id);
         boolean myV6 = false;
         for (String h : myAddresses()) if (h.indexOf(':') >= 0) myV6 = true;
         if (peer == null || peer.isEmpty()) return "This phone doesn't know an internet address for your partner yet. Sync once on the same Wi-Fi with internet sync on for both of you, or paste their connection code.";
@@ -1335,7 +1489,7 @@ public final class LanSync {
     public synchronized String createInvite(String infoJson, String endpoint) {
         JSONObject r = new JSONObject();
         try {
-            if (isPaired()) { r.put("error", "This phone is already paired."); return r.toString(); }
+            if (peers().size() >= MAX_PEERS) { r.put("error", "You're paired with " + MAX_PEERS + " partners, the most this app allows. Unlink one first."); return r.toString(); }
             if (parsePeer(infoJson) == null) { r.put("error", "Invalid device info."); return r.toString(); }
             String ep = endpoint == null ? "" : endpoint.trim();
             if (!ep.isEmpty() && RemoteLink.parseEndpoint(ep, DEFAULT_PORT) == null) { r.put("error", "Use a public address like 203.0.113.5:47391 or home.example.net:47391, or leave it empty."); return r.toString(); }
@@ -1396,7 +1550,7 @@ public final class LanSync {
     public String joinInvite(String text, String infoJson) {
         final RemotePair.Invite inv = RemotePair.decodeInvite(text);
         synchronized (this) {
-            if (isPaired()) return "This phone is already paired.";
+            if (peers().size() >= MAX_PEERS) return "You're paired with " + MAX_PEERS + " partners, the most this app allows. Unlink one first.";
             if (parsePeer(infoJson) == null) return "Invalid device info.";
             if (inv == null) return "That isn't a Pup Tracker invite. Paste the whole message your partner sent.";
             if (inv.expired(System.currentTimeMillis())) return "That invite has expired. Ask your partner for a new one.";
@@ -1565,7 +1719,9 @@ public final class LanSync {
         JSONObject peer = parsePeer(res.peerInfo);
         if (peer == null) throw new IOException("bad peer info");
         String net = new JSONObject(res.peerInfo).optString("net", "");
+        String id = peer.optString("deviceId");
         synchronized (this) {
+            if (!roomFor(id)) throw new IOException("too many partners");
             storePairing(res.key, peer, "", DEFAULT_PORT);
             prefs().edit().putBoolean("remoteOn", true).apply(); // paired from afar: they'll need internet sync
             invite = null;
@@ -1576,8 +1732,8 @@ public final class LanSync {
             if (foreground || background) { ensureServer(); startNsd(); startRemote(); }
         }
         SyncCrypto.wipe(res.key);
-        storePeerInfo(net, true);
-        rememberKnown(myInfo());
+        storePeerInfo(id, net, true);
+        rememberKnown(id, myInfo());
         stopPairThread();
         JSONObject d = new JSONObject();
         d.put("ok", true); d.put("initiator", initiator); d.put("peer", peer); d.put("remote", true);
@@ -1715,10 +1871,14 @@ public final class LanSync {
         } catch (JSONException | NullPointerException e) { return null; }
     }
 
+    /** Add a partner (or replace the pairing with someone paired before). */
     private void storePairing(byte[] key, JSONObject peer, String host, int port) {
         String wrapped = wrap(key);
         if (wrapped == null) return;
-        prefs().edit()
+        String id = peer.optString("deviceId");
+        stopNsd(); // announced again, with this pairing too, by the caller
+        lastRoutes.remove(id); lastSentInfo.remove(id); lastSentInfoAt.remove(id);
+        peerPrefs(id).edit().clear()
                 .putString("key", wrapped)
                 .putString("peerDeviceId", peer.optString("deviceId"))
                 .putString("peerName", peer.optString("name"))
@@ -1726,8 +1886,9 @@ public final class LanSync {
                 .putString("peerHost", host)
                 .putInt("peerPort", port)
                 .putLong("pairedAt", System.currentTimeMillis())
-                .remove("lastSync")
-                .apply();
+                .commit();
+        List<String> ids = peers();
+        if (!ids.contains(id)) { ids.add(id); setPeers(ids); }
     }
 
     private void emit(String type, String... kv) {
@@ -1735,6 +1896,15 @@ public final class LanSync {
             JSONObject d = new JSONObject();
             for (int i = 0; i + 1 < kv.length; i += 2) d.put(kv[i], kv[i + 1]);
             if (d.has("ok")) d.put("ok", "true".equals(d.optString("ok")));
+            listener.onSyncEvent(type, d);
+        } catch (JSONException ignored) { }
+    }
+
+    /** A failed sync, test or fetch with one partner. */
+    private void emitFail(String peer, String type, String error) {
+        try {
+            JSONObject d = new JSONObject();
+            d.put("ok", false); d.put("error", error); d.put("peer", peer);
             listener.onSyncEvent(type, d);
         } catch (JSONException ignored) { }
     }
@@ -1771,8 +1941,8 @@ public final class LanSync {
         } catch (Exception e) { return null; }
     }
 
-    private byte[] loadKey() {
-        String s = prefs().getString("key", null);
+    private byte[] loadKey(String peer) {
+        String s = peerPrefs(peer).getString("key", null);
         if (s == null || s.indexOf(':') < 0) return null;
         try {
             String[] parts = s.split(":", 2);

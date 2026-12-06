@@ -31,16 +31,16 @@ final class SyncHub implements LanSync.Listener {
         if (a != null) a.sendEvent(type, data);
     }
 
-    @Override public String mergeFromPartner(String payloadJson) throws Exception {
+    @Override public String mergeFromPartner(String peer, String payloadJson) throws Exception {
         MainActivity a = MainActivity.resumedActivity();
         if (a != null) {
             LiveAlerts.markSeen(app, payloadJson); // the open app announces these itself
-            return a.mergeInPage(payloadJson);
+            return a.mergeInPage(peer, payloadJson);
         }
-        String reply = LiveAlerts.receiveInBackground(app, payloadJson);
+        String reply = LiveAlerts.receiveInBackground(app, peer, payloadJson);
         // Proof handed in while the app is closed: fetch the photos/recordings now, so they're ready to review.
         java.util.List<String> ids = pendingProofIds(payloadJson);
-        if (!ids.isEmpty()) lanSync(app).fetchMedia(ids);
+        if (!ids.isEmpty()) lanSync(app).fetchMedia(peer, ids);
         return reply;
     }
 

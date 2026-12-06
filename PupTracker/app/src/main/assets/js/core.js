@@ -2776,6 +2776,128 @@
 
   function serializeState(state) { return JSON.stringify(state); }
 
+  // ------------------------------------------------------------ the book: one private relationship per partner
+
+  /*
+   * A phone paired with several partners keeps a "book": one classic state per partner (rels), in pairing order,
+   * plus the "Just me" state while there is no partner (solo). Each relationship syncs only with its own partner,
+   * so nothing one partner shares ever reaches another. Name, look and phone settings are the same in every
+   * relationship; the role is per relationship.
+   */
+  const BOOK_FORMAT = "pup-book-v1";
+  const BOOK_BACKUP_FORMAT = "pup-tracker-book-backup-v1";
+  const MAX_PARTNERS = 8;
+
+  /** The partner a relationship is with ("" for "Just me"). */
+  function relKey(state) { return state && state.partner ? state.partner.deviceId : ""; }
+
+  function newBook(state) {
+    const book = { format: BOOK_FORMAT, deviceId: state.deviceId, order: [], rels: {}, solo: null };
+    if (state.partner) { book.rels[state.partner.deviceId] = state; book.order.push(state.partner.deviceId); }
+    else book.solo = state;
+    return book;
+  }
+
+  /** The relationships in pairing order, or just "Just me" when there is no partner. */
+  function bookStates(book) {
+    const list = book.order.map((id) => book.rels[id]).filter(Boolean);
+    return list.length ? list : [book.solo];
+  }
+
+  function serializeBook(book) { return JSON.stringify(book); }
+
+  /** Load a saved book, or a pre-2.0 single state (which becomes a book). Never throws. */
+  function loadBook(raw, legacy, ctx) {
+    let obj = null;
+    if (raw) { try { obj = JSON.parse(raw); } catch (e) { obj = null; } }
+    if (!isObj(obj) || obj.format !== BOOK_FORMAT) {
+      const res = loadState(raw, legacy, ctx);
+      return res.state ? { book: newBook(res.state), source: res.source } : { book: null, source: "corrupt", errors: res.errors };
+    }
+    if (typeof obj.deviceId !== "string" || !ID_RE.test(obj.deviceId)) return { book: null, source: "corrupt", errors: ["Saved data could not be read."] };
+    const book = { format: BOOK_FORMAT, deviceId: obj.deviceId, order: [], rels: {}, solo: null };
+    const errors = [];
+    const order = Array.isArray(obj.order) ? obj.order : [];
+    for (const id of order) {
+      if (typeof id !== "string" || !ID_RE.test(id) || book.rels[id] || !isObj(obj.rels) || !isObj(obj.rels[id])) continue;
+      const res = loadState(JSON.stringify(obj.rels[id]), null, ctx);
+      const st = res.state;
+      if (!st || st.deviceId !== book.deviceId || relKey(st) !== id) { errors.push(`The relationship with ${id} couldn't be read.`); continue; }
+      book.rels[id] = st; book.order.push(id);
+      if (book.order.length >= MAX_PARTNERS) break;
+    }
+    if (isObj(obj.solo)) {
+      const res = loadState(JSON.stringify(obj.solo), null, ctx);
+      if (res.state && res.state.deviceId === book.deviceId) { if (res.state.partner) forgetPartner(res.state, ctx.now); book.solo = res.state; }
+    }
+    if (!book.order.length && !book.solo) book.solo = createState({ now: ctx.now, deviceId: book.deviceId });
+    if (book.order.length) book.solo = null;
+    return { book, source: errors.length ? "partial" : "book", errors };
+  }
+
+  /**
+   * A relationship for a newly paired partner. The first partner takes over "Just me" (what you had becomes shared
+   * with them); later ones start empty, with your name, look and settings. Pairing again with someone keeps what
+   * you had together. role: your role with them (organizer, participant, or solo for "we both lead").
+   */
+  function addRel(book, partnerId, role, now) {
+    if (typeof partnerId !== "string" || !ID_RE.test(partnerId) || partnerId === book.deviceId) return null;
+    if (book.rels[partnerId]) return book.rels[partnerId];
+    if (book.order.length >= MAX_PARTNERS) return null;
+    let st;
+    if (book.solo && !book.order.length) {
+      st = book.solo;
+      book.solo = null;
+    } else {
+      const from = bookStates(book)[0];
+      st = createState({ now, deviceId: book.deviceId, empty: true });
+      if (from) { st.profile = { ...from.profile }; st.settings = { ...from.settings }; }
+    }
+    if (ROLES.includes(role) && !roleLock(st)) st.profile.role = role;
+    touchMember(st, now);
+    book.rels[partnerId] = st;
+    book.order.push(partnerId);
+    return st;
+  }
+
+  /**
+   * Unlink one partner. With others left, what you shared with this one is removed from this phone (they keep their
+   * copy). The last one becomes "Just me" again, keeping everything, as before multi-partner pairing.
+   */
+  function removeRel(book, partnerId, now) {
+    const st = book.rels[partnerId];
+    if (!st) return null;
+    delete book.rels[partnerId];
+    book.order = book.order.filter((id) => id !== partnerId);
+    if (!book.order.length) { forgetPartner(st, now); book.solo = st; }
+    return st;
+  }
+
+  /**
+   * Copy your name, look and phone settings from one relationship to all the others (the role stays per
+   * relationship). Returns the partners whose copy changed, so they hear about it at the next sync.
+   */
+  function shareProfile(book, from, now) {
+    const changed = [];
+    const key = (st) => JSON.stringify([{ ...st.profile, role: "" }, st.settings]);
+    const want = key(from);
+    for (const st of book.order.map((id) => book.rels[id]).concat(book.solo ? [book.solo] : [])) {
+      if (!st || st === from || key(st) === want) continue;
+      st.profile = { ...from.profile, role: st.profile.role };
+      st.settings = { ...from.settings };
+      touchMember(st, now);
+      if (st.partner) changed.push(st.partner.deviceId);
+    }
+    return changed;
+  }
+
+  /** A backup of every relationship on this phone. */
+  function serializeBookBackup(book, now) {
+    const rels = {};
+    for (const id of book.order) rels[id] = serializeBackup(book.rels[id], now);
+    return { format: BOOK_BACKUP_FORMAT, exportedAt: new Date(now).toISOString(), order: book.order.slice(), rels, solo: book.solo ? serializeBackup(book.solo, now) : null };
+  }
+
   // ------------------------------------------------------------ sync (local Wi-Fi, no server)
 
   /** The shared part of the state sent to a paired partner. Settings stay on each device. */
@@ -2929,6 +3051,7 @@
     validateAgreementInput, saveAgreement, respondAgreement, deleteAgreement, agreementStatus, canEditAgreement, consentMembers,
     dailyCounts, streaks, summary, badges,
     validateData, migrateV1, parseBackup, serializeBackup, applyData, loadState, serializeState,
+    BOOK_FORMAT, BOOK_BACKUP_FORMAT, MAX_PARTNERS, relKey, newBook, bookStates, serializeBook, loadBook, addRel, removeRel, shareProfile, serializeBookBackup,
     syncPayload, mergeShared, validateSyncPayload, applyMerge, applyNativeActions,
     STREAK_BONUS, validateRoutineInput, saveRoutine, deleteRoutine, findRoutine, syncRoutineTasks, routineStreak, processRoutines, routineBoard, routinePerson, daysOff,
     REVIEW_MONTHS, defaultReviewPlan, setReviewPlan, lastReviewed, agreementsToReview, nextReviewAt, keepAgreement,

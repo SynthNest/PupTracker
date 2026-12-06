@@ -218,6 +218,8 @@ public final class RemoteLink {
         SessionHost(SyncProtocol.Host h) { this.h = h; }
         @Override public String pairingCode() { return null; }
         @Override public byte[] sharedKey() { return h.sharedKey(); }
+        @Override public byte[][] sharedKeys() { return h.sharedKeys(); }
+        @Override public void usePeer(int index) { h.usePeer(index); }
         @Override public void onPairingFailure() { }
         @Override public String onPaired(byte[] key, String clientInfoJson) throws Exception { throw new SyncProtocol.ProtocolException("not pairing"); }
         @Override public String onSync(String payloadJson) throws Exception { return h.onSync(payloadJson); }

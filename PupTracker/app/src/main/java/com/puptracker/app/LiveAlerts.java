@@ -50,8 +50,9 @@ final class LiveAlerts {
     static final String CH_CLICKS = "clicks";
     static final String CH_QUIET = "partner_quiet";
     static final String CH_LIVE = "live";
-    private static final String INBOX = "live-inbox.json";
+    private static final String INBOX = "live-inbox.json";       // before 2.0: one partner
     private static final String SNAPSHOT = "live-snapshot.json";
+    private static final Pattern PEER = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
     private static final Pattern ALERT_ID = Pattern.compile("^[A-Za-z0-9:_-]{1,160}$");
     private static final Pattern HHMM = Pattern.compile("^([01]\\d|2[0-3]):([0-5]\\d)$");
     private static final long SEEN_TTL_MS = 3L * 24 * 3600 * 1000;
@@ -78,47 +79,95 @@ final class LiveAlerts {
                     .putString("quietEnd", HHMM.matcher(qe).matches() ? qe : "07:00")
                     .putString("partnerName", ReminderScheduler.trim(o.optString("partnerName", ""), 32))
                     .apply();
-            if (!o.optBoolean("on", false)) { synchronized (FILES) { new File(c.getFilesDir(), SNAPSHOT).delete(); } }
+            if (!o.optBoolean("on", false)) dropSnapshots(c, null);
         } catch (JSONException ignored) { }
     }
 
-    static void setSnapshot(Context c, String json) {
-        if (!isOn(c)) return;
-        synchronized (FILES) { writeFile(c, SNAPSHOT, json); }
+    private static String snapshotName(String peer) { return "live-snapshot-" + peer + ".json"; }
+    private static String inboxName(String peer) { return "live-inbox-" + peer + ".json"; }
+
+    /** Our last saved copy of what we share with one partner, handed back when they sync while the app is closed. */
+    static void setSnapshot(Context c, String peer, String json) {
+        if (!isOn(c) || peer == null || !PEER.matcher(peer).matches()) return;
+        synchronized (FILES) { writeFile(c, snapshotName(peer), json); }
     }
 
-    /** The partner's latest data received while the app was closed, or "" (and the inbox is emptied). */
-    static String takeInbox(Context c) {
+    /** Snapshots of partners no longer in the list (all of them when keep is null). */
+    static void dropSnapshots(Context c, java.util.Collection<String> keep) {
         synchronized (FILES) {
-            File f = new File(c.getFilesDir(), INBOX);
-            String s = readFile(f);
-            f.delete();
-            return s == null ? "" : s;
+            new File(c.getFilesDir(), SNAPSHOT).delete();
+            File[] fs = c.getFilesDir().listFiles();
+            if (fs == null) return;
+            for (File f : fs) {
+                String n = f.getName();
+                if (!n.startsWith("live-snapshot-") || !n.endsWith(".json")) continue;
+                String peer = n.substring("live-snapshot-".length(), n.length() - ".json".length());
+                if (keep == null || !keep.contains(peer)) f.delete();
+            }
         }
     }
 
-    static String receiveInBackground(Context c, String payloadJson) throws IOException {
+    /**
+     * Data partners sent while the app was closed: [{ peer, payload }] (newest per partner), and the inbox is emptied.
+     * A pre-2.0 inbox belongs to the only partner there was.
+     */
+    static String takeInbox(Context c, String onlyPeer) {
+        JSONArray out = new JSONArray();
+        synchronized (FILES) {
+            File legacy = new File(c.getFilesDir(), INBOX);
+            String old = readFile(legacy);
+            if (old != null && onlyPeer != null) addInbox(out, onlyPeer, old);
+            legacy.delete();
+            File[] fs = c.getFilesDir().listFiles();
+            if (fs != null) for (File f : fs) {
+                String n = f.getName();
+                if (!n.startsWith("live-inbox-") || !n.endsWith(".json")) continue;
+                String peer = n.substring("live-inbox-".length(), n.length() - ".json".length());
+                String s = readFile(f);
+                f.delete();
+                if (s != null && PEER.matcher(peer).matches()) addInbox(out, peer, s);
+            }
+        }
+        return out.toString();
+    }
+
+    private static void addInbox(JSONArray out, String peer, String payload) {
+        try { out.put(new JSONObject().put("peer", peer).put("payload", payload)); } catch (JSONException ignored) { }
+    }
+
+    static String receiveInBackground(Context c, String peer, String payloadJson) throws IOException {
         if (!isOn(c)) throw new IOException("not listening");
+        if (peer == null || !PEER.matcher(peer).matches()) throw new IOException("bad partner");
         String snapshot;
-        synchronized (FILES) { snapshot = readFile(new File(c.getFilesDir(), SNAPSHOT)); }
+        synchronized (FILES) { snapshot = readFile(new File(c.getFilesDir(), snapshotName(peer))); }
         if (snapshot == null) throw new IOException("no snapshot yet");
         JSONObject p;
         try { p = new JSONObject(payloadJson); } catch (JSONException e) { throw new IOException("bad payload"); }
         if (!p.optString("format").startsWith("pup-tracker-sync-")) throw new IOException("bad payload");
+        // A partner's data is kept only under that partner: it can never land in someone else's relationship.
+        if (!peer.equals(p.optString("from"))) throw new IOException("payload from someone else");
         // Each payload carries the partner's whole shared state, so the newest one is all we need to keep.
-        synchronized (FILES) { writeFile(c, INBOX, payloadJson); }
-        handleAlerts(c, p.optJSONArray("alerts"), true);
+        synchronized (FILES) { writeFile(c, inboxName(peer), payloadJson); }
+        handleAlerts(c, p.optJSONArray("alerts"), true, senderName(p, peer));
         return snapshot;
+    }
+
+    /** The sender's own name, as their payload carries it ("" if missing). */
+    static String senderName(JSONObject payload, String peer) {
+        JSONObject data = payload.optJSONObject("data");
+        JSONObject members = data == null ? null : data.optJSONObject("members");
+        JSONObject m = members == null ? null : members.optJSONObject(peer);
+        return m == null ? "" : ReminderScheduler.trim(m.optString("name", ""), 32);
     }
 
     /** Remember the alerts in a payload without showing them (the open app announces them itself). */
     static void markSeen(Context c, String payloadJson) {
         if (payloadJson == null || payloadJson.isEmpty()) return;
-        try { handleAlerts(c, new JSONObject(payloadJson).optJSONArray("alerts"), false); }
+        try { handleAlerts(c, new JSONObject(payloadJson).optJSONArray("alerts"), false, ""); }
         catch (JSONException ignored) { }
     }
 
-    private static void handleAlerts(Context c, JSONArray alerts, boolean show) {
+    private static void handleAlerts(Context c, JSONArray alerts, boolean show, String sender) {
         if (alerts == null) return;
         SharedPreferences seen = c.getSharedPreferences(SEEN, Context.MODE_PRIVATE);
         SharedPreferences.Editor ed = seen.edit();
@@ -133,7 +182,7 @@ final class LiveAlerts {
             String id = a.optString("id", "");
             if (!ALERT_ID.matcher(id).matches() || seen.contains(id)) continue;
             ed.putLong(id, now);
-            if (show) post(c, id, a.optString("kind", ""), ReminderScheduler.trim(a.optString("title", ""), 80), ReminderScheduler.trim(a.optString("text", ""), 160));
+            if (show) post(c, id, a.optString("kind", ""), ReminderScheduler.trim(a.optString("title", ""), 80), ReminderScheduler.trim(a.optString("text", ""), 160), sender);
         }
         ed.apply();
     }
@@ -209,7 +258,7 @@ final class LiveAlerts {
     }
 
     @SuppressWarnings("deprecation")
-    private static void post(Context c, String id, String kind, String title, String text) {
+    private static void post(Context c, String id, String kind, String title, String text, String sender) {
         if (!canNotify(c)) return;
         ensureChannels(c);
         SharedPreferences p = prefs(c);
@@ -218,7 +267,7 @@ final class LiveAlerts {
         boolean quiet = !urgent && inQuietHours(p);
         String channel = quiet ? CH_QUIET : click ? CH_CLICKS : CH_PARTNER;
         String app = c.getString(R.string.app_name);
-        String partner = p.getString("partnerName", "");
+        String partner = sender != null && !sender.isEmpty() ? sender : p.getString("partnerName", "");
         String genericText = click ? c.getString(R.string.live_generic_click) : c.getString(R.string.live_generic, partner.isEmpty() ? c.getString(R.string.your_partner) : partner);
         boolean detailed = p.getBoolean("detailed", false);
         String shownTitle = detailed && !title.isEmpty() ? title : app;

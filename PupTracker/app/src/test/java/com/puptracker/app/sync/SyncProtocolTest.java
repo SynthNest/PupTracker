@@ -181,6 +181,38 @@ public class SyncProtocolTest {
         } catch (Exception expected) { }
     }
 
+    /** A phone paired with several partners: each request is opened with whichever partner's key fits. */
+    private static final class MultiHost extends TestHost {
+        byte[][] keys;
+        final AtomicInteger used = new AtomicInteger(-1);
+        volatile String syncedAs;
+        @Override public byte[] sharedKey() { return null; }
+        @Override public byte[][] sharedKeys() { byte[][] out = new byte[keys.length][]; for (int i = 0; i < keys.length; i++) out[i] = keys[i] == null ? null : keys[i].clone(); return out; }
+        @Override public void usePeer(int index) { used.set(index); }
+        @Override public String onSync(String payload) { syncedAs = "partner" + used.get(); return "merged:" + payload; }
+    }
+
+    @Test public void severalPartnersEachSyncWithTheirOwnKey() throws Exception {
+        MultiHost host = new MultiHost();
+        byte[] alex = SyncCrypto.randomBytes(random, 32), sam = SyncCrypto.randomBytes(random, 32);
+        host.keys = new byte[][]{alex, null, sam};
+        assertEquals("merged:{}", exchange(host, s -> SyncProtocol.sync(s.getInputStream(), s.getOutputStream(), sam, "{}", random)));
+        assertEquals("partner2", host.syncedAs);
+        host.used.set(-1);
+        assertEquals("merged:{}", exchange(host, s -> SyncProtocol.sync(s.getInputStream(), s.getOutputStream(), alex, "{}", random)));
+        assertEquals("partner0", host.syncedAs);
+        // Someone who isn't a partner gets nothing, and no partner is picked.
+        host.used.set(-1);
+        host.syncedAs = null;
+        byte[] stranger = SyncCrypto.randomBytes(random, 32);
+        try {
+            exchange(host, s -> SyncProtocol.sync(s.getInputStream(), s.getOutputStream(), stranger, "{}", random));
+            fail("sync should fail");
+        } catch (Exception expected) { }
+        assertEquals(-1, host.used.get());
+        assertNull(host.syncedAs);
+    }
+
     private static byte[] fakeJpeg(int n) { byte[] b = new byte[n]; b[0] = (byte) 0xFF; b[1] = (byte) 0xD8; b[n - 1] = 7; return b; }
 
     @Test public void mediaIsFetchedByIdWithTheSharedKey() throws Exception {

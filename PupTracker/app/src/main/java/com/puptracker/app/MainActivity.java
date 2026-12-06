@@ -307,10 +307,10 @@ public class MainActivity extends Activity {
     // ----------------------------------------------------------------- LanSync.Listener
 
     /** Runs the web app's merge on the UI thread and waits for the merged payload. */
-    String mergeInPage(String payloadJson) throws Exception {
+    String mergeInPage(String peer, String payloadJson) throws Exception {
         final CountDownLatch done = new CountDownLatch(1);
         final AtomicReference<String> result = new AtomicReference<>();
-        final String js = "window.PupApp ? PupApp.handleSyncRequest(" + JSONObject.quote(payloadJson) + ") : null";
+        final String js = "window.PupApp ? PupApp.handleSyncRequest(" + JSONObject.quote(payloadJson) + "," + JSONObject.quote(peer) + ") : null";
         runOnUiThread(() -> {
             if (webView == null || !pageTrusted) { done.countDown(); return; }
             webView.evaluateJavascript(js, value -> {
@@ -580,9 +580,9 @@ public class MainActivity extends Activity {
             return out.toString();
         }
 
-        /** Ask the partner's phone for these files; "mediaReady" reports what arrived. */
-        @JavascriptInterface public boolean fetchMedia(String idsJson) {
-            return trusted() && lanSync.fetchMedia(idList(idsJson));
+        /** Ask a partner's phone for these files; "mediaReady" reports what arrived. */
+        @JavascriptInterface public boolean fetchMedia(String peer, String idsJson) {
+            return trusted() && lanSync.fetchMedia(peer, idList(idsJson));
         }
 
         @JavascriptInterface public void deleteMedia(String idsJson) {
@@ -607,14 +607,19 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> LiveService.sync(MainActivity.this));
         }
 
-        /** Our shared data as a sync payload, used to answer the partner while the app is closed. */
-        @JavascriptInterface public void setSnapshot(String json) {
+        /** What we share with one partner, as a sync payload, used to answer them while the app is closed. */
+        @JavascriptInterface public void setSnapshot(String peer, String json) {
             if (!trusted() || json == null || json.length() > com.puptracker.app.sync.SyncProtocol.MAX_FRAME / 2) return;
             final String copy = json;
-            new Thread(() -> LiveAlerts.setSnapshot(MainActivity.this, copy), "live-snapshot").start();
+            new Thread(() -> LiveAlerts.setSnapshot(MainActivity.this, peer, copy), "live-snapshot").start();
         }
 
-        @JavascriptInterface public String takeInbox() { return trusted() ? LiveAlerts.takeInbox(MainActivity.this) : ""; }
+        /** [{ peer, payload }]: what partners sent while the app was closed. */
+        @JavascriptInterface public String takeInbox() {
+            if (!trusted()) return "[]";
+            java.util.List<String> ids = lanSync.peers();
+            return LiveAlerts.takeInbox(MainActivity.this, ids.size() == 1 ? ids.get(0) : null);
+        }
 
         @JavascriptInterface public boolean isLiveListening() { return trusted() && lanSync.isListening(); }
 
@@ -650,11 +655,17 @@ public class MainActivity extends Activity {
             if (trusted()) lanSync.joinPairing(host, port, code, infoJson);
         }
 
-        @JavascriptInterface public void setPeerAddress(String host, int port) { if (trusted()) lanSync.setPeerAddress(host, port); }
+        @JavascriptInterface public void setPeerAddress(String peer, String host, int port) { if (trusted()) lanSync.setPeerAddress(peer, host, port); }
 
-        @JavascriptInterface public boolean syncNow(String payloadJson) { return trusted() && lanSync.syncNow(payloadJson); }
+        @JavascriptInterface public boolean syncNow(String peer, String payloadJson) { return trusted() && lanSync.syncNow(peer, payloadJson); }
 
-        @JavascriptInterface public void unpair() { if (trusted()) lanSync.unpair(); }
+        /** Unlink one partner. Their key, addresses and the copy kept for them while the app is closed are deleted. */
+        @JavascriptInterface public void unpair(String peer) {
+            if (!trusted()) return;
+            lanSync.unpair(peer);
+            LiveAlerts.dropSnapshots(MainActivity.this, lanSync.peers());
+            runOnUiThread(() -> LiveService.sync(MainActivity.this));
+        }
 
         // --- internet sync (optional, off by default; Wi-Fi is always tried first) ---
 
@@ -662,11 +673,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public String setMyEndpoint(String text) { return trusted() ? lanSync.setMyEndpoint(text) : "blocked"; }
 
-        @JavascriptInterface public String remoteCode() { return trusted() ? lanSync.connectionCode() : ""; }
+        @JavascriptInterface public String remoteCode(String peer) { return trusted() ? lanSync.connectionCode(peer) : ""; }
 
-        @JavascriptInterface public String useRemoteCode(String text) { return trusted() ? lanSync.useConnectionCode(text) : "blocked"; }
+        /** { peer } when it was one of the partners' codes, else { error }. */
+        @JavascriptInterface public String useRemoteCode(String text) { return trusted() ? lanSync.useConnectionCode(text) : "{\"error\":\"blocked\"}"; }
 
-        @JavascriptInterface public boolean testRemote() { return trusted() && lanSync.testRemote(); }
+        @JavascriptInterface public boolean testRemote(String peer) { return trusted() && lanSync.testRemote(peer); }
 
         /** Debug builds only: skip Wi-Fi so internet sync can be tried with both test phones in one place. */
         @JavascriptInterface public void setRemoteTestMode(boolean on) { if (trusted() && BuildConfig.DEBUG) lanSync.setRemoteTestMode(on); }
