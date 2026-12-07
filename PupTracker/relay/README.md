@@ -11,6 +11,36 @@ it's not. That's what keeps two phones in sync while apart with the app closed.
 
 Wi-Fi sync doesn't use it.
 
+## Easiest: PupRelay.exe (Windows)
+For anyone who'd rather not touch PowerShell or router settings. Download `PupRelay-<version>-windows.zip`, unzip it
+somewhere it can stay, and double-click **PupRelay.exe** (it has its own Java inside: nothing else to install). If
+Windows says "Windows protected your PC", click **More info → Run anyway** (it isn't signed with a paid certificate).
+Then click **Set it up for me**. It:
+
+1. **Lets it through the Windows firewall**: one Windows "allow changes?" prompt. The rule is only for PupRelay.exe
+   and only TCP 48400 (any older, broader rules for the same program are replaced).
+2. **Sets up the router**: asks it to forward TCP 48400 to this computer, and to open the port for this computer's
+   IPv6 address where the router can (UPnP, which most home routers speak; it only talks to the router on the home
+   network, and never takes over a port that already goes to another device). It also asks the router for the home's
+   public IPv4 address, so no outside "what's my IP" site is used. If the router's automatic setup is switched off
+   (common on internet-provider gateways), **Do it myself…** shows the steps with this computer's addresses filled
+   in, and there's a box for the public address from the router's page.
+3. **Keeps it running** (both optional, ticked by default): starts at sign-in to Windows, and keeps the computer from
+   going to sleep by itself while the relay runs (the screen can still turn off).
+4. **Shows the address for the app**, with **Copy** and **Check** buttons.
+
+After that it lives as a paw icon by the clock (hover: running or not; click: the window). Opening it again just
+brings the window up. While it runs it renews the router forward every 20 minutes and tells you if the home's
+address changes. **Remove setup…** undoes all of it (startup, router forward, firewall rule) before you delete the
+folder. Its mailbox, settings and log (`relay.log`, at most about 2 MB) are in the `data` folder next to the exe.
+
+Building the zip (needs a JDK 17+, which has `jlink` and `jpackage`; nothing is downloaded):
+`powershell -ExecutionPolicy Bypass -File setup/build-exe.ps1`. It lands in `dist\`. The code is
+`setup/src/.../RelayApp.java` (the window) and `src/.../RouterSetup.java` (the router part, tested against a pretend
+router in `RouterSetupTest`). Options: `--background` (no window), `--port N`, `--data DIR`, `--bind ADDRESS`.
+
+The rest of this page is the do-it-yourself way (any computer with Java).
+
 ## What it needs
 - A computer that stays on and awake (Windows, macOS or Linux), with **Java 11 or newer**.
 - A way for the phones to reach it from the internet, on TCP port **48400**:

@@ -1,0 +1,20 @@
+Pup Tracker relay
+=================
+
+This lets your two phones stay in sync when you're apart, through this computer. Everything the phones send is
+locked with their own key: this computer passes it along but can't read it. No account, no cloud.
+
+1. Put this PupRelay folder somewhere it can stay (for example Documents). Don't run it from inside the zip.
+2. Double-click PupRelay.exe.
+   If Windows says "Windows protected your PC", click "More info", then "Run anyway". (It isn't signed with a paid
+   certificate, that's all.)
+3. Click "Set it up for me". Click Yes when Windows asks to allow changes: that lets the relay through the firewall
+   (only this program, only the one port it uses).
+4. Copy the address it shows. On one phone: Settings > Stay in sync when apart > Relay computer. Paste it, tap Save,
+   then Check relay (on mobile data, not your home Wi-Fi). Your partner's phone gets it by itself when you pair.
+
+After that it runs quietly: look for the paw icon by the clock. Leave the computer on.
+If your router doesn't allow automatic setup, the window shows the steps to do it by hand.
+
+To undo everything: open PupRelay, click "Remove setup...", then delete this folder.
+Its mailbox, settings and log are in the "data" folder here.
