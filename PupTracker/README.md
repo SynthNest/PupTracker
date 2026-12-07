@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v2.4.0)
+# Pup Tracker — Android (v2.5.0)
 
 A puppy-themed routine tracker for one person, two partners, or several. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Paired phones sync directly
@@ -270,6 +270,33 @@ sync, and it can't change what they send without that being caught. Each pair me
 key (or the invite's secret), which can't be turned back into the key. Both phones then knock with the key exactly as
 after a firewall punch, so a stranger who copied the token gets nowhere. The relay has limits so strangers can't tie
 it up, and keeps no log of addresses.
+
+## Always connected through the relay (2.5)
+With a relay computer, the phones stay in touch the way messaging apps do with their servers, except the "server" is
+your own computer and it can't read anything:
+
+- While a phone is listening (the app open, or **Live notifications** on), it keeps one quiet connection open to the
+  relay. The relay pings it every 8 minutes and it answers; nothing else is sent until there's something to sync, so it
+  costs very little battery or data.
+- A change goes to the partner's phone as a sealed letter (encrypted with your pairing key, and compressed). If their
+  phone is connected, it arrives within seconds, even while the app is closed and the phone is locked; their phone
+  merges it in the background (notifications as usual) and answers with its own changes. If their phone is off or
+  out of signal, the letter waits at the relay (only the newest one) and arrives as soon as the phone reconnects.
+  The message says "Sent to Sam's phone ✓" or "Sent. Sam's phone gets it as soon as it's online."
+- Wi-Fi sync still comes first when you're together. Photos and recordings still go through a meeting, but a short
+  letter now starts it on both phones at once, instead of waiting for the next slot on the clock.
+- While letters reach every partner, the background meeting slots drop to one every 15 minutes (just to check the
+  connection), so a phone wakes far less than before.
+- Settings → **Stay in sync when apart** shows "Always connected to … ✓" and, per partner, "Connected through the
+  relay computer now ✓" or "Not connected right now: changes wait for …'s phone at the relay computer".
+- Both phones need 2.5 and **Live notifications** on (and, on phones that are strict about batteries, Pup Tracker's
+  battery use set to "Unrestricted"). The relay computer must run the 2.5 relay; an older one is reported as "the relay
+  computer runs an older relay: update it to 2.5".
+
+What's new for the relay: it learns which inboxes are connected (an inbox is a hash that only the two phones can work
+out, never a name or a device id) and it keeps undelivered letters, still sealed, in `relay/mailbox/` (one per inbox
+and kind, at most 30 days, 512 MB in all). It can't read, change or move them between inboxes without the phones
+noticing. Each letter carries a counter, so an old letter is never taken twice.
 
 ## Requirements and limitations
 - Android 6.0 (API 23) or newer, with an up-to-date **Android System WebView** (Chrome 80 or newer recommended). If the WebView is too old, the app shows a message asking you to update it.

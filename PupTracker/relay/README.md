@@ -5,7 +5,11 @@ over the internet (common on mobile data), both phones connect to the relay at t
 connections. It only passes bytes along: everything the phones say is encrypted with their pairing key, which the
 relay never has. There is no account, no cloud and nothing to sign up for.
 
-You only need this if syncing while apart doesn't work without it. Wi-Fi sync and direct internet sync don't use it.
+Since 2.5 the phones also keep a quiet connection open to it while they're listening, and changes go through it as
+sealed letters: delivered within seconds when the other phone is connected, and kept (still sealed) until it is when
+it's not. That's what keeps two phones in sync while apart with the app closed.
+
+Wi-Fi sync doesn't use it.
 
 ## What it needs
 - A computer that stays on and awake (Windows, macOS or Linux), with **Java 11 or newer**.
@@ -26,7 +30,8 @@ powershell -ExecutionPolicy Bypass -File start-relay.ps1
 
 It starts in the background, keeps running after the window closes, and logs to `relay.log` here. `stop-relay.ps1`
 stops it. Any computer with Java can also run it directly: `java src/com/puptracker/relay/PupRelay.java` (add
-`--port 12345` for another port; Ctrl+C stops it).
+`--port 12345` for another port and `--data some-folder` for where letters wait; Ctrl+C stops it). After updating the
+app to a new version, restart the relay too (stop, then start), so it runs the matching code.
 
 Check it from a phone **on mobile data** (not your home Wi-Fi): open `http://[your IPv6 address]:48400/` (or
 `http://your.public.ipv4:48400/`) in the phone's browser. "Pup Tracker relay is running" means phones can reach it.
@@ -43,9 +48,16 @@ the relay without sending a reply.
 - Each pair meets under a token made from its pairing key (an HMAC, which can't be turned back into the key). Someone
   who copied the token could at most take a phone's place at the relay for one meeting; the key check that follows
   fails, and nothing is synced.
+- Letters (2.5): it sees which inboxes are connected and when letters come and go. An inbox is a hash only the two
+  phones can work out, not a name or device id. A phone opens its inbox with a "claim" (an HMAC of its id with the
+  pairing key); someone who saw only the inbox can't open it. Undelivered letters wait in `mailbox/` here, still sealed
+  (AES-GCM with a key made from the pairing key, bound to their inbox), only the newest of each kind per inbox, at most
+  30 days. Someone who can watch the connection could at worst make a letter not arrive, which they could do anyway by
+  blocking it; they can't read, change or replay one.
 - Limits keep strangers from tying it up: 45 seconds to wait for a partner, 2 minutes of silence or 30 minutes or
-  512 MB per joined pair, 400 connections in all and 40 per address. It keeps nothing on disk except a short log line
-  each time it joins two phones (no addresses).
+  512 MB per joined pair, 400 connections in all and 40 per address, 300 always-on connections, 60 letters a minute
+  per connection, 9 MB per letter, 512 MB of waiting letters in all and 64 MB from any one address. Besides the
+  letters it keeps nothing on disk except a short log line each time it joins two phones (no addresses).
 
 ## Limits
 - The computer has to be on. If it's off, the phones fall back to the other ways (Wi-Fi, direct internet).

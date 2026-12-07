@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.4.0 (`versionCode 22`)
+**Project snapshot:** v2.5.0 (`versionCode 23`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1369,3 +1369,67 @@ task in ~10 s; test mode off → Wi-Fi sync unchanged (3 s). Relay check button:
 
 **Open:** real phones through a real home relay over IPv6 and IPv4 (PHONE_TESTING "Relay computer"); whether the
 owner's router lets incoming IPv6 through to the relay without a port forward.
+
+## 32. v2.5.0 always connected through the relay (2026-12-07)
+
+User report: the 2.4 relay answered, but syncing was still unreliable ("reached it, but the other phone didn't come":
+both phones had to be awake in the same slot). The user asked how messaging apps stay in sync with the app off screen,
+then: "build 2.5.0 the app should always b synced. My pc is always on anyway ... It can b a background process. Just
+make it as secure and power efficient as u can". So: a persistent connection to their own relay (no FCM, no cloud),
+which also holds sealed letters for an offline phone.
+
+- **Relay (`PupRelay`, "always-on lines and the mailbox"):** a connection starting `"PUPLINE1"|pingMinutes` is a line.
+  Frames `type|len32|body`. Phone→relay: `S` claims (32 B each, ≤16, replaces the list; inbox = SHA-256("PUPIN1"|claim);
+  kept letters for those inboxes follow), `W` inboxes to watch (≤16; answered with `P` for each), `M`
+  `inbox|keep|slot|blob` (answered `K` status: 1 handed over now, 2 kept, 3 both, 0 refused), `A` id8 (forget; only the
+  line that claimed that inbox can), `p`/`q` ping/answer. Relay→phone: `H` version once, `D` `inbox|id8|slot|blob`,
+  `P` `inbox|present`, `K`, `p` every pingMinutes (lines silent for ping+2 min are dropped). Kept per (inbox, slot),
+  newer replaces older; slot 0 never kept. Each line writes through its own queue + thread (a phone that stops reading
+  can't stall others; >24 MB queued closes it). `keepIn(dir)`: letters as `<inbox>-<slot>.msg` (`id8|at8|fromLen|from|blob`),
+  written via .tmp + fsync + move, loaded at start, 30-day TTL (purged hourly). Kept letters get a strictly increasing
+  `at` so they're handed over in order. Limits: 300 lines, 60 posts/min per line, 9 MB per letter, 512 MB kept, 64 MB per
+  source address. `--data` (default `mailbox`); `start-relay.ps1` passes `relay/mailbox` and `-Xmx256m`; `.gitignore`
+  has `mailbox/`.
+- **`Mailbox` (new, app, plain Java):** `claim(key, id)` = HMAC(key, "PUPCLAIM1"|id), `inbox(claim)`, letters sealed
+  with HMAC(key, "PUPMAILKEY1") as AES-GCM key, AAD "PUPMB1"|inbox|slot. Plain: `1|kind|seq8|at8|from|to|deflate(payload)`.
+  Kinds S sync, R reply, T test, U test answer, M meet now. Slots 0 now, 1 sync, 2 reply.
+- **`RelayLine` (new, app, plain Java):** one line; reader thread + single writer executor; `setInterest`, `post` (waits
+  for its `K`, FIFO), `ack`, `kick` (ping; drops the connection if no frame within 15 s), presence map, backoff 2 s…5 min,
+  read timeout 2×ping+1 min. Reports "relay needs updating" (2.4 relay waits for a meeting hello and closes), "relay is
+  full", "not a Pup Tracker relay", "unreachable".
+- **`LanSync`:** lines for the relays in `relaysFor` (≤3), each claiming this phone's inbox for every partner using that
+  relay and watching the partner's. Needs this phone's id as the partner knows it (`myId` in peer prefs: from
+  `myInfoJson` at pairing, and from every payload's `from` in `syncNow` and replies, `learnMyId`/`fromOf`). `updateLines`
+  on startRemote, setRelays, storePeerInfo (relays changed), storePairing, unpair, learnMyId; `closeLines` on stopRemote.
+  `syncNow`: LAN first, then `syncByLetter` (when `covered`: a line is up and the partner is on it or has sent letters
+  before), then direct, then the slot queue. Skips a letter when `contentHash` (data minus members' `updatedAt`) equals
+  the partner's last letter or what was posted <10 min ago. Event `syncResult` `{ok, via:"relay", queued|same}`.
+  `takeLetter` (single letter thread, partial wakelock 60 s): open, check from/to, kept letters need `seq` >
+  `mailInSeq`; merge via `mergeFromPartner` (foreground page or `LiveAlerts` in the background); on failure no ack (the
+  relay keeps it); else ack, store seq, reply `R` if our merged state differs. Now-letters: within 3 min and not seen.
+  `T`→`U` (`testByLetter`, used first by `testRemote`, route "line"). Pending work (media) + partner on the line →
+  `ring` (`M` letter, ≤ every 30 s) → `meetNow` on both phones → `runWindow(peer, deadline, summoned)` (wakelock;
+  `meeting` set stops two meetings with one partner). Clock slots skip covered partners (work is requeued and rung
+  instead); `nextSlot` uses `LINE_CHECK_MS` 15 min when every partner is covered and nothing waits. Lines are kicked on
+  network change and on slots when quiet > ping+1 min. `seq` = max(stored+1, now ms). Status: `remote.lines[]`
+  `{relay, connected, problem}`, peer `remote.line` ("online", "mailbox", "") and `lineReady`. Debug punch mode "line"
+  (letters only). Event `lineChanged` refreshes the page. `fetchMedia` skips the direct try in forced debug modes.
+- **UI:** "Always connected to … ✓" / "Connecting to … (reason)"; per partner "Connected through the relay computer now ✓"
+  or "Not connected right now: changes wait …"; sync messages "Sent to X's phone ✓", "Sent. X's phone gets it as soon
+  as it's online.", "In sync ✓"; Live text says "within seconds through your relay computer" when a line is up.
+
+**Tests run:** JVM `RelayLineTest` 10 against the real relay (sealing bound to key/inbox/slot + compression; claims;
+live delivery + presence + ack; offline letter waits, newest per slot kept, now-letters dropped; only the claiming line
+can ack; a stranger with the inbox gets nothing; letters survive a relay restart (disk) and the file is removed on ack;
+line reconnects after a restart; 2.4-style relay → "relay needs updating"; post while down fails fast). All JVM 72
+(`UdpLinkTest.lostPacketsAreSentAgain` timed out once under load, passed alone and on rerun). Device: `MailboxDeviceTest`
+3 (Android crypto, `contentHash`, `fromOf`), all 44 on-device tests. Node 91. Lint 0 errors (4 old warnings). Two
+emulators + a 2.5 relay at 10.0.2.2:48401: paired from far away through the relay; both lines up, each partner
+"online"; task synced as a letter in ~3 s (foreground); B with Live on in the background → arrived in seconds; B in forced
+Doze (`deviceidle force-idle`) → arrived; B force-stopped → A "Sent. Sam's phone gets it as soon as it's online.", letter
+on disk, relay restarted, B opened → delivered and acked (mailbox empty); Test connection → via "line"; proof fetch →
+`M` letter rang B and they met at once (~0.1 s, no slot). The owner's relay (port 48400) was restarted on the 2.5 code
+and answers a line on the public IPv4 address.
+
+**Open:** real phones apart on mobile data with Live on (PHONE_TESTING "Always connected"); carrier NAT timeouts shorter
+than the 8-minute ping (would show as reconnects; lower `LINE_PING_MINUTES` if so); battery figures over a day.

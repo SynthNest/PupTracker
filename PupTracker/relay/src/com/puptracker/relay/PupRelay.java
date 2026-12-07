@@ -1,5 +1,6 @@
 package com.puptracker.relay;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -27,17 +28,20 @@ import java.util.concurrent.atomic.AtomicLong;
  * key, which the relay never sees.
  *
  * <pre>
- * phone â†’ relay : "PUPRLY1" | token(32) | phone(16)
+ * phone → relay : "PUPRLY1" | token(32) | phone(16)
  *                 token: HMAC(pairing key or invite secret, "PUPRLY-T"), the same on both phones of a pair
  *                 phone: a random id per app start, so a phone that reaches the relay twice isn't joined to itself
- * relay â†’ phone : 'W'                          heard you, waiting for your partner
+ * relay → phone : 'W'                          heard you, waiting for your partner
  *                 'G' | match(8)               your partner is here: from now on every byte goes straight to them
  *                 'X' | reason(1)              not now (busy, timed out, already joined); the connection closes
  * </pre>
  * An all-zero token is a check: the relay answers 'W' and closes. A web browser opening the relay's address gets a short
  * page saying it's running, so it's easy to check from a phone.
  *
- * <p>Run: {@code java PupRelay.java [--port 48400]}. Plain Java 11+, no libraries.
+ * <p>Since 2.5 phones also keep a line open to the relay, and it holds sealed messages for a phone that's offline (see
+ * "always-on lines and the mailbox" below).
+ *
+ * <p>Run: {@code java PupRelay.java [--port 48400] [--data mailbox]}. Plain Java 11+, no libraries.
  */
 public final class PupRelay {
     public static final int DEFAULT_PORT = 48400;
@@ -62,7 +66,7 @@ public final class PupRelay {
     private final SecureRandom random = new SecureRandom();
     private final Object lock = new Object();
     private final Map<String, List<Waiting>> waiting = new HashMap<>();    // by token, guarded by lock
-    private final Map<String, Long> recentMatches = new HashMap<>();       // token|phone|phone â†’ when (DUPLICATE_MS), guarded by lock
+    private final Map<String, Long> recentMatches = new HashMap<>();       // token|phone|phone → when (DUPLICATE_MS), guarded by lock
     private final Map<String, Integer> perAddress = new HashMap<>();       // guarded by lock
     private final AtomicInteger open = new AtomicInteger();
     private final AtomicLong matches = new AtomicLong();
@@ -103,6 +107,7 @@ public final class PupRelay {
         synchronized (lock) {
             for (List<Waiting> l : waiting.values()) for (Waiting w : l) closeQuietly(w.s);
             waiting.clear();
+            for (Line l : lines) closeQuietly(l.s);
         }
     }
 
@@ -149,6 +154,7 @@ public final class PupRelay {
         while (got < 4) { int n = in.read(hello, got, 4 - got); if (n < 0) return; got += n; }
         String start = new String(hello, 0, 4, StandardCharsets.US_ASCII);
         if (start.equals("GET ") || start.equals("HEAD")) { webPage(s, in, start.equals("GET ")); return; }
+        if (start.equals("PUPL")) { handleLine(s, in); return; }
         while (got < HELLO_LEN) { int n = in.read(hello, got, HELLO_LEN - got); if (n < 0) return; got += n; }
         for (int i = 0; i < MAGIC.length; i++) if (hello[i] != MAGIC[i]) return;
         String token = hex(hello, 7, TOKEN_LEN);
@@ -310,6 +316,367 @@ public final class PupRelay {
 
     private static String pairKey(String token, String a, String b) { return token + "|" + (a.compareTo(b) < 0 ? a + "|" + b : b + "|" + a); }
 
+    // ================================================================= always-on lines and the mailbox (2.5)
+    //
+    // A phone keeps one connection (a "line") open to the relay. On it, the phone says which inboxes are its own (by
+    // their claim: inbox = SHA-256("PUPIN1" | claim), so only someone who can make the claim, the phone and its
+    // partner, receives from it) and whose inboxes it watches (its partners'), to hear when they come and go. A message
+    // posted to an inbox goes straight down the owner's line if it's connected, and is also kept (when asked) until the
+    // owner says it has it. Messages are sealed by the phones with their pairing key: the relay can't read or change
+    // them, only hold and pass them on.
+    //
+    // phone → relay: "PUPLINE1" | ping minutes(1), then frames: type(1) | length(4) | body
+    //   'S' claims(32 each, ≤16)    these inboxes are mine (replaces the earlier list); kept messages follow
+    //   'W' inboxes(32 each, ≤16)   tell me when these come and go
+    //   'M' inbox(32) | keep(1) | slot(1) | sealed message      → 'K' status (1 handed over now, 2 kept, 3 both, 0 no)
+    //   'A' message id(8)           I have it: forget it
+    //   'q' answer to a ping;  'p' a ping from the phone (answered with 'q')
+    // relay → phone: 'H' version(1) once, 'D' inbox | id(8) | slot(1) | sealed message, 'P' inbox | present(1),
+    //   'K' status, 'p' ping (every "ping minutes", so a sleeping phone's network stays open), 'q'
+    // A kept message replaces the one kept before in the same inbox and slot (each holds a phone's whole shared
+    // state, so only the newest matters).
+
+    public static final byte[] LINE_MAGIC = "PUPLINE1".getBytes(StandardCharsets.US_ASCII);
+    public static final int MAX_MESSAGE = 9 << 20;
+    public static final int MAX_INTEREST = 16;
+    public static final int KEEP = 1, NOW = 1, KEPT = 2;
+    static final long MAX_QUEUED = 24L << 20;
+
+    public int maxLines = 300;
+    public long maxStoredBytes = 512L << 20;
+    public long maxStoredPerAddress = 64L << 20;
+    public long keepMs = 30L * 24 * 3600 * 1000;
+    public int maxPostsPerMinute = 60;
+
+    private final Map<String, Line> owners = new HashMap<>();          // inbox → the line that claimed it, guarded by lock
+    private final Map<String, java.util.Set<Line>> watchers = new HashMap<>(); // inbox → lines watching, guarded by lock
+    private final Map<String, Kept> kept = new HashMap<>();            // inbox|slot → message, guarded by lock
+    private final java.util.Set<Line> lines = new java.util.HashSet<>(); // guarded by lock
+    private long keptBytes;                                            // guarded by lock
+    private long lastKeptAt;                                           // guarded by lock
+    private File dataDir;                                              // null: kept in memory only
+
+    private static final class Kept {
+        final String inbox, from;
+        final int slot;
+        final byte[] id;
+        final long at;
+        final int size;
+        byte[] blob;   // in memory, or null when it's in a file
+        File file;
+        Kept(String inbox, int slot, byte[] id, long at, String from, byte[] blob) { this.inbox = inbox; this.slot = slot; this.id = id; this.at = at; this.from = from; this.size = blob.length; this.blob = blob; }
+    }
+
+    private final class Line {
+        final Socket s;
+        final OutputStream out;
+        final String addr;
+        final long pingMs;
+        final java.util.Set<String> mine = new java.util.HashSet<>(), watching = new java.util.HashSet<>(); // guarded by lock
+        volatile long lastHeard = System.currentTimeMillis(), lastPing = System.currentTimeMillis();
+        long minute; int posts;
+        Line(Socket s, String addr, long pingMs) throws IOException { this.s = s; this.out = new java.io.BufferedOutputStream(s.getOutputStream(), 16 << 10); this.addr = addr; this.pingMs = pingMs; }
+        // Writes go through a queue and this line's own writer thread, so a phone that stops reading can't hold up
+        // the sender (another phone, or the pinger). Too much waiting for a phone that doesn't read closes its line.
+        private final java.util.concurrent.LinkedBlockingQueue<byte[][]> queue = new java.util.concurrent.LinkedBlockingQueue<>();
+        private final AtomicLong queued = new AtomicLong();
+        private Thread writer;
+        void send(int type, byte[]... parts) throws IOException {
+            if (s.isClosed()) throw new IOException("closed");
+            int len = 0;
+            for (byte[] p : parts) len += p.length;
+            byte[][] frame = new byte[parts.length + 1][];
+            frame[0] = new byte[]{(byte) type, (byte) (len >>> 24), (byte) (len >>> 16), (byte) (len >>> 8), (byte) len};
+            System.arraycopy(parts, 0, frame, 1, parts.length);
+            if (queued.addAndGet(len + 5) > MAX_QUEUED) { closeQuietly(s); throw new IOException("not reading"); }
+            synchronized (this) {
+                if (writer == null) {
+                    writer = new Thread(this::writeLoop, "relay-line-out");
+                    writer.setDaemon(true);
+                    writer.start();
+                }
+            }
+            queue.add(frame);
+        }
+        private void writeLoop() {
+            try {
+                while (!s.isClosed()) {
+                    byte[][] frame = queue.poll(30, java.util.concurrent.TimeUnit.SECONDS);
+                    if (frame == null) continue;
+                    long n = 0;
+                    for (byte[] p : frame) { out.write(p); n += p.length; }
+                    if (queue.isEmpty()) out.flush();
+                    queued.addAndGet(-n);
+                }
+            } catch (IOException | InterruptedException e) {
+                closeQuietly(s);
+            }
+        }
+        void sendQuietly(int type, byte[]... parts) { try { send(type, parts); } catch (IOException e) { closeQuietly(s); } }
+    }
+
+    /** Keep messages in this folder, so they survive a restart (sealed, as they arrived). */
+    public PupRelay keepIn(File dir) throws IOException {
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("can't make " + dir);
+        dataDir = dir;
+        long now = System.currentTimeMillis();
+        File[] files = dir.listFiles((d, n) -> n.endsWith(".msg"));
+        if (files == null) return this;
+        synchronized (lock) {
+            for (File f : files) {
+                try {
+                    byte[] all = java.nio.file.Files.readAllBytes(f.toPath());
+                    String name = f.getName();
+                    if (all.length < 16 + 1 || !name.matches("^[0-9a-f]{64}-[0-9]\\.msg$")) { f.delete(); continue; }
+                    long at = 0;
+                    for (int i = 8; i < 16; i++) at = (at << 8) | (all[i] & 0xff);
+                    int fromLen = all[16] & 0xff;
+                    if (now - at > keepMs || all.length < 17 + fromLen) { f.delete(); continue; }
+                    String from = new String(all, 17, fromLen, StandardCharsets.US_ASCII);
+                    byte[] blob = java.util.Arrays.copyOfRange(all, 17 + fromLen, all.length);
+                    Kept k = new Kept(name.substring(0, 64), name.charAt(65) - '0', java.util.Arrays.copyOf(all, 8), at, from, blob);
+                    k.blob = null;
+                    k.file = f;
+                    kept.put(k.inbox + "|" + k.slot, k);
+                    keptBytes += k.size;
+                    lastKeptAt = Math.max(lastKeptAt, at);
+                } catch (IOException e) { /* unreadable: leave it */ }
+            }
+        }
+        return this;
+    }
+
+    public int keptMessages() { synchronized (lock) { return kept.size(); } }
+    public int lines() { synchronized (lock) { return lines.size(); } }
+
+    private void handleLine(Socket s, InputStream in) throws IOException {
+        byte[] rest = new byte[LINE_MAGIC.length - 4 + 1];
+        int got = 0;
+        while (got < rest.length) { int n = in.read(rest, got, rest.length - got); if (n < 0) return; got += n; }
+        for (int i = 4; i < LINE_MAGIC.length; i++) if (rest[i - 4] != LINE_MAGIC[i]) return;
+        int minutes = Math.max(1, Math.min(30, rest[rest.length - 1] & 0xff));
+        Line line = new Line(s, s.getInetAddress().getHostAddress(), minutes * 60_000L);
+        synchronized (lock) {
+            if (lines.size() >= maxLines) { refuse(s, NO_FULL); return; }
+            lines.add(line);
+        }
+        ensurePinger();
+        try {
+            s.setSoTimeout((int) Math.min(Integer.MAX_VALUE, line.pingMs + 150_000));
+            line.send('H', new byte[]{1});
+            java.io.DataInputStream d = new java.io.DataInputStream(in);
+            while (!closed) {
+                int type = d.read();
+                if (type < 0) return;
+                int len = d.readInt();
+                if (len < 0 || len > MAX_MESSAGE + 64) return;
+                byte[] body = new byte[len];
+                d.readFully(body);
+                line.lastHeard = System.currentTimeMillis();
+                switch (type) {
+                    case 'S': if (len % 32 != 0 || len / 32 > MAX_INTEREST) return; claim(line, body); break;
+                    case 'W': if (len % 32 != 0 || len / 32 > MAX_INTEREST) return; watch(line, body); break;
+                    case 'M': if (len < 34) return; line.send('K', new byte[]{(byte) post(line, body)}); break;
+                    case 'A': if (len != 8) return; forget(line, body); break;
+                    case 'p': line.send('q'); break;
+                    case 'q': break;
+                    default: return;
+                }
+            }
+        } finally {
+            dropLine(line);
+        }
+    }
+
+    private void claim(Line line, byte[] body) throws IOException {
+        java.util.Set<String> now = new java.util.HashSet<>();
+        for (int i = 0; i < body.length; i += 32) now.add(inboxOf(java.util.Arrays.copyOfRange(body, i, i + 32)));
+        List<Kept> deliver = new ArrayList<>();
+        List<Object[]> tell = new ArrayList<>(); // {watcher line, inbox, present}
+        synchronized (lock) {
+            for (String old : line.mine) if (!now.contains(old) && owners.get(old) == line) { owners.remove(old); presence(old, false, tell); }
+            line.mine.clear();
+            line.mine.addAll(now);
+            for (String inbox : now) {
+                Line before = owners.put(inbox, line);
+                if (before != null && before != line) before.mine.remove(inbox); // the same phone, reconnected
+                if (before == null) presence(inbox, true, tell);
+                for (Kept k : kept.values()) if (k.inbox.equals(inbox)) deliver.add(k);
+            }
+        }
+        for (Object[] t : tell) ((Line) t[0]).sendQuietly('P', unhex((String) t[1]), new byte[]{(byte) ((Boolean) t[2] ? 1 : 0)});
+        deliver.sort((a, b) -> Long.compare(a.at, b.at));
+        for (Kept k : deliver) {
+            byte[] blob = blobOf(k);
+            if (blob != null) line.send('D', unhex(k.inbox), k.id, new byte[]{(byte) k.slot}, blob);
+        }
+    }
+
+    private void watch(Line line, byte[] body) throws IOException {
+        List<byte[]> answer = new ArrayList<>();
+        synchronized (lock) {
+            for (String w : line.watching) { java.util.Set<Line> set = watchers.get(w); if (set != null) { set.remove(line); if (set.isEmpty()) watchers.remove(w); } }
+            line.watching.clear();
+            for (int i = 0; i < body.length; i += 32) {
+                String inbox = hex(body, i, 32);
+                line.watching.add(inbox);
+                watchers.computeIfAbsent(inbox, k -> new java.util.HashSet<>()).add(line);
+                answer.add(concat(unhex(inbox), new byte[]{(byte) (owners.containsKey(inbox) ? 1 : 0)}));
+            }
+        }
+        for (byte[] a : answer) line.send('P', a);
+    }
+
+    /** Someone came or went: tell whoever watches that inbox (the sends happen outside the lock). */
+    private void presence(String inbox, boolean present, List<Object[]> tell) {
+        java.util.Set<Line> set = watchers.get(inbox);
+        if (set != null) for (Line w : set) tell.add(new Object[]{w, inbox, present});
+    }
+
+    /** A message for an inbox: hand it over now if its phone is connected, and keep it if asked. Returns the status. */
+    private int post(Line from, byte[] body) {
+        long now = System.currentTimeMillis();
+        synchronized (lock) {
+            if (now / 60_000 != from.minute) { from.minute = now / 60_000; from.posts = 0; }
+            if (++from.posts > maxPostsPerMinute) return 0;
+        }
+        String inbox = hex(body, 0, 32);
+        boolean keep = (body[32] & KEEP) != 0;
+        int slot = body[33];
+        if (slot < 0 || slot > 9 || (keep && slot == 0)) return 0;
+        byte[] blob = java.util.Arrays.copyOfRange(body, 34, body.length);
+        byte[] id = new byte[8];
+        if (keep) random.nextBytes(id);
+        int status = 0;
+        Line owner;
+        synchronized (lock) {
+            if (keep) {
+                Kept old = kept.get(inbox + "|" + slot);
+                long fromAddr = 0;
+                for (Kept k : kept.values()) if (k.from.equals(from.addr) && k != old) fromAddr += k.size;
+                long total = keptBytes - (old == null ? 0 : old.size);
+                if (total + blob.length <= maxStoredBytes && fromAddr + blob.length <= maxStoredPerAddress) {
+                    lastKeptAt = Math.max(now, lastKeptAt + 1); // kept letters are handed over in the order they came
+                    Kept k = new Kept(inbox, slot, id, lastKeptAt, from.addr, blob);
+                    if (old != null) { keptBytes -= old.size; if (old.file != null) old.file.delete(); }
+                    kept.put(inbox + "|" + slot, k);
+                    keptBytes += k.size;
+                    if (dataDir != null) {
+                        try { k.file = write(k, blob); k.blob = null; } catch (IOException e) { /* keep it in memory */ }
+                    }
+                    status |= KEPT;
+                }
+            }
+            owner = owners.get(inbox);
+        }
+        if (owner != null) {
+            try { owner.send('D', unhex(inbox), id, new byte[]{(byte) slot}, blob); status |= NOW; }
+            catch (IOException e) { closeQuietly(owner.s); }
+        }
+        return status;
+    }
+
+    private void forget(Line line, byte[] id) {
+        synchronized (lock) {
+            for (Iterator<Map.Entry<String, Kept>> it = kept.entrySet().iterator(); it.hasNext(); ) {
+                Kept k = it.next().getValue();
+                if (java.util.Arrays.equals(k.id, id) && line.mine.contains(k.inbox)) {
+                    it.remove();
+                    keptBytes -= k.size;
+                    if (k.file != null) k.file.delete();
+                    return;
+                }
+            }
+        }
+    }
+
+    private void dropLine(Line line) {
+        List<Object[]> tell = new ArrayList<>();
+        synchronized (lock) {
+            lines.remove(line);
+            for (String inbox : line.mine) if (owners.get(inbox) == line) { owners.remove(inbox); presence(inbox, false, tell); }
+            for (String w : line.watching) { java.util.Set<Line> set = watchers.get(w); if (set != null) { set.remove(line); if (set.isEmpty()) watchers.remove(w); } }
+        }
+        for (Object[] t : tell) ((Line) t[0]).sendQuietly('P', unhex((String) t[1]), new byte[]{0});
+        closeQuietly(line.s);
+    }
+
+    private File write(Kept k, byte[] blob) throws IOException {
+        File f = new File(dataDir, k.inbox + "-" + k.slot + ".msg");
+        File tmp = new File(dataDir, k.inbox + "-" + k.slot + ".tmp");
+        byte[] from = k.from.getBytes(StandardCharsets.US_ASCII);
+        byte[] head = new byte[17];
+        System.arraycopy(k.id, 0, head, 0, 8);
+        for (int i = 0; i < 8; i++) head[8 + i] = (byte) (k.at >>> (56 - 8 * i));
+        head[16] = (byte) Math.min(255, from.length);
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(tmp)) {
+            o.write(head);
+            o.write(from, 0, head[16] & 0xff);
+            o.write(blob);
+            o.getFD().sync();
+        }
+        java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        return f;
+    }
+
+    private byte[] blobOf(Kept k) {
+        if (k.blob != null) return k.blob;
+        try {
+            byte[] all = java.nio.file.Files.readAllBytes(k.file.toPath());
+            int skip = 17 + (all[16] & 0xff);
+            return java.util.Arrays.copyOfRange(all, skip, all.length);
+        } catch (IOException | RuntimeException e) { return null; }
+    }
+
+    private Thread pinger;
+
+    /** Pings every line on time (so a sleeping phone's connection stays open), drops silent ones and old messages. */
+    private synchronized void ensurePinger() {
+        if (pinger != null) return;
+        pinger = new Thread(() -> {
+            long lastPurge = 0;
+            while (!closed) {
+                try { Thread.sleep(pingCheckMs); } catch (InterruptedException e) { return; }
+                long now = System.currentTimeMillis();
+                List<Line> all;
+                synchronized (lock) { all = new ArrayList<>(lines); }
+                for (Line l : all) {
+                    if (now - l.lastHeard > l.pingMs + 120_000) { closeQuietly(l.s); continue; }
+                    if (now - l.lastPing >= l.pingMs) { l.lastPing = now; l.sendQuietly('p'); }
+                }
+                if (now - lastPurge > 3_600_000) {
+                    lastPurge = now;
+                    synchronized (lock) {
+                        for (Iterator<Kept> it = kept.values().iterator(); it.hasNext(); ) {
+                            Kept k = it.next();
+                            if (now - k.at > keepMs) { it.remove(); keptBytes -= k.size; if (k.file != null) k.file.delete(); }
+                        }
+                    }
+                }
+            }
+        }, "relay-ping");
+        pinger.setDaemon(true);
+        pinger.start();
+    }
+
+    /** How often the pinger looks (tests make it quicker). */
+    public long pingCheckMs = 15_000;
+
+    static String inboxOf(byte[] claim) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            md.update("PUPIN1".getBytes(StandardCharsets.US_ASCII));
+            byte[] h = md.digest(claim);
+            return hex(h, 0, h.length);
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
+    static byte[] unhex(String h) {
+        byte[] b = new byte[h.length() / 2];
+        for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(h.substring(2 * i, 2 * i + 2), 16);
+        return b;
+    }
+
     private void webPage(Socket s, InputStream in, boolean body) throws IOException {
         byte[] buf = new byte[2048];
         int got = 0;
@@ -347,12 +714,15 @@ public final class PupRelay {
 
     public static void main(String[] args) throws Exception {
         int port = DEFAULT_PORT;
+        File data = new File("mailbox");
         for (int i = 0; i < args.length; i++) {
             if ("--port".equals(args[i]) && i + 1 < args.length) port = Integer.parseInt(args[++i]);
-            else { System.err.println("Usage: java PupRelay.java [--port " + DEFAULT_PORT + "]"); System.exit(2); }
+            else if ("--data".equals(args[i]) && i + 1 < args.length) data = new File(args[++i]);
+            else { System.err.println("Usage: java PupRelay.java [--port " + DEFAULT_PORT + "] [--data mailbox-folder]"); System.exit(2); }
         }
         // "::" listens on IPv6 and IPv4 together.
         PupRelay r = new PupRelay(new InetSocketAddress(InetAddress.getByName("::"), port));
+        r.keepIn(data);
         r.log("Pup Tracker relay listening on port " + r.port() + " (IPv6 and IPv4). Leave this running; Ctrl+C stops it.");
         r.acceptLoop();
     }
