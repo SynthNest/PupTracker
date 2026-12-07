@@ -1489,3 +1489,43 @@ connection closed, a stranger can't make the relay read a big letter, neutral pa
 Emulators + test relay: paired from far away, task as a letter (~2 s incl. debounce), B stopped → kept, relay killed
 and restarted (registry from disk) → B opened → delivered and acked. Owner's relay restarted on 2.5.2: line hello and
 neutral page answered on the public IPv4.
+
+## 35. PupRelay.exe: the relay with a setup window (2026-12-07)
+
+The owner asked for a way for less technical people to set up the relay without PowerShell, finding their IPv4 or
+port forwarding. The phone app is unchanged (still 2.5.2); this is a Windows package of the same relay.
+
+- **`relay/src/com/puptracker/relay/RouterSetup.java`** (plain Java, no libraries; compiled into the JVM tests with the
+  relay): UPnP IGD client. SSDP M-SEARCH from each private IPv4 interface; answers only from private/link-local
+  addresses; the description must come from the responder's own address, and every control URL must be on it (literal
+  addresses only, no redirects, no proxy, 128 KB cap, regex parsing with no entity expansion). Picks WANIPConnection:2
+  > :1 > WANPPPConnection:1, preferring one that knows a public address. `externalAddress`, `forwardedTo`/`mapping`,
+  `forward` (lease 0, falls back to 7 days; never replaces a forward to another device unless its description is ours,
+  which means this computer got a new LAN address), `unforward` (only ours), `openIpv6`/`renewIpv6`
+  (WANIPv6FirewallControl pinhole, 1 day), `relayAnswers` (GET / → "Relay is running"), `isPublicIpv4`, `isLocal`.
+- **`relay/setup/src/com/puptracker/relay/setup/RelayApp.java`** (Swing + tray; not in the Android test source set):
+  "Set it up for me" = elevated firewall rule (one UAC prompt: removes every rule for this exe and any named "Pup Tracker
+  relay", adds Allow TCP 48400 for this exe, all profiles) → start relay on `::` → router (UPnP) → autostart (HKCU Run
+  `PupTrackerRelay` = `"<exe>" --background`) and keep-awake (hidden PowerShell holding
+  `SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED)` and `Wait-Process` on the relay's PID, so it ends with it).
+  Address shown = router's public IPv4, else a typed one (box appears when the router can't say), else the computer's
+  lasting IPv6 (SuffixOrigin Dhcp/Link, never the temporary Random ones). **Check** tests IPv4 from the PC (works when
+  the router does NAT loopback; says to use a phone on mobile data otherwise; IPv6 can't be checked from the PC).
+  Refresh every 20 min (forward, pinhole, address; tray balloon if the address changes). Second launch signals the first
+  through `data/running.txt` (loopback port + random token) and exits. Log `data/relay.log` rotates at 1 MB.
+  "Remove setup…" undoes startup, router forward (ours only) and the firewall rule (UAC), then quits. Data: `data\` next
+  to the exe if writable, else `%LOCALAPPDATA%\PupTrackerRelay`. Options `--background --port --data --bind`.
+- **`relay/setup/build-exe.ps1`**: javac (release 17) → jar → `--make-icon` (the app's paw drawn in Java2D, written
+  as a PNG-in-ICO) → jlink (java.base, java.desktop) → jpackage `--type app-image` (no WiX needed) → adds
+  "Start here.txt" → `dist/PupRelay-2.5.2-windows.zip` (28 MB). Unsigned: SmartScreen shows "More info → Run anyway".
+  jpackage's launcher runs the JVM in a child PupRelay.exe (same path, so the firewall rule by program path matches).
+
+**Tests run:** `RouterSetupTest` 10 (fake IGD over loopback: find + external address + forward/unforward, never takes
+another device's port, moves its own old forward, 7-day fallback, IPv6 pinhole open/renew/firewall-off, rejects a
+description from another host, rejects control URLs on another host, XML escaping, relayAnswers, isPublicIpv4).
+On the owner's PC, read-only: addresses and gateway found (0.5 s), firewall check (1 s), the router (Xfinity gateway)
+doesn't answer UPnP (UPnP is off there; TVs/Chromecasts answered and were ignored), NAT loopback works (the real relay
+answered on the public IPv4 from the PC). Window rendered off-screen in four states. The packaged exe ran with
+`--background --bind 127.0.0.1 --port 48402 --data F:\…` : relay answered, a second launch handed over and exited in
+1.1 s, the keep-awake helper ended with it. **Not run here:** the UAC firewall step, autostart and a real UPnP router
+(owner away / router has UPnP off / not changing the owner's router without asking).

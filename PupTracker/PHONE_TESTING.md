@@ -229,6 +229,17 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 **Accessibility (optional)**
 - [ ] With TalkBack on, you can reach and read every button on the Check-in and Agreements tabs.
 
+## 4b. PupRelay.exe (Windows relay with a setup window)
+Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).
+- [ ] Unzip `PupRelay-2.5.2-windows.zip` into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).
+- [ ] Click **Set it up for me**, then Yes on the Windows prompt. Firewall shows ✓ Allowed.
+- [ ] Router: ✓ forwarded, or "Couldn't find automatic setup" → **Do it myself…** shows this computer's address and the
+      router's page. If the router didn't say the public address, type it in the box and click **Use it**.
+- [ ] **Copy** the address, put it in one phone (Settings → Relay computer → Save → Check relay) **on mobile data**: ✓.
+- [ ] Close the window: the paw icon stays by the clock; clicking it opens the window. Opening the exe again does the same.
+- [ ] Sign out and in to Windows: the icon comes back by itself (if "Start when I sign in" was ticked).
+- [ ] **Remove setup…**: says what it removed; the firewall rule is gone (`Get-NetFirewallRule -DisplayName "Pup Tracker relay"` finds nothing).
+
 ## 5. Sending results back
 
 Tell Claude which items failed and what you saw. If a sync fails, the message under **Settings → Sync now** helps. Screenshots are fine; nothing else needs to be collected.

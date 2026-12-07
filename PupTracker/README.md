@@ -255,6 +255,11 @@ Tracker relay (`relay/`, plain Java, no libraries: see [relay/README.md](relay/R
 the router). It isn't a cloud service: it's your own computer, and it only passes along data that's encrypted with your
 pairing key, which it never has.
 
+On Windows the easiest way is **PupRelay.exe** (2.5.2, `dist/PupRelay-2.5.2-windows.zip`): unzip, double-click,
+**Set it up for me**. It lets itself through the firewall, sets up the router's port forward automatically where the
+router allows it (or shows the steps), starts with Windows, and shows the address to put in the app. Details in
+[relay/README.md](relay/README.md#easiest-puprelayexe-windows).
+
 - Settings → **🌐 Stay in sync when apart** → **🖥️ Relay computer**: enter its address (for example
   `[2001:db8::5]:48400`), **Save**, then **Check relay**. Then **Send my connection code**, so the other phone learns
   it too (it also learns it at the next sync). Up to 3 relays.
