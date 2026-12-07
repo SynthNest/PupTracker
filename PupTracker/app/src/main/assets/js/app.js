@@ -1831,7 +1831,7 @@
     $("#live-toggle").checked = !!s.live;
     $("#live-toggle").disabled = !isPaired && !s.live;
     $("#live-status").textContent = !isPaired ? "Pair with your partner at the top of Settings first."
-      : s.live ? `On. ${partnerNames()}'s clicks and updates arrive as notifications ${remoteInfo() && remoteInfo().on ? "on the same Wi-Fi, and over the internet within a few minutes" : "while you're on the same Wi-Fi"}.` : "Off. Clicks and updates arrive when you open the app.";
+      : s.live ? `On. ${partnerNames()}'s clicks and updates arrive as notifications ${remoteInfo() && remoteInfo().on ? `on the same Wi-Fi, and over the internet ${(remoteInfo().lines || []).some((l) => l.connected) ? "within seconds through your relay computer" : "within a few minutes"}` : "while you're on the same Wi-Fi"}.` : "Off. Clicks and updates arrive when you open the app.";
     $("#live-battery").hidden = !s.live;
     $("#live-battery-hint").hidden = !s.live;
   }
@@ -2414,7 +2414,7 @@
 
   // ------------------------------------------------------------ internet sync (optional: "Stay in sync when apart")
 
-  const ROUTE_LABEL = { wifi: "Wi-Fi", ipv6: "the internet (IPv6, direct)", internet: "the internet (direct)", punch: "the internet (both phones met)", udp: "the internet (both phones met over UDP)", relay: "the internet (through your relay computer)" };
+  const ROUTE_LABEL = { wifi: "Wi-Fi", ipv6: "the internet (IPv6, direct)", internet: "the internet (direct)", punch: "the internet (both phones met)", udp: "the internet (both phones met over UDP)", relay: "the internet (through your relay computer)", line: "the relay computer (always connected)" };
   const remoteTesting = new Set();
 
   function remoteInfo() { return (syncStatus && syncStatus.remote) || null; }
@@ -2442,6 +2442,8 @@
       let line = known ? `${name}'s phone: addresses known (updated ${esc(fmtWhen(pr.peerInfoAt || Date.now()))}).`
         : relayOnly ? `${name}'s phone: meets this one at the relay computer.`
         : `${name}'s phone: no internet address yet. Sync once on the same Wi-Fi with this on for both of you, or use their connection code.`;
+      if (pr.line === "online") line += ` Connected through the relay computer now ✓ Changes reach each other in seconds, even with the app closed.`;
+      else if (pr.line === "mailbox") line += ` Not connected right now: changes wait for ${name}'s phone at the relay computer.`;
       if (pr.lastRoute && ps.lastSync) line += ` Last synced over ${esc(ROUTE_LABEL[pr.lastRoute] || pr.lastRoute)}.`;
       if (pr.waiting || remoteTesting.has(ps.deviceId)) line += ` Trying to reach ${name} over the internet…`;
       if (pr.addressChanged) moved.push(name);
@@ -2449,6 +2451,10 @@
     }
     const relays = r.relays || [];
     if (relays.length) lines.push(`Relay computer: ${esc(relays.join(", "))}${RELAY_STATE[r.relayState] ? ` (${RELAY_STATE[r.relayState]})` : ""}.`);
+    for (const l of r.lines || []) {
+      lines.push(l.connected ? `Always connected to ${esc(l.relay)} ✓`
+        : `Connecting to ${esc(l.relay)}…${LINE_PROBLEM[l.problem] ? ` (${LINE_PROBLEM[l.problem]})` : ""}`);
+    }
     if (r.test) lines.push("Test mode: Wi-Fi is skipped.");
     $("#remote-status").innerHTML = lines.join("<br>");
     $("#remote-share").parentElement.hidden = several;
@@ -2466,6 +2472,7 @@
     $("#remote-test").disabled = remoteTesting.size > 0;
   }
 
+  const LINE_PROBLEM = { unreachable: "no answer yet; trying again", "relay needs updating": "the relay computer runs an older relay: update it to 2.5", "relay is full": "the relay is busy", "not a Pup Tracker relay": "that address isn't a Pup Tracker relay", "no relay address": "couldn't look up the address" };
   const RELAY_STATE = { ok: "last meeting worked ✓", alone: "reached it, but the other phone didn't come", unreachable: "couldn't reach it last time" };
 
   /** Save the relay field if it changed. Returns an error message, or "". */
@@ -3373,6 +3380,9 @@
         if (data.ok && data.payload) {
           const r = mergeIncoming(String(data.payload), null, peer);
           msg = r.ok ? "Synced just now." : "Your partner sent data this version can't read.";
+        } else if (data.ok && data.via === "relay") {
+          const st = book.rels[peer], name = st ? partnerNameOf(st) : "your partner";
+          msg = data.same ? "In sync ✓" : String(data.queued) === "1" ? `Sent. ${name}'s phone gets it as soon as it's online.` : `Sent to ${name}'s phone ✓`;
         } else if (data.ok) msg = "Synced just now."; // over the internet, our data went across in the partner's sync
         else msg = data.error || "Couldn't reach your partner. Are both phones on the same Wi-Fi with the app open?";
         if (peer) syncMsg.set(peer, msg);
@@ -3389,6 +3399,9 @@
         break;
       case "relayCheck":
         onRelayCheck(data);
+        break;
+      case "lineChanged":
+        refreshSyncStatus();
         break;
       case "remotePairState":
         remotePairMsg = data.stage === "needReply" ? "" : (REMOTE_STAGE[data.stage] || "");

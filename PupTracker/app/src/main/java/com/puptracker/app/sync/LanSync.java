@@ -10,6 +10,7 @@ import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.os.Build;
+import android.os.PowerManager;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.WifiManager;
@@ -455,8 +456,12 @@ public final class LanSync {
         io.execute(() -> {
             Route r = null;
             try {
-                // The local network first, exactly as without internet sync; then the partner's internet addresses.
-                r = forcedPunch() ? null : openRoute(peer, addr, port, key, remote, TIMEOUT_MS);
+                learnMyId(peer, payloadJson);
+                // The local network first, exactly as without internet sync; then a letter through the relay computer
+                // (2.5), then the partner's internet addresses.
+                r = forcedPunch() ? null : openRoute(peer, addr, port, key, false, TIMEOUT_MS);
+                if (r == null && remote && lettersAllowed() && syncByLetter(peer, payloadJson)) return;
+                if (r == null && remote && !forcedPunch()) r = openDirect(peer, key, TIMEOUT_MS);
                 if (r == null) {
                     Work w = new Work(peer);
                     w.payload = payloadJson;
@@ -535,7 +540,7 @@ public final class LanSync {
                 }
                 if (!reached && remote) {
                     // Not on the same network: try over the internet, or in the next punch window.
-                    Route r = openDirect(peer, key, TIMEOUT_MS);
+                    Route r = forcedPunch() ? null : openDirect(peer, key, TIMEOUT_MS);
                     if (r != null) {
                         got = new JSONArray(); missing = new JSONArray();
                         try { reached = fetchOverSession(r, key, ids, got, missing); } finally { r.close(); }
@@ -567,6 +572,8 @@ public final class LanSync {
         Work w;
         synchronized (remoteLock) { w = pending.remove(peer); }
         if (w != null) giveUp(w, "Unlinked.");
+        sentHash.remove(peer); heardHash.remove(peer);
+        updateLines();
         stopNsd();
         if (!ids.isEmpty()) { if (server != null) startNsd(); return; }
         stopRemote();
@@ -909,6 +916,8 @@ public final class LanSync {
         io.execute(() -> {
             Route r = null;
             try {
+                Boolean viaLine = lettersAllowed() ? testByLetter(peer) : null;
+                if (viaLine != null && viaLine) { lastRoutes.put(peer, "relay"); emit("remoteTest", "peer", peer, "ok", "true", "via", "line"); return; }
                 r = forcedPunch() ? null : openDirect(peer, key, TIMEOUT_MS);
                 Work w = new Work(peer);
                 w.test = true;
@@ -933,6 +942,7 @@ public final class LanSync {
         r.put("endpoint", p.getString("myEndpoint", ""));
         r.put("relays", new JSONArray(myRelays()));
         r.put("relayState", relayState);
+        r.put("lines", lineStatus());
         r.put("mine", new JSONArray(myAddresses()));
         r.put("background", background);
         r.put("exactAlarms", canUseExactAlarms());
@@ -951,6 +961,10 @@ public final class LanSync {
         r.put("lastRoute", route == null ? "" : route);
         synchronized (remoteLock) { r.put("waiting", pending.containsKey(id)); }
         r.put("addressChanged", partnerLostUs(id));
+        // Letters through the relay (2.5): "online" (their phone is connected now), "mailbox" (letters wait for it),
+        // "" (not set up for this partner yet).
+        r.put("line", partnerOnLine(id) ? "online" : covered(id) ? "mailbox" : "");
+        r.put("lineReady", !myIdFor(id).isEmpty());
         return r;
     }
 
@@ -1036,6 +1050,7 @@ public final class LanSync {
             RemoteLink.Info old = peerInfo(peer);
             if (!force && old != null && i.at < old.at) return;
             peerPrefs(peer).edit().putString("peerInfo", text).apply();
+            if (old == null || !old.relays.equals(i.relays)) updateLines(); // letters go through the partner's relay too
         }
     }
 
@@ -1196,6 +1211,10 @@ public final class LanSync {
                 p.since = Math.max(p.since, w.since);
             }
         }
+        // The partner's phone is on the relay line: ask it to meet now instead of at the next slot.
+        if (partnerOnLine(w.peer)) {
+            try { letterWork.execute(() -> ring(w.peer)); } catch (RuntimeException ignored) { }
+        }
         return true;
     }
 
@@ -1203,7 +1222,7 @@ public final class LanSync {
         Thread t;
         synchronized (this) { t = punchThread; }
         RemoteLink.Info i = peerInfo(peer);
-        return t != null && t.isAlive() && (!punchPairs(i).isEmpty() || !relaysFor(i).isEmpty());
+        return t != null && t.isAlive() && (!punchPairs(i).isEmpty() || !relaysFor(i).isEmpty() || covered(peer));
     }
 
     /** Try again next window, or give up and say so. */
@@ -1238,6 +1257,7 @@ public final class LanSync {
             punchThread.start();
         }
         registerNetworkCallback();
+        updateLines();
     }
 
     private synchronized void stopRemote() {
@@ -1245,6 +1265,7 @@ public final class LanSync {
         punchThread = null;
         cancelWake();
         unregisterNetworkCallback();
+        closeLines();
         try { handlers.execute(() -> failPending("Internet sync stopped.")); } catch (RuntimeException ignored) { }
     }
 
@@ -1284,6 +1305,7 @@ public final class LanSync {
         boolean waiting;
         synchronized (remoteLock) { waiting = !pending.isEmpty(); }
         long every = slotEvery(foreground, waiting, now - lastActiveAt);
+        if (!waiting && allCovered()) every = LINE_CHECK_MS; // letters reach everyone: slots only look after the lines
         long start = now - now % every;
         if (now - start > 1500) start += every;
         return start;
@@ -1336,12 +1358,13 @@ public final class LanSync {
 
     /** Every partner gets the slot at once (each phone punches from the same port to different partners). */
     private void runWindow(long deadline) {
+        kickLines(false);
         List<String> ids = peers();
-        if (ids.size() == 1) { runWindow(ids.get(0), deadline); return; }
+        if (ids.size() == 1) { runWindow(ids.get(0), deadline, false); return; }
         List<Thread> ts = new ArrayList<>();
         for (final String id : ids) {
             Thread t = new Thread(() -> {
-                try { runWindow(id, deadline); }
+                try { runWindow(id, deadline, false); }
                 catch (RuntimeException e) { Log.w(TAG, "punch window failed: " + e.getClass().getSimpleName()); }
             }, "pup-sync-window");
             t.setDaemon(true);
@@ -1354,9 +1377,25 @@ public final class LanSync {
         }
     }
 
-    private void runWindow(String peer, long deadline) {
+    /** One meeting with one partner: in a slot on the clock, or `summoned` by a letter (both phones at once). */
+    private void runWindow(String peer, long deadline, boolean summoned) {
+        if (!meeting.add(peer)) return; // already meeting this partner
+        try { runWindowOnce(peer, deadline, summoned); }
+        finally { meeting.remove(peer); }
+    }
+
+    private void runWindowOnce(String peer, long deadline, boolean summoned) {
         Work work;
         synchronized (remoteLock) { work = pending.remove(peer); }
+        if (!summoned && covered(peer)) {
+            // Letters reach this partner: a slot isn't needed. Waiting work starts a meeting as soon as their phone is
+            // on the line (now, or when it comes); until then it stays queued.
+            if (work != null) {
+                if (System.currentTimeMillis() - work.since < PENDING_MS && remoteOn()) queueForWindow(work);
+                else giveUp(work, remoteFailure(peer));
+            }
+            return;
+        }
         byte[] key;
         synchronized (this) { key = loadKey(peer); }
         Pipe s = null;
@@ -1663,12 +1702,15 @@ public final class LanSync {
     /** Debug builds only, for testing on one network: skip every direct route and always meet in a slot. */
     private boolean forcedPunch() { return !"auto".equals(punchMode); }
 
+    /** Letters through the relay: normally, and in the debug "line" mode (which tries nothing else). */
+    private boolean lettersAllowed() { return "auto".equals(punchMode) || "line".equals(punchMode); }
+
     /**
      * Debug builds only: "udp", "tcp", "relay" or "both" (every way) skip every direct route and meet in a slot over
      * that; "auto" is normal (direct first, then every way).
      */
     public void setPunchMode(String mode) {
-        if (allowLoopback && ("udp".equals(mode) || "tcp".equals(mode) || "both".equals(mode) || "relay".equals(mode) || "auto".equals(mode))) punchMode = mode;
+        if (allowLoopback && ("udp".equals(mode) || "tcp".equals(mode) || "both".equals(mode) || "relay".equals(mode) || "line".equals(mode) || "auto".equals(mode))) punchMode = mode;
     }
 
     /** At most 30 connections a minute from the internet, two at a time. */
@@ -1764,7 +1806,417 @@ public final class LanSync {
         String now = placesKey(myInfo());
         if (now.equals(lastSeenInfo)) return;
         lastSeenInfo = now;
+        kickLines(true); // connections on the old network are gone
         emit("networkChanged", "changed", "1");
+    }
+
+    // ----------------------------------------------------------------- always-on relay lines (2.5, see RelayLine, Mailbox)
+    //
+    // With a relay computer, each phone keeps one quiet connection open to it (while it's listening: app open, or Live
+    // notifications on). A sync goes to the partner's inbox there as a sealed letter: handed over at once if their
+    // phone is connected, kept until it is otherwise. Their phone merges it, in the background if need be, and answers
+    // with a letter of its own. Photos and recordings still go through a meeting, which a short letter now starts on
+    // both phones at once instead of waiting for the next slot on the clock.
+
+    private static final int LINE_PING_MINUTES = 8;
+    private static final long LINE_CHECK_MS = 15 * 60_000;     // meeting slots while letters cover every partner
+    private static final long LETTER_FRESH_MS = 3 * 60_000;    // a "now" letter (test, meet) older than this is ignored
+    private static final long RING_EVERY_MS = 30_000;
+    private static final int MAX_LINES = 3;
+    private static final int MAX_LETTER = 9 << 20;
+
+    private static final class Interest {
+        final List<byte[]> claims = new ArrayList<>(), watches = new ArrayList<>();
+        final StringBuilder sig = new StringBuilder();
+    }
+
+    private final Map<String, RelayLine> lines = new HashMap<>();           // relay → line, guarded by this
+    private final Map<String, String> lineSigs = new HashMap<>();          // relay → what it was told, guarded by this
+    private volatile Map<String, String> myInboxes = new HashMap<>();      // my inbox (hex) → partner
+    private volatile Map<String, String> theirInboxes = new HashMap<>();   // partner's inbox (hex) → partner
+    private volatile Map<String, List<String>> lineRelays = new HashMap<>(); // partner → relays the letters go through
+    private final ExecutorService letterWork = Executors.newSingleThreadExecutor();
+    private final Map<String, String> sentHash = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Long> sentHashAt = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, String> heardHash = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Long> lastRing = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, LinkedBlockingQueue<Boolean>> testAnswers = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Long> recentNow = new java.util.concurrent.ConcurrentHashMap<>(); // peer|seq of "now" letters taken
+    private final java.util.Set<String> meeting = Collections.synchronizedSet(new java.util.HashSet<String>());
+
+    private String myIdFor(String peer) { return peerPrefs(peer).getString("myId", ""); }
+
+    /** Which id this phone has with a partner: it's in every payload this phone sends ("from"). */
+    private void learnMyId(String peer, String payloadJson) {
+        String id = fromOf(payloadJson);
+        if (id == null || id.equals(peer) || !isPeer(peer) || id.equals(myIdFor(peer))) return;
+        peerPrefs(peer).edit().putString("myId", id).apply();
+        updateLines();
+    }
+
+    /** The "from" of a sync payload, read without parsing all of it (it comes near the start). */
+    public static String fromOf(String json) {
+        if (json == null) return null;
+        int i = json.indexOf("\"from\":\"");
+        if (i < 0 || i > 400) return null;
+        int start = i + 8, end = json.indexOf('"', start);
+        if (end < 0) return null;
+        String id = json.substring(start, end);
+        return ID.matcher(id).matches() ? id : null;
+    }
+
+    /**
+     * What a payload holds, leaving out what changes every time it's made (when it was sent, when each profile was
+     * last stamped, the notification texts): two payloads with the same hash need no sync between them.
+     */
+    public static String contentHash(String payloadJson) {
+        try {
+            JSONObject o = new JSONObject(payloadJson);
+            JSONObject d = o.optJSONObject("data");
+            if (d == null) return null;
+            JSONObject members = d.optJSONObject("members");
+            if (members != null) {
+                java.util.Iterator<String> it = members.keys();
+                while (it.hasNext()) { JSONObject m = members.optJSONObject(it.next()); if (m != null) m.remove("updatedAt"); }
+            }
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] h = md.digest(d.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return RelayLine.hex(h, 0, 16);
+        } catch (JSONException | java.security.NoSuchAlgorithmException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Open, close or update the lines to match the partners, their relays and whether internet sync runs. */
+    private synchronized void updateLines() {
+        Map<String, String> mine = new HashMap<>(), theirs = new HashMap<>();
+        Map<String, List<String>> covering = new HashMap<>();
+        Map<String, Interest> want = new java.util.LinkedHashMap<>();
+        boolean on = remoteOn() && punchThread != null && punchThread.isAlive();
+        if (on) for (String peer : peers()) {
+            String me = myIdFor(peer);
+            if (me.isEmpty()) continue;
+            byte[] key = loadKey(peer);
+            if (key == null) continue;
+            try {
+                byte[] claim = Mailbox.claim(key, me);
+                byte[] myIn = Mailbox.inbox(claim), theirIn = Mailbox.inbox(Mailbox.claim(key, peer));
+                List<String> rs = new ArrayList<>();
+                for (String r : relaysFor(peerInfo(peer))) {
+                    Interest in = want.get(r);
+                    if (in == null) {
+                        if (want.size() >= MAX_LINES) continue;
+                        in = new Interest();
+                        want.put(r, in);
+                    }
+                    if (in.claims.size() >= RelayLine.MAX_INTEREST) continue;
+                    in.claims.add(claim);
+                    in.watches.add(theirIn);
+                    in.sig.append(RelayLine.hex(myIn, 0, 32)).append(',');
+                    rs.add(r);
+                }
+                if (!rs.isEmpty()) {
+                    mine.put(RelayLine.hex(myIn, 0, 32), peer);
+                    theirs.put(RelayLine.hex(theirIn, 0, 32), peer);
+                    covering.put(peer, rs);
+                }
+            } catch (java.security.GeneralSecurityException e) {
+                Log.w(TAG, "no mailbox for a partner: " + e.getClass().getSimpleName());
+            } finally {
+                SyncCrypto.wipe(key);
+            }
+        }
+        myInboxes = mine;
+        theirInboxes = theirs;
+        lineRelays = covering;
+        for (java.util.Iterator<Map.Entry<String, RelayLine>> it = lines.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<String, RelayLine> e = it.next();
+            if (!want.containsKey(e.getKey())) { e.getValue().close(); lineSigs.remove(e.getKey()); it.remove(); }
+        }
+        for (Map.Entry<String, Interest> e : want.entrySet()) {
+            final String relay = e.getKey();
+            Interest in = e.getValue();
+            RelayLine l = lines.get(relay);
+            if (l == null) {
+                l = new RelayLine(relay, () -> relayTargets(Collections.singletonList(relay)), LINE_PING_MINUTES, lineHandler);
+                lines.put(relay, l);
+                l.setInterest(in.claims, in.watches);
+                lineSigs.put(relay, in.sig.toString());
+                l.start();
+            } else if (!in.sig.toString().equals(lineSigs.get(relay))) {
+                l.setInterest(in.claims, in.watches);
+                lineSigs.put(relay, in.sig.toString());
+            }
+        }
+        if (!want.isEmpty() || !covering.isEmpty()) emit("lineChanged", "lines", String.valueOf(want.size()));
+    }
+
+    private synchronized void closeLines() {
+        for (RelayLine l : lines.values()) l.close();
+        lines.clear();
+        lineSigs.clear();
+        myInboxes = new HashMap<>();
+        theirInboxes = new HashMap<>();
+        lineRelays = new HashMap<>();
+    }
+
+    /** The connected lines a partner's letters can go through, those where the partner is connected first. */
+    private List<RelayLine> linesFor(String peer, boolean onlyWherePresent) {
+        List<String> rs = lineRelays.get(peer);
+        List<RelayLine> out = new ArrayList<>();
+        if (rs == null) return out;
+        String theirs = theirInbox(peer);
+        synchronized (this) {
+            for (String r : rs) {
+                RelayLine l = lines.get(r);
+                if (l == null || !l.isConnected()) continue;
+                boolean here = theirs != null && l.isPresent(theirs);
+                if (here) out.add(0, l); else if (!onlyWherePresent) out.add(l);
+            }
+        }
+        return out;
+    }
+
+    private String theirInbox(String peer) {
+        for (Map.Entry<String, String> e : theirInboxes.entrySet()) if (e.getValue().equals(peer)) return e.getKey();
+        return null;
+    }
+
+    /** The partner's phone is connected to a relay this phone is connected to, right now. */
+    private boolean partnerOnLine(String peer) { return !linesFor(peer, true).isEmpty(); }
+
+    /**
+     * Letters reach this partner: a line is up, and the partner is on it now or has sent letters before (then a letter
+     * waits at the relay for their phone). Meeting slots on the clock aren't needed for them then.
+     */
+    private boolean covered(String peer) {
+        if (linesFor(peer, false).isEmpty()) return false;
+        return partnerOnLine(peer) || peerPrefs(peer).getLong("mailInSeq", 0) > 0;
+    }
+
+    private boolean allCovered() {
+        List<String> ids = peers();
+        if (ids.isEmpty()) return false;
+        for (String id : ids) if (!covered(id)) return false;
+        return true;
+    }
+
+    /** The next number for a letter to this partner: never smaller than one before, even after the app was reinstalled. */
+    private synchronized long nextSeq(String peer) {
+        SharedPreferences p = peerPrefs(peer);
+        long n = Math.max(p.getLong("mailOutSeq", 0) + 1, System.currentTimeMillis());
+        p.edit().putLong("mailOutSeq", n).apply();
+        return n;
+    }
+
+    /**
+     * Seal a letter for the partner and give it to the relay(s). Slot 0 letters go only where the partner is connected
+     * now and are never kept. Returns the relay's answer (RelayLine.NOW and/or KEPT), or -1 when no relay took it.
+     */
+    private int postLetter(String peer, byte kind, int slot, String payload) {
+        List<RelayLine> ls = linesFor(peer, slot == Mailbox.SLOT_NOW);
+        String me = myIdFor(peer);
+        if (ls.isEmpty() || me.isEmpty()) return -1;
+        byte[] key;
+        synchronized (this) { key = loadKey(peer); }
+        if (key == null) return -1;
+        int best = -1;
+        try {
+            byte[] inbox = Mailbox.inbox(Mailbox.claim(key, peer));
+            byte[] blob = Mailbox.seal(key, inbox, slot, new Mailbox.Letter(kind, nextSeq(peer), System.currentTimeMillis(), me, peer, payload), random);
+            if (blob.length > MAX_LETTER) return -1;
+            for (RelayLine l : ls) {
+                try {
+                    int st = l.post(inbox, slot != Mailbox.SLOT_NOW, slot, blob, 25_000);
+                    if (st > 0) best = Math.max(best, 0) | st;
+                } catch (IOException e) {
+                    Log.w(TAG, "letter not posted: " + e.getMessage());
+                }
+            }
+        } catch (java.security.GeneralSecurityException e) {
+            Log.w(TAG, "letter not sealed: " + e.getClass().getSimpleName());
+        } finally {
+            SyncCrypto.wipe(key);
+        }
+        return best;
+    }
+
+    /** syncNow's way through the relay: true when the letter is on its way (and the page was told). */
+    private boolean syncByLetter(String peer, String payloadJson) {
+        if (!covered(peer)) return false;
+        String h = contentHash(payloadJson);
+        long now = System.currentTimeMillis();
+        if (h != null && h.equals(heardHash.get(peer))) {
+            // Both phones hold the same already (the partner's last letter said so).
+            emit("syncResult", "peer", peer, "ok", "true", "via", "relay", "same", "1");
+            return true;
+        }
+        Long at = sentHashAt.get(peer);
+        if (h != null && h.equals(sentHash.get(peer)) && at != null && now - at < 10 * 60_000) {
+            emit("syncResult", "peer", peer, "ok", "true", "via", "relay", "queued", partnerOnLine(peer) ? "0" : "1");
+            return true;
+        }
+        int st = postLetter(peer, Mailbox.SYNC, Mailbox.SLOT_SYNC, payloadJson);
+        if (st <= 0) return false;
+        if (h != null) { sentHash.put(peer, h); sentHashAt.put(peer, now); }
+        lastRoutes.put(peer, "relay");
+        lastActiveAt = now;
+        emit("syncResult", "peer", peer, "ok", "true", "via", "relay", "queued", (st & RelayLine.NOW) != 0 ? "0" : "1");
+        return true;
+    }
+
+    private PowerManager.WakeLock awake(String tag, long ms) {
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            if (pm == null) return null;
+            PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PupTracker:" + tag);
+            wl.setReferenceCounted(false);
+            wl.acquire(ms);
+            return wl;
+        } catch (RuntimeException e) { return null; }
+    }
+
+    private static void release(PowerManager.WakeLock wl) { if (wl != null) try { if (wl.isHeld()) wl.release(); } catch (RuntimeException ignored) { } }
+
+    private final RelayLine.Handler lineHandler = new RelayLine.Handler() {
+        @Override public void onState(RelayLine line, boolean connected, String problem) {
+            emit("lineChanged", "relay", line.name, "ok", connected ? "true" : "false", "problem", problem);
+        }
+
+        @Override public void onPresence(RelayLine line, String inboxHex, boolean present) {
+            final String peer = theirInboxes.get(inboxHex);
+            if (peer == null) return;
+            emit("lineChanged", "peer", peer, "online", present ? "1" : "0");
+            if (present) {
+                try { letterWork.execute(() -> ringIfWaiting(peer)); } catch (RuntimeException ignored) { }
+            }
+        }
+
+        @Override public void onLetter(final RelayLine line, final String inboxHex, final byte[] id, final int slot, final byte[] blob) {
+            final PowerManager.WakeLock wl = awake("line", 60_000);
+            try {
+                letterWork.execute(() -> {
+                    try { takeLetter(line, inboxHex, id, slot, blob); }
+                    catch (RuntimeException e) { Log.w(TAG, "letter failed: " + e.getClass().getSimpleName()); }
+                    finally { release(wl); }
+                });
+            } catch (RuntimeException e) { release(wl); }
+        }
+    };
+
+    /** A letter arrived (on the letter thread). Checked, then merged, answered or acted on. */
+    private void takeLetter(RelayLine line, String inboxHex, byte[] id, int slot, byte[] blob) {
+        String peer = myInboxes.get(inboxHex);
+        if (peer == null) return;
+        boolean kept = slot != Mailbox.SLOT_NOW;
+        byte[] key;
+        synchronized (this) { key = loadKey(peer); }
+        if (key == null) return;
+        Mailbox.Letter l;
+        try {
+            l = Mailbox.open(key, RelayLine.unhex(inboxHex), slot, blob);
+        } catch (java.security.GeneralSecurityException e) {
+            if (kept) line.ack(id); // not sealed by the partner: nothing to keep it for
+            return;
+        } finally {
+            SyncCrypto.wipe(key);
+        }
+        if (!peer.equals(l.from) || !myIdFor(peer).equals(l.to)) { if (kept) line.ack(id); return; }
+        lastActiveAt = System.currentTimeMillis();
+        if (!kept) {
+            if (Math.abs(System.currentTimeMillis() - l.at) > LETTER_FRESH_MS || recentNow.put(peer + "|" + l.seq, l.at) != null) return;
+            if (recentNow.size() > 64) recentNow.clear();
+            if (l.kind == Mailbox.TEST) postLetter(peer, Mailbox.TEST_BACK, Mailbox.SLOT_NOW, "");
+            else if (l.kind == Mailbox.TEST_BACK) { LinkedBlockingQueue<Boolean> q = testAnswers.get(peer); if (q != null) q.offer(true); }
+            else if (l.kind == Mailbox.MEET) meetNow(peer);
+            return;
+        }
+        SharedPreferences p = peerPrefs(peer);
+        if (l.seq <= p.getLong("mailInSeq", 0) || (l.kind != Mailbox.SYNC && l.kind != Mailbox.REPLY)) { line.ack(id); return; }
+        String reply;
+        try {
+            synchronized (mergeLock) { reply = listener.mergeFromPartner(peer, l.payload); }
+        } catch (Exception e) {
+            // Not taken (say the app is closed and Live notifications are off): the relay keeps it for next time.
+            Log.w(TAG, "letter not merged: " + e.getClass().getSimpleName());
+            return;
+        }
+        p.edit().putLong("mailInSeq", l.seq).putLong("lastSync", System.currentTimeMillis()).apply();
+        line.ack(id);
+        lastRoutes.put(peer, "relay");
+        String theirs = contentHash(l.payload);
+        if (theirs != null) heardHash.put(peer, theirs);
+        if (reply == null || reply.indexOf("\"format\"") < 0) return; // the page couldn't read it: nothing to answer
+        learnMyId(peer, reply);
+        if (l.kind != Mailbox.SYNC) { emit("lineChanged", "peer", peer, "synced", "1"); return; }
+        String ours = contentHash(reply);
+        if (ours != null && ours.equals(theirs)) return; // nothing new on this side
+        if (postLetter(peer, Mailbox.REPLY, Mailbox.SLOT_REPLY, reply) > 0 && ours != null) { sentHash.put(peer, ours); sentHashAt.put(peer, System.currentTimeMillis()); }
+    }
+
+    /** Work waits for a partner whose phone is on the line now: start a meeting on both phones. */
+    private void ringIfWaiting(String peer) {
+        boolean waiting;
+        synchronized (remoteLock) { waiting = pending.containsKey(peer); }
+        if (waiting) ring(peer);
+    }
+
+    private void ring(String peer) {
+        long now = System.currentTimeMillis();
+        Long last = lastRing.get(peer);
+        if (last != null && now - last < RING_EVERY_MS) return;
+        if (!partnerOnLine(peer)) return;
+        lastRing.put(peer, now);
+        int st = postLetter(peer, Mailbox.MEET, Mailbox.SLOT_NOW, "");
+        if (st > 0 && (st & RelayLine.NOW) != 0) meetNow(peer);
+    }
+
+    /** Meet the partner right now (they were asked at the same moment): photos and recordings, or a test. */
+    private void meetNow(final String peer) {
+        Thread t = new Thread(() -> {
+            PowerManager.WakeLock wl = awake("meet", WINDOW_OPEN_MS + 45_000);
+            try { runWindow(peer, System.currentTimeMillis() + WINDOW_OPEN_MS, true); }
+            catch (RuntimeException e) { Log.w(TAG, "meeting failed: " + e.getClass().getSimpleName()); }
+            finally { release(wl); }
+        }, "pup-sync-meet");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Check lines that have been quiet a while (after the phone slept, or moved networks). */
+    private void kickLines(boolean all) {
+        List<RelayLine> ls;
+        synchronized (this) { ls = new ArrayList<>(lines.values()); }
+        long now = System.currentTimeMillis();
+        for (RelayLine l : ls) if (all || !l.isConnected() || now - l.lastHeard() > LINE_PING_MINUTES * 60_000L + 60_000) l.kick();
+    }
+
+    /** Test through the relay: a letter there and back. Null when the partner isn't on a line now. */
+    private Boolean testByLetter(String peer) {
+        if (!partnerOnLine(peer)) return null;
+        LinkedBlockingQueue<Boolean> q = new LinkedBlockingQueue<>();
+        testAnswers.put(peer, q);
+        try {
+            if (postLetter(peer, Mailbox.TEST, Mailbox.SLOT_NOW, "") <= 0) return null;
+            return q.poll(15, TimeUnit.SECONDS) != null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            testAnswers.remove(peer, q);
+        }
+    }
+
+    private JSONArray lineStatus() throws JSONException {
+        JSONArray a = new JSONArray();
+        synchronized (this) {
+            for (RelayLine l : lines.values()) {
+                JSONObject o = new JSONObject();
+                o.put("relay", l.name); o.put("connected", l.isConnected()); o.put("problem", l.problem());
+                a.put(o);
+            }
+        }
+        return a;
     }
 
     // ----------------------------------------------------------------- remote pairing (see RemotePair)
@@ -2404,6 +2856,13 @@ public final class LanSync {
                 .commit();
         List<String> ids = peers();
         if (!ids.contains(id)) { ids.add(id); setPeers(ids); }
+        sentHash.remove(id); heardHash.remove(id);
+        // This phone's id as the partner knows it (for the relay mailbox, see Mailbox).
+        try {
+            String me = new JSONObject(myInfoJson).optString("deviceId", "");
+            if (ID.matcher(me).matches() && !me.equals(id)) peerPrefs(id).edit().putString("myId", me).apply();
+        } catch (JSONException ignored) { }
+        updateLines();
     }
 
     private void emit(String type, String... kv) {

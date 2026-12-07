@@ -158,6 +158,16 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] Turn the relay computer off (or stop the relay), then **Test connection**: the message says the relay couldn't be reached.
 - [ ] Please send back: each network's name, whether the browser check worked, and the route **Test connection** named each time.
 
+**Always connected (2.5)**
+- [ ] The relay computer runs the 2.5 relay (`relay/stop-relay.ps1`, then `relay/start-relay.ps1`). Both phones have 2.5, **Live notifications** on, and battery use "Unrestricted".
+- [ ] Settings → **Stay in sync when apart** on both: "Always connected to … ✓", and "Connected through the relay computer now ✓" for the partner.
+- [ ] Both phones on mobile data (or different Wi-Fi). Phone A, app open: add a task. Phone B, app closed and locked: it arrives within seconds (open B to check, or watch for a notification where the change makes one). A says "Sent to …'s phone ✓".
+- [ ] Turn phone B off (or airplane mode). On A add another task: A says "Sent. …'s phone gets it as soon as it's online." Turn B back on and leave the app closed: the task arrives within a minute of B getting signal.
+- [ ] **Test connection** on A: "Reached … over the relay computer (always connected)".
+- [ ] Hand in a proof photo on one phone: the other gets the photo within seconds (not at the next slot).
+- [ ] Leave both phones locked for a few hours with Live on: note the battery use Android shows for Pup Tracker.
+- [ ] Please send back: how long each change took, and the battery figure.
+
 **Pairing from far away (1.11, beta)**
 - [ ] Unlink both phones first (Settings → Unlink). Put them on different networks (one on mobile data).
 - [ ] Phone A: **🌐 Pair from far away → Make an invite**, send it by a messenger. Phone B: paste the whole message, **Join**.
