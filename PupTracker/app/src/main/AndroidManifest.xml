@@ -54,6 +54,13 @@
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="text/plain"/>
             </intent-filter>
+            <!-- A tapped invite link (2.5.3): puptracker://join?i=PUPI1.… The app shows it and asks before joining. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="puptracker" android:host="join"/>
+            </intent-filter>
         </activity>
         <!-- The camera app writes a proof photo here (app-private cache), not to the gallery. -->
         <provider android:name=".CaptureProvider" android:authorities="${applicationId}.capture"

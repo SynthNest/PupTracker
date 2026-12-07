@@ -857,17 +857,48 @@ public final class PupRelay {
         return b;
     }
 
+    /**
+     * /open (2.5.3): makes an invite tappable in any messenger. Messengers only turn web addresses into links, so the
+     * invite goes out as {@code http://relay/open#app-link}: the part after # never leaves the phone (browsers don't
+     * send it), and this page just hands it to the app. It only follows a custom-scheme "…://join?…" link made of plain
+     * characters (never a web, intent or script address), and says nothing about which app it's for.
+     */
+    public static final String OPEN_SCRIPT = "var h=location.hash.slice(1),b=document.getElementById(\"b\");"
+            + "if(/^[a-z][a-z0-9.+-]{1,30}:\\/\\/join\\?[A-Za-z0-9._~=&%-]{1,4000}$/.test(h)"
+            + "&&!/^(intent|javascript|data|file|content|https?|ftp|blob|about|chrome|market|vbscript):/i.test(h))"
+            + "{b.href=h;b.hidden=false;b.style.display=\"inline-block\";document.getElementById(\"m\").textContent=\"Tap the button to open the app.\";location.href=h;}";
+    static final String OPEN_PAGE = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">"
+            + "<meta name=\"robots\" content=\"noindex\"><title>Open</title></head>"
+            + "<body style=\"font-family:sans-serif;padding:2em;text-align:center\"><p id=\"m\">Open this link on the phone that has the app.</p>"
+            + "<p><a id=\"b\" hidden style=\"font-size:1.3em;padding:.8em 1.6em;background:#7b3f8f;color:#fff;"
+            + "border-radius:.6em;text-decoration:none\">Open the app</a></p><script>" + OPEN_SCRIPT + "</script></body></html>";
+    static final String OPEN_SCRIPT_HASH;
+    static {
+        try {
+            OPEN_SCRIPT_HASH = "sha256-" + java.util.Base64.getEncoder().encodeToString(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(OPEN_SCRIPT.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private void webPage(Socket s, InputStream in, boolean body) throws IOException {
         byte[] buf = new byte[2048];
         int got = 0;
         try { while (got < buf.length) { int n = in.read(buf, got, buf.length - got); if (n < 0) break; got += n; if (new String(buf, 0, got, StandardCharsets.ISO_8859_1).contains("\r\n\r\n")) break; } }
         catch (SocketTimeoutException ignored) { }
+        String request = new String(buf, 0, got, StandardCharsets.ISO_8859_1).trim();
+        String path = request.isEmpty() ? "/" : request.split("[ \r\n]", 2)[0];
         // Deliberately plain: someone scanning the internet learns nothing about what this is or who uses it.
-        String html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Relay</title></head>"
+        boolean open = path.equals("/open") || path.startsWith("/open?");
+        String html = open ? OPEN_PAGE
+                : "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Relay</title></head>"
                 + "<body style=\"font-family:sans-serif;padding:2em\"><p>Relay is running.</p></body></html>";
         byte[] b = html.getBytes(StandardCharsets.UTF_8);
         String head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + b.length
-                + "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n";
+                + "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'"
+                + (open ? "; script-src '" + OPEN_SCRIPT_HASH + "'" : "")
+                + "\r\nReferrer-Policy: no-referrer\r\nX-Robots-Tag: noindex\r\nConnection: close\r\n\r\n";
         OutputStream out = s.getOutputStream();
         out.write(head.getBytes(StandardCharsets.US_ASCII));
         if (body) out.write(b);

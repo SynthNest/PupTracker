@@ -331,6 +331,28 @@ public class RelayLineTest {
         }
     }
 
+    @Test public void theLinkPageHandsTheLinkToTheAppAndSaysNothingElse() throws Exception {
+        String page;
+        try (Socket s = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            s.getOutputStream().write("GET /open HTTP/1.1\r\nHost: x\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            page = new String(readAll(s.getInputStream()), java.nio.charset.StandardCharsets.UTF_8);
+        }
+        assertFalse(page.toLowerCase(java.util.Locale.ROOT).contains("pup"));
+        assertTrue(page.contains("<script>" + PupRelay.OPEN_SCRIPT + "</script>"));
+        // The only script allowed is exactly that one.
+        String hash = "sha256-" + java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(PupRelay.OPEN_SCRIPT.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertTrue(page.contains("script-src '" + hash + "'"));
+        assertTrue(page.contains("default-src 'none'"));
+        // Any other path is the plain page, with no script allowed.
+        try (Socket s = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            s.getOutputStream().write("GET /opener HTTP/1.1\r\nHost: x\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            String other = new String(readAll(s.getInputStream()), java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(other.contains("Relay is running"));
+            assertFalse(other.contains("script-src"));
+        }
+    }
+
     private static byte[] readAll(InputStream in) throws IOException {
         java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
         byte[] buf = new byte[4096];

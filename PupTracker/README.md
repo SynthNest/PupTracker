@@ -188,8 +188,16 @@ For when you're not together. Both phones need version 1.11 or newer and the app
 
 1. Phone A: Settings → **🌐 We're apart** → **Make an invite**, then send it by any messenger. It works once and
    expires after 15 minutes.
-2. Phone B: Settings → **🌐 We're apart**, paste the whole message under **Got an invite? Paste it here** and tap
-   **Join** (or long-press the message → Share → Pup Tracker).
+2. Phone B: **tap the link** in the message (2.5.3). It opens Pup Tracker at **Join Sam's invite?**, with the role
+   that matches Sam's already picked: tap **Join**. Other ways that end at the same screen: copy the whole message
+   and open Pup Tracker (it notices the copied invite), or long-press the message → Share → Pup Tracker, or paste it
+   under **Got an invite? Paste it here**. The app always asks before joining; nothing joins by itself.
+
+   About the link: messengers only make web addresses tappable, so when phone A has a [relay computer](#relay-computer-optional-24)
+   (IPv4 or a host name) the invite is `http://<relay>/open#puptracker://join?i=…`. Everything after `#` stays on
+   the phone (browsers never send it), so the relay doesn't see the invite; its page only hands the link to the app.
+   Without a relay the message says to copy it (a `puptracker://` link alone isn't tappable in most messengers).
+   The relay needs updating to 2.5.3 for the link (an older one just shows its plain page).
 3. Both phones show the same 6-digit number. Call or video-chat and read it to each other. Tap **The numbers match**
    only if it's exactly the same; otherwise tap **Different** and make a new invite, sent another way.
 4. Once both of you confirm, the phones are paired with internet sync on.
@@ -255,7 +263,7 @@ Tracker relay (`relay/`, plain Java, no libraries: see [relay/README.md](relay/R
 the router). It isn't a cloud service: it's your own computer, and it only passes along data that's encrypted with your
 pairing key, which it never has.
 
-On Windows the easiest way is **PupRelay.exe** (2.5.2, `dist/PupRelay-2.5.2-windows.zip`): unzip, double-click,
+On Windows the easiest way is **PupRelay.exe** (`dist/PupRelay-2.5.3-windows.zip`): unzip, double-click,
 **Set it up for me**. It lets itself through the firewall, sets up the router's port forward automatically where the
 router allows it (or shows the steps), starts with Windows, and shows the address to put in the app. Details in
 [relay/README.md](relay/README.md#easiest-puprelayexe-windows).
