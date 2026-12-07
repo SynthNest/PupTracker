@@ -296,6 +296,7 @@
     ok.textContent = okLabel || "OK";
     ok.className = opts && opts.danger ? "danger" : "primary";
     cancel.hidden = !!(opts && opts.alertOnly);
+    cancel.textContent = (opts && opts.cancelLabel) || "Cancel";
     return new Promise((resolve) => {
       const done = (v) => { ok.onclick = cancel.onclick = null; d.removeEventListener("cancel", onCancel); d.close(); resolve(v); };
       const onCancel = (e) => { e.preventDefault(); done(false); };
@@ -2083,10 +2084,10 @@
 
   /** The role you take in a new pairing: your role while unpaired, else the one picked for the new partner. */
   function pairRole() {
-    if (!paired()) return state.profile.role;
     const sel = $("#pair-role");
     const role = sel ? sel.value : storageGet("pup_pair_role");
-    return C.ROLES.includes(role) ? role : "solo";
+    if (C.ROLES.includes(role)) return role;
+    return paired() ? "solo" : state.profile.role;
   }
 
   /** A new (or renewed) pairing gets its own relationship, where you take `role`. */
@@ -2127,7 +2128,7 @@
 
   function deviceInfo() {
     const role = pairRole();
-    if (paired()) storageSet("pup_pair_role", role);
+    storageSet("pup_pair_role", role); // the pairing finishes later: remember the role picked for it
     return JSON.stringify({ deviceId: state.deviceId, name: state.profile.name, role });
   }
 
@@ -2154,43 +2155,48 @@
     // Keep what's typed in the pairing fields, and which boxes are open, when the card redraws.
     const kept = {}, open = {};
     ["invite-text", "invite-reply", "invite-endpoint", "pair-role", "join-host", "join-code"].forEach((id) => { const el = document.getElementById(id); if (el) kept[id] = el.value; });
-    ["far-box", "add-partner", "join-box"].forEach((id) => { const el = document.getElementById(id); if (el) open[id] = el.open; });
+    ["add-partner", "join-box", "nearby-help"].forEach((id) => { const el = document.getElementById(id); if (el) open[id] = el.open; });
     renderTogetherBody();
     Object.keys(kept).forEach((id) => { const el = document.getElementById(id); if (el) el.value = kept[id]; });
     Object.keys(open).forEach((id) => { const el = document.getElementById(id); if (el && open[id]) el.open = true; });
   }
+
+  let pairView = ""; // "", "far" or "code": which way of pairing is open
 
   function renderTogetherBody() {
     renderRolePicker();
     const body = $("#pair-body");
     const resting = allRels().filter((st) => st.partner && (st.members[st.partner.deviceId] || {}).paused).map(partnerNameOf);
     $("#partner-pause").textContent = resting.length ? `${andList(resting)} ${resting.length > 1 ? "are" : "is"} taking a break right now. Their reminders are paused.` : "";
-    $("#pair-card h3").textContent = many() ? "Your partners" : paired() ? "Your partner" : "Pair two phones";
+    $("#pair-card h3").textContent = many() ? "Your partners" : paired() ? "Your partner" : "Pair with your partner";
+    $("#pair-cta").hidden = !native || paired();
     if (!native) {
       body.innerHTML = `<p class="muted">Pairing works in the Android app. In a browser you can move data between devices with Export and Import backup in Settings.</p>`;
       return;
     }
     const rels = allRels().filter((st) => st.partner);
     if (!rels.length) {
-      body.innerHTML = pairFlowHtml(`<p class="muted">Pair with a partner's phone to share tasks, completions and rewards. Together, use the same Wi-Fi (or one phone's hotspot). Apart, use an invite. Pairing creates a private key on the two phones that never leaves them. You can pair with more partners later: each relationship stays private.</p>`);
+      body.innerHTML = pairFlowHtml(`<p class="muted">Share tasks, points, notes and check-ins with your partner's phone. Everything goes straight between your two phones: no account and no server.</p>`);
       return;
     }
-    const busy = !!(pairing || syncStatus.remoteInvite || syncStatus.remoteJoin || joinBusy);
+    const busy = !!(pairing || pairView || syncStatus.remoteInvite || syncStatus.remoteJoin || syncStatus.nearby || joinBusy);
     const max = Number(syncStatus.maxPeers) || C.MAX_PARTNERS;
-    const names = C.ROLE_NAMES[state.settings.roleNames] || C.ROLE_NAMES.organizer;
-    const want = storageGet("pup_pair_role") || "participant";
-    const roleOpts = [["organizer", `${names[0]}: I lead`], ["participant", `${names[1]}: they lead`], ["solo", "Switches: we both lead"]]
-      .map(([v, l]) => `<option value="${v}"${v === want ? " selected" : ""}>${esc(l)}</option>`).join("");
     body.innerHTML = rels.map((st) => partnerCard(st, rels.length === 1)).join("")
-      + `<p class="muted tiny">Both phones need the app open on the same Wi-Fi; addresses are found automatically when possible. This phone's address: ${esc((syncStatus.addresses || []).join(", ") || "not on Wi-Fi")}</p>`
       + (rels.length >= max ? `<p class="muted tiny">You're paired with ${rels.length} partners, the most this app allows.</p>`
         : `<details class="join-box" id="add-partner"${busy ? " open" : ""}><summary>➕ Pair with someone else</summary>
-          <p class="muted tiny">Each partner gets their own private space: they only ever see what you share with them, and each has their own points. You'll see everything together, labelled by partner, and pick who a new task, reward or note is for.</p>
-          <label for="pair-role">Your role with them</label>
-          <select id="pair-role">${roleOpts}</select>
-          <p class="muted tiny">They choose the matching role on their phone. Switches: both of you choose "we both lead".</p>
+          <p class="muted tiny">Each partner gets their own private space: they only see what you share with them, and each has their own points.</p>
           ${pairFlowHtml("")}
         </details>`);
+  }
+
+  /** "Your role with them", for a new pairing. */
+  function pairRoleHtml() {
+    const names = C.ROLE_NAMES[state.settings.roleNames] || C.ROLE_NAMES.organizer;
+    const want = paired() ? (storageGet("pup_pair_role") || "participant") : state.profile.role;
+    const opts = [["organizer", `${names[0]}: I lead`], ["participant", `${names[1]}: they lead`], ["solo", "We both lead (switches, or just sharing)"]]
+      .map(([v, l]) => `<option value="${v}"${v === want ? " selected" : ""}>${esc(l)}</option>`).join("");
+    return `<label for="pair-role">Your role with them</label><select id="pair-role">${opts}</select>
+      <p class="muted tiny">They pick the matching role on their phone. You can change it later in Profile.</p>`;
   }
 
   function partnerCard(st, one) {
@@ -2204,28 +2210,99 @@
     const busy = syncBusy.has(id);
     const msg = syncMsg.get(id) || (ps.lastSync ? `Last synced ${fmtWhen(ps.lastSync)}.` : "Not synced yet.");
     const hostId = one ? "peer-host" : `peer-host-${id}`;
+    const r = remoteInfo();
+    const how = r && r.on ? "whenever both phones have the app open, on the same Wi-Fi or over the internet" : "whenever both phones have the app open on the same Wi-Fi";
     return `<article class="partner-card" data-rel="${esc(id)}">
-        <p>Paired with <strong>${esc(relLabel(st))}</strong> since ${esc(new Date(st.partner.pairedAt || ps.pairedAt || Date.now()).toLocaleDateString())}.</p>
+        <p>🤝 <strong>${esc(relLabel(st))}</strong> <span class="muted tiny">· paired ${esc(new Date(st.partner.pairedAt || ps.pairedAt || Date.now()).toLocaleDateString())}</span></p>
         <p class="muted tiny"${ids("sync-msg")} role="status">${esc(msg)}</p>
-        <label for="${esc(hostId)}">${name}'s address on this Wi-Fi</label>
-        <div class="row"><input id="${esc(hostId)}" class="peer-host" inputmode="decimal" autocomplete="off" placeholder="192.168.1.20" value="${esc(peerAddressText(ps))}"><button class="primary small" data-sync-now${ids("sync-now")} ${busy ? "disabled" : ""}>${busy ? "Syncing…" : "Sync now"}</button></div>
-        <button class="danger-outline" data-unpair${ids("unpair")}>Unlink from ${name}</button>
+        <div class="row wrap"><button class="primary small" data-sync-now${ids("sync-now")} ${busy ? "disabled" : ""}>${busy ? "Syncing…" : "Sync now"}</button>
+          <button class="danger-outline small" data-unpair${ids("unpair")}>Unlink</button></div>
+        <details class="join-box"><summary>Not syncing?</summary>
+          <p class="muted tiny">Changes go across by themselves ${how}. The phones find each other automatically. If they don't, type ${name}'s address here: it's under "Not syncing?" on their phone.</p>
+          <label for="${esc(hostId)}">${name}'s address on this Wi-Fi</label>
+          <input id="${esc(hostId)}" class="peer-host" inputmode="decimal" autocomplete="off" placeholder="192.168.1.20" value="${esc(peerAddressText(ps))}">
+          <p class="muted tiny">This phone's address: ${esc((syncStatus.addresses || []).join(", ") || "not on Wi-Fi")}</p>
+        </details>
       </article>`;
   }
 
-  /** Pairing: an invite in progress, a code on screen, or the ways to start. */
+  /** Pairing: one in progress, or the ways to start. */
   function pairFlowHtml(intro) {
+    const nearby = nearbyHtml();
+    if (nearby) return nearby;
     const remote = remotePairingHtml();
     if (remote) return remote;
     if (pairing) {
       const mins = Math.max(0, Math.ceil(((pairing.expiresAt || 0) - Date.now()) / 60000));
-      return `<p>On your partner's phone, open <strong>Settings → Enter a code</strong> and type:</p>
+      return `<p>On your partner's phone, open <strong>Settings → Pair with a code → Enter a code</strong> and type:</p>
         <div class="pair-code" aria-label="Pairing code ${esc(pairing.code.split("").join(" "))}">${esc(pairing.code)}</div>
         <p>Address: <strong>${esc((pairing.addresses || []).map((a) => `${a}${pairing.port !== 47391 ? ":" + pairing.port : ""}`).join(" or ") || "connect to Wi-Fi first")}</strong></p>
         <p class="muted tiny">The code works once and expires in about ${mins} min. Keep this screen open.</p>
         <button class="secondary" id="pair-cancel">Cancel</button>`;
     }
+    if (pairView === "far") return farHtml();
+    if (pairView === "code") return codeHtml();
+    const plainName = !state.profile.name || state.profile.name === "Pup";
     return `${intro}
+      ${pairRoleHtml()}
+      <div class="pair-ways">
+        <button class="pair-way" id="nearby-start"><span aria-hidden="true">📱</span><strong>We're together</strong><small>Same Wi-Fi, or one phone's hotspot</small></button>
+        <button class="pair-way" id="far-start"><span aria-hidden="true">🌐</span><strong>We're apart</strong><small>Send an invite by any messenger</small></button>
+      </div>
+      ${plainName ? `<p class="muted tiny">Your partner will see you as <strong>${esc(state.profile.name || "Pup")}</strong>. You can set your name in Profile first.</p>` : ""}
+      <p class="muted tiny"><button type="button" class="link-button" id="code-start">Pair with a code instead</button> (for a partner on an older version of the app).</p>`;
+  }
+
+  /** "We're together": looking for each other, or connecting. */
+  function nearbyHtml() {
+    const nb = syncStatus.nearby;
+    if (!nb) return "";
+    if (nb.joining) {
+      return `<p><strong>📱 Connecting to ${esc(nb.joining)}'s phone…</strong></p>
+        <p class="muted tiny" role="status">${esc(remotePairMsg || "In a moment both phones show the same number.")}</p>
+        <button class="secondary" id="nearby-cancel">Cancel</button>`;
+    }
+    const found = Array.isArray(nb.found) ? nb.found : [];
+    return `<p><strong>📱 Looking for your partner's phone…</strong> <span class="spinner" aria-hidden="true"></span></p>
+      <p class="muted">On their phone: <strong>Settings → We're together</strong>. When a name shows up below, <strong>one</strong> of you taps it.</p>
+      <div class="nearby-list" role="status">${found.length
+        ? found.map((f) => `<button class="primary nearby-pick" data-nearby="${esc(f.key)}">🤝 Pair with ${esc(f.name)}</button>`).join("")
+        : `<p class="muted tiny">No one yet. Keep both phones on this screen.</p>`}</div>
+      <p class="muted tiny">Then both phones show the same 6-digit number. If they match, tap <strong>The numbers match</strong> on both.</p>
+      <details class="join-box" id="nearby-help"><summary>Not finding each other?</summary>
+        <ul class="muted tiny remote-how">
+          <li>Both phones need to be on the same Wi-Fi. Guest, hotel and work networks often keep phones apart: turn on one phone's hotspot and connect the other to it.</li>
+          <li>Your partner's app needs to be version 2.2 or newer. Otherwise <button type="button" class="link-button" id="code-from-nearby">pair with a code</button>.</li>
+        </ul>
+      </details>
+      <button class="secondary" id="nearby-cancel">Cancel</button>`;
+  }
+
+  /** "We're apart": make an invite, or paste one. */
+  function farHtml() {
+    return `<p><strong>🌐 Pairing from far away</strong></p>
+      ${pairRoleHtml()}
+      <ol class="pair-steps">
+        <li>One of you taps <strong>Make an invite</strong> and sends it by any messenger.</li>
+        <li>The other copies the whole message and pastes it below. (Or long-press the message → Share → Pup Tracker.)</li>
+        <li>Call or video-chat: both phones show a number. If they match, tap <strong>The numbers match</strong> on both.</li>
+      </ol>
+      <button class="primary" id="invite-create">💌 Make an invite</button>
+      <label for="invite-text">Got an invite? Paste it here</label>
+      <div class="row"><input id="invite-text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="PUPI1.…"><button class="primary small" id="invite-join">Join</button></div>
+      <p class="field-error" id="far-error" role="alert"></p>
+      <details class="join-box"><summary class="muted tiny">This phone's public address (advanced, optional)</summary>
+        <p class="muted tiny">Only if you set up port forwarding on your router for this phone. Leave it empty otherwise.</p>
+        <input id="invite-endpoint" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="home.example.net:47391">
+      </details>
+      <button class="secondary" id="pair-back">Back</button>`;
+  }
+
+  /** The older way on the same Wi-Fi: one phone shows a code and its address, the other types both. */
+  function codeHtml() {
+    return `<p><strong>🔢 Pair with a code</strong></p>
+      <p class="muted tiny">Works with every version of the app. Both phones on the same Wi-Fi. One of you shows a code; the other types it in, with the address shown under it.</p>
+      ${pairRoleHtml()}
       <div class="row wrap"><button class="primary" id="pair-host">Show a pairing code</button></div>
       <details class="join-box" id="join-box" ${joinBusy ? "open" : ""}><summary>Enter a code from your partner</summary>
         <label for="join-host">Partner's address</label><input id="join-host" inputmode="decimal" autocomplete="off" placeholder="192.168.1.20">
@@ -2233,7 +2310,7 @@
         <p class="field-error" id="join-error" role="alert"></p>
         <button class="primary" id="join-go" ${joinBusy ? "disabled" : ""}>${joinBusy ? "Pairing…" : "Pair"}</button>
       </details>
-      ${farBoxHtml()}`;
+      <button class="secondary" id="pair-back">Back</button>`;
   }
 
   function peerAddressText(ps) {
@@ -2277,9 +2354,32 @@
     toast(others ? `${gone ? "Removed" : "Unlinked from"} ${name}.` : "Unlinked. You're back to \"Just me\".");
   }
 
+  $("#pair-cta").addEventListener("click", () => { selectTab("settings", false, false); $("#pair-card").scrollIntoView({ block: "start" }); });
+
+  function startNearby() {
+    const r = nativeJson("startNearby", deviceInfo());
+    if (!r || r.error) { toast(r && r.error ? r.error : "Couldn't start looking. Is Wi-Fi on?"); return; }
+    remotePairMsg = ""; refreshSyncStatus();
+  }
+
   document.addEventListener("click", async (e) => {
     const t = e.target, id = t.id;
-    if (id === "pair-host") {
+    if (id === "nearby-start") {
+      startNearby();
+    } else if (id === "far-start" || id === "code-start" || id === "code-from-nearby") {
+      if (id === "code-from-nearby") callNative("stopNearby");
+      pairView = id === "far-start" ? "far" : "code"; refreshSyncStatus();
+    } else if (id === "pair-back") {
+      pairView = ""; renderTogether();
+    } else if (id === "nearby-cancel") {
+      callNative("stopNearby"); remotePairMsg = ""; closeSas(); refreshSyncStatus();
+    } else if (t.closest && t.closest("[data-nearby]")) {
+      if (sasShowing) return; // the other person tapped first: the number is already on screen
+      const key = t.closest("[data-nearby]").dataset.nearby;
+      const err = callNative("joinNearby", key, deviceInfo());
+      if (err) { toast(String(err)); refreshSyncStatus(); return; }
+      remotePairMsg = ""; refreshSyncStatus();
+    } else if (id === "pair-host") {
       const r = nativeJson("startPairing", deviceInfo());
       if (!r || r.error) { toast(r && r.error ? r.error : "Couldn't start pairing. Is Wi-Fi on?"); return; }
       pairing = r; renderTogether();
@@ -2305,7 +2405,7 @@
   });
 
 
-  // ------------------------------------------------------------ internet sync (optional, beta)
+  // ------------------------------------------------------------ internet sync (optional: "Stay in sync when apart")
 
   const ROUTE_LABEL = { wifi: "Wi-Fi", ipv6: "the internet (IPv6, direct)", internet: "the internet (direct)", punch: "the internet (both phones met)" };
   const remoteTesting = new Set();
@@ -2346,6 +2446,7 @@
     if (!state.settings.live) warn.push(`<p class="remote-warn">⚠️ While Pup Tracker isn't on screen, ${esc(who)} can't reach this phone, so changes wait until you both have it open. To stay in sync when you switch apps or lock the phone, turn on Live notifications.</p><button class="primary small" id="remote-live">Turn on Live notifications</button>`);
     else if (r.exactAlarms === false) warn.push(`<p class="remote-warn">⏰ Allow <strong>Alarms &amp; reminders</strong> for Pup Tracker, so a locked phone wakes up on time to check in with ${esc(who)}.</p><button class="secondary small" id="remote-alarms">Allow alarms</button>`);
     $("#remote-warn").innerHTML = warn.join("");
+    if (moved.length) $("#remote-trouble").open = true;
     const ep = $("#remote-endpoint");
     if (document.activeElement !== ep) ep.value = r.endpoint || "";
     $("#remote-port").textContent = String(syncStatus.port || 47391);
@@ -2386,7 +2487,7 @@
       if (!state.partner) return;
       const code = callNative("remoteCode", state.partner.deviceId);
       if (!code) { toast("Couldn't make a code right now."); return; }
-      callNative("shareText", `Pup Tracker connection code 🐾 Paste it in Settings → Sync over the internet:\n${code}`);
+      callNative("shareText", `Pup Tracker connection code 🐾 Paste it in Settings → Stay in sync when apart → Trouble syncing while apart?:\n${code}`);
     } else if (id === "remote-use") {
       const v = $("#remote-code").value.trim();
       if (!v) { $("#remote-error").textContent = "Paste the message with your partner's connection code."; $("#remote-code").focus(); return; }
@@ -2423,6 +2524,18 @@
     if (await ask("Stay in sync while apart?", `Right now your phones only sync while both have Pup Tracker open. With Live notifications on, this phone keeps answering ${name} when you switch apps or lock it: it checks in every few minutes. Android shows a small permanent notification for it, and it uses a little more battery. ${many() ? "They need" : `${name} needs`} it on too.`, "Turn it on")) turnOnLive();
   }
 
+  /** Just paired side by side: offer to keep syncing when apart (internet sync and Live notifications, in one go). */
+  async function offerApart(name) {
+    const r = remoteInfo();
+    if (!native || !r || r.on) return;
+    const yes = await ask("Stay in sync when you're apart?", `Right now you sync when both phones are on the same Wi-Fi. Turn this on, and ask ${name} to do the same, and your phones also sync over the internet, straight to each other (no server). Android shows a small notification while it listens, and it uses a little more battery. You can turn it off anytime in Settings.`, "Turn it on", { cancelLabel: "Not now" });
+    if (!yes) return;
+    callNative("setRemoteSync", true);
+    turnOnLive();
+    refreshSyncStatus(); syncSoon(true);
+    toast(`Done. ${name} needs to turn it on too.`);
+  }
+
   /** "Share → Pup Tracker" from a messenger: use a connection code, a pairing reply, or fill in an invite. */
   function takeShared() {
     const text = native ? callNative("takeSharedText") : "";
@@ -2436,10 +2549,12 @@
       remotePairMsg = REMOTE_STAGE.meeting; refreshSyncStatus(); selectTab("settings", false, true);
     } else if (/PUPI1\./.test(text)) {
       if (book.order.length >= C.MAX_PARTNERS) { toast(`You're paired with ${book.order.length} partners, the most this app allows.`); return; }
+      if (syncStatus.nearby) callNative("stopNearby");
+      pairView = "far"; refreshSyncStatus();
       selectTab("settings", false, true);
       const add = $("#add-partner"); if (add) add.open = true;
-      const box = $("#far-box"), input = $("#invite-text");
-      if (box && input) { box.open = true; input.value = text; $("#invite-join").focus(); toast(paired() ? "Invite pasted. Pick your role with them, then tap Join." : "Invite pasted. Tap Join."); }
+      const input = $("#invite-text");
+      if (input) { input.value = text; $("#invite-join").focus(); toast("Invite pasted. Check your role with them, then tap Join."); }
     } else {
       toast("That isn't a Pup Tracker code.");
     }
@@ -2491,26 +2606,15 @@
     return "";
   }
 
-  function farBoxHtml() {
-    return `<details class="join-box" id="far-box"><summary>🌐 Pair from far away</summary>
-        <p class="muted tiny">For when you're not together. One of you makes an invite and sends it by any messenger; the other pastes it here. Then you compare a number on a call, so you both know it's really each other.</p>
-        <button class="primary" id="invite-create">Make an invite</button>
-        <label for="invite-text">Or paste an invite from your partner</label>
-        <div class="row"><input id="invite-text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="PUPI1.…"><button class="primary small" id="invite-join">Join</button></div>
-        <details><summary class="muted tiny">This phone's public address (advanced, optional)</summary>
-          <p class="muted tiny">Only if you set up port forwarding on your router for this phone. Leave it empty otherwise.</p>
-          <input id="invite-endpoint" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="home.example.net:47391">
-        </details>
-        <p class="field-error" id="far-error" role="alert"></p>
-      </details>`;
-  }
-
   function showSas(v) {
     if (!v || !v.number) return;
     const d = $("#sas-dialog");
     const name = (v.peer && v.peer.name) || "your partner";
     $("#sas-title").textContent = `Is this really ${name}?`;
-    $("#sas-lead").textContent = `Call or video-chat ${name} and compare this number. Their phone shows one too.`;
+    $("#sas-lead").textContent = v.nearby ? `Look at ${name}'s phone: does it show the same number?` : `Call or video-chat ${name} and compare this number. Their phone shows one too.`;
+    $("#sas-fine").innerHTML = v.nearby
+      ? "Tap <strong>The numbers match</strong> only if both phones show exactly the same number. If they're different, another phone on this network tried to pair: tap <strong>Different</strong> and try again, or use a phone's hotspot. Nothing is saved until you both confirm."
+      : "Tap <strong>The numbers match</strong> only if their phone shows exactly the same number. If it's different, someone else may have seen the invite: tap <strong>Different</strong>, then make a new invite and send it another way. Nothing is saved until you both confirm.";
     $("#sas-number").textContent = v.number;
     if (!d.open) openDialog(d);
     sasShowing = true;
@@ -2566,7 +2670,7 @@
 
   function shareInvite(code) {
     if (!code) return;
-    callNative("shareText", `Pup Tracker pairing invite 🐾 Open Pup Tracker → Settings → Pair from far away, and paste this. It works once, for 15 minutes:\n${code}`);
+    callNative("shareText", `Pup Tracker pairing invite 🐾 Open Pup Tracker → Settings → We're apart, and paste this (or share this message to Pup Tracker). It works once, for 15 minutes:\n${code}`);
   }
 
   let autoSyncTimer = 0;
@@ -3190,16 +3294,17 @@
         else if (data.error) ask("Couldn't open that file", data.error, "OK", { alertOnly: true });
         break;
       case "pairResult": {
-        const wasRemote = !!(syncStatus.remoteInvite || syncStatus.remoteJoin || sasShowing);
+        const wasRemote = !!(syncStatus.remoteInvite || syncStatus.remoteJoin || syncStatus.nearby || sasShowing || data.nearby);
         joinBusy = false; pairing = null; remotePairMsg = ""; closeSas();
         const st = data.ok ? addPartner(data.peer || {}, pairRole()) : null;
         if (st) {
-          state = st;
+          state = st; pairView = "";
           persist(); refreshSyncStatus(); pushLive(); renderLive(); fillSettingsForm(); renderAll();
           const add = $("#add-partner"); if (add) add.open = false;
           const name = partnerNameOf(st);
           toast(data.remote ? `Paired with ${name} 🤝 Internet sync is on.` : `Paired with ${name} 🤝`);
           if (data.remote) setTimeout(offerLive, 1500);
+          else setTimeout(() => offerApart(name), 1500); // together right now: the best moment to set up syncing apart
           if (data.initiator) startSync(false, [relOf(st)]);
         } else {
           refreshSyncStatus();
@@ -3233,6 +3338,9 @@
         break;
       case "remotePairState":
         remotePairMsg = data.stage === "needReply" ? "" : (REMOTE_STAGE[data.stage] || "");
+        refreshSyncStatus();
+        break;
+      case "nearbyFound":
         refreshSyncStatus();
         break;
       case "remotePairVerify":

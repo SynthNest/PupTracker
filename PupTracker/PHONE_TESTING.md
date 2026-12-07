@@ -32,11 +32,14 @@ Only for a **release** build you want to keep long-term or share. A release APK 
 
 ## 3. Pair the two phones
 
-1. Put both phones on the same home Wi-Fi (not a guest network).
-2. Phone A: **Settings → Show a pairing code**.
-3. Phone B: **Settings → Enter a code from your partner**, type phone A's address and the code, tap **Pair**.
-4. Both should say "Paired with …". Each person sets their own name in **Profile**.
-5. In **Profile → Your role**, the owner picks the first role and the pup the second. Pick what the roles are called (Owner/Pet, Dom/sub, …) on each phone. The line under it should say "You're the owner…" or "You're the pet…".
+1. Put both phones on the same home Wi-Fi (not a guest network), or turn on one phone's hotspot and join it with the other.
+2. Each person sets their own name in **Profile** first (that's the name the other phone shows).
+3. On both phones: tap **🤝 Pair with your partner** on the home screen, pick **Your role with them** (the owner "I lead", the pup "they lead"), then tap **📱 We're together**.
+4. When the other's name shows up, **one** of you taps **Pair with …**. Both phones show the same number: tap **The numbers match** on both.
+5. Both should say "Paired with …", then ask **Stay in sync when you're apart?** Say yes on both if you want internet sync.
+6. In **Profile → Your role**, the line under it should say "You're the owner…" or "You're the pet…". Pick what the roles are called (Owner/Pet, Dom/sub, …) on each phone.
+
+If the phones don't find each other within a minute, use **Pair with a code instead**: phone A taps **Show a pairing code**, phone B opens **Enter a code from your partner** and types A's address and code.
 
 ## 4. Checklist
 
@@ -166,6 +169,15 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] Check in **Everyone** on A: both partners get it. A red check-in always goes to both.
 - [ ] With Live notifications on A and the app closed, notes from B and C each arrive as "Something new from B/C", and each lands with the right partner when A is opened.
 - [ ] Unlink C on A: the dialog says what's removed from this phone; B keeps working as before.
+
+**Simpler pairing (2.2)**
+- [ ] A brand-new phone shows **🤝 Pair with your partner** on the home screen; it opens the pairing card.
+- [ ] **We're together** on both: each finds the other within about 10 seconds, by name.
+- [ ] Both tap the other's name at the same moment: you still get one number on both phones (or a clear "try again").
+- [ ] Tap **Different** on one phone: both say nothing was saved; neither is paired.
+- [ ] After pairing, the partner card shows **Sync now** and **Unlink**; the address is under **Not syncing?**.
+- [ ] Say yes to **Stay in sync when you're apart?** on both: internet sync and Live notifications are on.
+- [ ] Pair with a phone on 2.1 using **Pair with a code instead**.
 
 **Recent activity (2.1)**
 - [ ] Progress → Recent activity shows ten rows; with more, the list scrolls inside the card.

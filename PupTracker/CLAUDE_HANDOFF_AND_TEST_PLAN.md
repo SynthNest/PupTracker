@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.1.0 (`versionCode 19`)
+**Project snapshot:** v2.2.0 (`versionCode 20`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1234,3 +1234,46 @@ User request: recent activity never went away. Add a setting both people can set
 **Tests run:** Node 91 pass (2 new: keep-for/prune incl. pause marks and validation; a partner's old activity merged
 back in is hidden and pruned while theirs stays). Browser: 25 entries show 10 rows then scroll (desktop and 375 px);
 1 day keeps the 8 entries from the last 24 h; Don't keep empties the list and storage.
+
+## 29. v2.2.0 simpler pairing: "We're together" (2026-12-06)
+
+User request: pairing and syncing were too complex for new users.
+
+What was hard: on the same Wi-Fi one person read out an IP address and a 12-character code for the other to type;
+far-away pairing, the code flow and internet sync were three separate boxes; the partner card led with an address
+field; internet sync was a "beta" card full of codes and addresses.
+
+- **Pairing nearby (no typing).** `LanSync.startNearby(info)` makes a nearby invite (`RemotePair.nearbyInvite`: id +
+  secret, info `"PUPA1\n"` with no addresses) and announces it over mDNS as `pupnew-<id hex>` with TXT `n` (name) and
+  `i` (`RemotePair.encodeNearby`: b64 of id|secret|expiry). It also discovers other `pupnew-*` services, resolving them
+  one at a time (`resolveNearbyLoop`, retries FAILURE_ALREADY_ACTIVE), and lists them in `status().nearby.found`
+  (event `nearbyFound`). `joinNearby(key, info)` stops this phone's own announcement, connects straight to the found
+  LAN address, sends the invite knock and runs the existing `RemotePair.join`. The other phone takes it through the
+  existing LAN invite-knock path (`handle` → `hostInvite(s, k, remoteHost)`). Both confirm the 6-digit number (SAS).
+- **Security:** same model as far-away pairing: the secret is public on the LAN (like a messenger reading an invite),
+  ECDH + commitment + number check protect the key. Nearby invites are refused from public connections (`acceptLoop`
+  doesn't admit public sockets for them, `handlePublic` returns). 3 attempts, 15 minutes.
+- **Finishing:** `finishRemotePairing(res, initiator, lanHost, lanPort, nearby)`: nearby stores the partner's LAN
+  address and does **not** force internet sync on (far-away still does). `RemotePair.isNearby(inv)` decides (info
+  without addresses), not mutable fields, so a race can't mislabel it. `sasNearby` words the number dialog.
+- **Both tap at once:** `joinNearby` returns quietly while this phone is already hosting (`pairingBusy`/`pendingSas`),
+  and a failed join while hosting stays silent. Emulator test: both tapped together → one number on both phones.
+- **Page:** pairing card = role picker + two big choices (**📱 We're together**, **🌐 We're apart**) + "Pair with a code
+  instead" link (old flow, kept for partners on ≤2.1). `pairView` ("", "far", "code") picks the open flow. Home card
+  gets `#pair-cta` while unpaired. Partner card: name, status, Sync now, Unlink; address under **Not syncing?**.
+  After a nearby pairing `offerApart(name)` asks "Stay in sync when you're apart?" → internet sync + Live in one go.
+  Internet card renamed **Stay in sync when apart**; codes/test/public address under **Trouble syncing while apart?**
+  (opens itself when the phone moved networks). `ask()` takes `cancelLabel`. `pairRole()` reads `#pair-role` for the
+  first partner too; `deviceInfo()` always remembers it in `pup_pair_role`.
+- **Debug:** `debugAddNearby(host, port, name, invite)` and `status().nearby.debugInvite/debugPort` (debug builds) in
+  case mDNS can't cross emulator networks. On this machine's emulators (API 33 + 35) mDNS worked anyway (addresses
+  10.0.2.17/18), so the real path was tested.
+
+**Tests run:** JVM unit tests incl. `nearbyInvitesRoundTripAndRejectJunk`; Node 91; lint clean; instrumentation
+41/41 (API 33). Two emulators, fresh installs: the home button opens pairing; both tap "We're together" and find each
+other by name; Kit picks Alex; both show 087 198; both confirm → paired with the right roles (organizer/participant),
+LAN addresses learned, first sync done; "Stay in sync when apart?" on both → internet sync and Live on; a task synced.
+Both tapping at once → one number on both. "Different" on one → both report nothing saved. Cancel stops searching and
+syncing still works. Code fallback pairs as before.
+
+**Open:** real phones on a home router (multicast can be filtered on some routers/mesh systems; hotspot is the fallback).
