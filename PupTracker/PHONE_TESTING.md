@@ -143,6 +143,13 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] Turn it off on one phone: the other can't reach it over the internet any more (Wi-Fi still works).
 - [ ] Please send back: both mobile networks' names, and the "This phone" line from each panel (whether each has IPv6).
 
+**Meeting over UDP (2.3, experimental)**
+- [ ] Both phones on 2.3. One on home Wi-Fi, the other on mobile data, internet sync on for both. Tap **Test connection**: note the route it names. "both phones met over UDP" is the new way; "firewall punch" is the old TCP one.
+- [ ] Send a note and a proof photo that way. Note how long each takes to arrive.
+- [ ] Both phones on mobile data (different carriers if you can). **Test connection** again and note the route or the reason.
+- [ ] One phone on 2.3 and the other still on 2.2: syncing apart still works (the 2.3 phone falls back to the old way).
+- [ ] Please send back: each network's name, whether each phone has IPv6, and the route **Test connection** named each time.
+
 **Pairing from far away (1.11, beta)**
 - [ ] Unlink both phones first (Settings → Unlink). Put them on different networks (one on mobile data).
 - [ ] Phone A: **🌐 Pair from far away → Make an invite**, send it by a messenger. Phone B: paste the whole message, **Join**.

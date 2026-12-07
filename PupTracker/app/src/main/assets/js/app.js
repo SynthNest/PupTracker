@@ -2407,7 +2407,7 @@
 
   // ------------------------------------------------------------ internet sync (optional: "Stay in sync when apart")
 
-  const ROUTE_LABEL = { wifi: "Wi-Fi", ipv6: "the internet (IPv6, direct)", internet: "the internet (direct)", punch: "the internet (both phones met)" };
+  const ROUTE_LABEL = { wifi: "Wi-Fi", ipv6: "the internet (IPv6, direct)", internet: "the internet (direct)", punch: "the internet (both phones met)", udp: "the internet (both phones met over UDP)" };
   const remoteTesting = new Set();
 
   function remoteInfo() { return (syncStatus && syncStatus.remote) || null; }

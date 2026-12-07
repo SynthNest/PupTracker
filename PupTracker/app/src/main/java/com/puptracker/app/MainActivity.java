@@ -683,6 +683,9 @@ public class MainActivity extends Activity {
         /** Debug builds only: skip Wi-Fi so internet sync can be tried with both test phones in one place. */
         @JavascriptInterface public void setRemoteTestMode(boolean on) { if (trusted() && BuildConfig.DEBUG) lanSync.setRemoteTestMode(on); }
 
+        /** Debug builds only: skip direct routes and meet over "udp", "tcp" or "both"; "auto" is normal. */
+        @JavascriptInterface public void setPunchMode(String mode) { if (trusted() && BuildConfig.DEBUG) lanSync.setPunchMode(mode); }
+
         // --- remote pairing (see RemotePair: invite + both people confirm the same number) ---
 
         @JavascriptInterface public String createInvite(String infoJson, String endpoint) {
