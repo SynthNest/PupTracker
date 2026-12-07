@@ -182,12 +182,24 @@ public final class LanSync {
 
     /** An open connection to the partner: the plain local protocol, or an internet session. */
     private static final class Route {
-        final Socket socket;
+        final Pipe pipe;
         final boolean session;
         final String via;
-        Route(Socket socket, boolean session, String via) { this.socket = socket; this.session = session; this.via = via; }
-        void close() { closeQuietly(socket); }
+        Route(Socket socket, boolean session, String via) { this(Pipe.of(socket), session, via); }
+        Route(Pipe pipe, boolean session, String via) { this.pipe = pipe; this.session = session; this.via = via; }
+        void close() { pipe.close(); }
     }
+
+    /** A connection made in a meeting slot, and how ("udp" or "punch"). */
+    private static final class Punched {
+        final Pipe pipe;
+        final String via;
+        Punched(Pipe pipe, String via) { this.pipe = pipe; this.via = via; }
+    }
+
+    /** Debug builds only: "udp" or "tcp" tries just that way to meet (and skips direct connections); "both" is normal. */
+    private volatile String punchMode = "auto"; // debug builds can force "udp", "tcp" or "both" (see setPunchMode)
+    private static final long UDP_GRACE_MS = 1500;
 
     private NsdManager nsd;
     private final Map<String, NsdManager.RegistrationListener> registrations = new HashMap<>();
@@ -440,7 +452,7 @@ public final class LanSync {
             Route r = null;
             try {
                 // The local network first, exactly as without internet sync; then the partner's internet addresses.
-                r = openRoute(peer, addr, port, key, remote, TIMEOUT_MS);
+                r = forcedPunch() ? null : openRoute(peer, addr, port, key, remote, TIMEOUT_MS);
                 if (r == null) {
                     Work w = new Work(peer);
                     w.payload = payloadJson;
@@ -448,7 +460,7 @@ public final class LanSync {
                     throw new IOException("partner not reachable");
                 }
                 if (!r.session) {
-                    String reply = SyncProtocol.sync(r.socket.getInputStream(), r.socket.getOutputStream(), key, payloadJson, random);
+                    String reply = SyncProtocol.sync(r.pipe.in(), r.pipe.out(), key, payloadJson, random);
                     syncSucceeded(peer, "wifi", reply);
                     r.close();
                     if (remote) shareAddressesOverLan(peer, addr, port, key);
@@ -891,7 +903,7 @@ public final class LanSync {
         io.execute(() -> {
             Route r = null;
             try {
-                r = openDirect(peer, key, TIMEOUT_MS);
+                r = forcedPunch() ? null : openDirect(peer, key, TIMEOUT_MS);
                 Work w = new Work(peer);
                 w.test = true;
                 if (r != null) { runClient(r, key, w); return; }
@@ -938,6 +950,7 @@ public final class LanSync {
         ServerSocket s = server;
         i.port = s != null && !s.isClosed() ? s.getLocalPort() : DEFAULT_PORT;
         i.addrs.addAll(myAddresses());
+        i.udpPort = UdpLink.PORT;
         i.endpoint = prefs().getString("myEndpoint", "");
         i.at = System.currentTimeMillis();
         return i;
@@ -945,7 +958,7 @@ public final class LanSync {
 
     private static String placesKey(RemoteLink.Info i) {
         RemoteLink.Info c = new RemoteLink.Info();
-        c.port = i.port; c.punchPort = i.punchPort; c.addrs.addAll(i.addrs); c.endpoint = i.endpoint; c.at = 0;
+        c.port = i.port; c.punchPort = i.punchPort; c.udpPort = i.udpPort; c.addrs.addAll(i.addrs); c.endpoint = i.endpoint; c.at = 0;
         return RemoteLink.format(c);
     }
 
@@ -1101,8 +1114,8 @@ public final class LanSync {
 
     /** Do (what's left of) a piece of work over an open internet session. Throws if the partner stopped answering. */
     private void runClient(Route r, byte[] key, Work w) throws Exception {
-        InputStream in = r.socket.getInputStream();
-        OutputStream out = r.socket.getOutputStream();
+        InputStream in = r.pipe.in();
+        OutputStream out = r.pipe.out();
         if (w.payload != null) {
             String reply = SyncProtocol.sync(in, out, key, w.payload, random);
             w.payload = null;
@@ -1136,7 +1149,7 @@ public final class LanSync {
         for (String id : ids) {
             if (files.has(id)) { got.put(id); continue; }
             try {
-                byte[] data = SyncProtocol.fetchMedia(r.socket.getInputStream(), r.socket.getOutputStream(), key, id, random);
+                byte[] data = SyncProtocol.fetchMedia(r.pipe.in(), r.pipe.out(), key, id, random);
                 reached = true;
                 if (data != null && ProofFiles.looksRight(id, data)) { files.write(id, data); got.put(id); }
                 else missing.put(id);
@@ -1335,38 +1348,38 @@ public final class LanSync {
         synchronized (remoteLock) { work = pending.remove(peer); }
         byte[] key;
         synchronized (this) { key = loadKey(peer); }
-        Socket s = null;
+        Pipe s = null;
         try {
             if (key == null) return;
-            if (work != null) {
+            if (work != null && !forcedPunch()) {
                 // The partner may be reachable directly by now. Quick tries only: the slot is for the punch below,
                 // and a firewall that silently drops the attempt would otherwise eat the whole slot.
                 Route r = openDirect(peer, key, TIMEOUT_MS, (int) WINDOW_DIRECT_MS, 2);
                 if (r != null) { try { runClient(r, key, work); } finally { r.close(); } return; }
-            } else if (recentlyOnWifi(peer)) {
+            } else if (work == null && !forcedPunch() && recentlyOnWifi(peer)) {
                 return; // together on the local network: nothing to punch for
             }
-            List<InetSocketAddress[]> pairs = punchPairs(peerInfo(peer));
-            if (pairs.isEmpty()) return;
-            s = punchAny(pairs, deadline);
-            if (s == null) return;
-            s.setSoTimeout(TIMEOUT_MS);
-            int role = RemoteLink.negotiate(s.getInputStream(), s.getOutputStream(), key, work != null, replay, random);
+            Punched met = punchBoth(peerInfo(peer), key, deadline);
+            if (met == null) return;
+            s = met.pipe;
+            s.setReadTimeout(TIMEOUT_MS);
+            int role = RemoteLink.negotiate(s.in(), s.out(), key, work != null, replay, random);
+            if (com.puptracker.app.BuildConfig.DEBUG) Log.d(TAG, "slot role " + role + " over " + met.via);
             if (role == RemoteLink.ROLE_CLIENT) {
-                runClient(new Route(s, true, "punch"), key, work != null ? work : new Work(peer));
+                runClient(new Route(s, true, met.via), key, work != null ? work : new Work(peer));
             } else if (role == RemoteLink.ROLE_HOST) {
-                int n = RemoteLink.serveLoop(s.getInputStream(), s.getOutputStream(), new PartnerHost(s.getInetAddress().getHostAddress(), peer), random, SyncCrypto.PBKDF2_ITERATIONS);
+                int n = RemoteLink.serveLoop(s.in(), s.out(), new PartnerHost(s.remoteHost(), peer), random, SyncCrypto.PBKDF2_ITERATIONS);
                 if (n > 0) {
-                    lastRoutes.put(peer, "punch");
+                    lastRoutes.put(peer, met.via);
                     // Our data went across in the reply to the partner's sync.
                     if (work != null && work.payload != null) { work.payload = null; emit("syncResult", "peer", peer, "ok", "true", "served", "1"); }
-                    if (work != null && work.test) { work.test = false; emit("remoteTest", "peer", peer, "ok", "true", "via", "punch"); }
+                    if (work != null && work.test) { work.test = false; emit("remoteTest", "peer", peer, "ok", "true", "via", met.via); }
                 }
             }
         } catch (Exception e) {
             Log.w(TAG, "punch session failed: " + e.getClass().getSimpleName());
         } finally {
-            if (s != null) closeQuietly(s);
+            if (s != null) s.close();
             SyncCrypto.wipe(key);
             if (work != null && !work.done()) retryLater(work);
         }
@@ -1395,8 +1408,7 @@ public final class LanSync {
     }
 
     /** Punch on every address pair at once; keep the first connection that works. */
-    private Socket punchAny(List<InetSocketAddress[]> pairs, long deadline) {
-        final AtomicBoolean stop = new AtomicBoolean();
+    private Socket punchAny(List<InetSocketAddress[]> pairs, long deadline, final AtomicBoolean stop) {
         final LinkedBlockingQueue<Socket> won = new LinkedBlockingQueue<>();
         final AtomicInteger running = new AtomicInteger(pairs.size());
         List<Thread> threads = new ArrayList<>();
@@ -1425,6 +1437,128 @@ public final class LanSync {
         Socket extra;
         while ((extra = won.poll()) != null) closeQuietly(extra);
         return first;
+    }
+
+    /**
+     * Meet the partner in a slot: over UDP (2.3, see UdpLink) and with the TCP punch at the same time. UDP is preferred:
+     * when TCP gets through first, UDP gets a moment more, so both phones normally end up on the same one. A partner
+     * on an older version doesn't announce a UDP port, so only TCP is tried with them. key: the pairing key, or an
+     * invite's secret while pairing.
+     */
+    private Punched punchBoth(RemoteLink.Info peer, byte[] key, final long deadline) {
+        final List<InetSocketAddress[]> pairs = "udp".equals(punchMode) ? new ArrayList<>() : punchPairs(peer);
+        final int udpPort = UdpLink.portFor(key);
+        final List<InetSocketAddress> targets = "tcp".equals(punchMode) ? new ArrayList<>() : udpTargets(peer, udpPort);
+        final List<java.net.DatagramSocket> socks = targets.isEmpty() ? new ArrayList<>() : udpSockets(targets, udpPort);
+        if (pairs.isEmpty() && socks.isEmpty()) return null;
+        final AtomicBoolean stopTcp = new AtomicBoolean(), stopUdp = new AtomicBoolean();
+        final LinkedBlockingQueue<Object> won = new LinkedBlockingQueue<>();
+        final AtomicBoolean decided = new AtomicBoolean(); // once set, a late result closes itself
+        Thread tt = null, ut = null;
+        if (!pairs.isEmpty()) {
+            tt = new Thread(() -> {
+                Socket s = punchAny(pairs, deadline, stopTcp);
+                synchronized (won) {
+                    if (!decided.get()) { won.add(s != null ? s : "tcp-done"); return; }
+                }
+                if (s != null) closeQuietly(s);
+            }, "pup-sync-punch-tcp");
+            tt.setDaemon(true);
+            tt.start();
+        }
+        if (!socks.isEmpty()) {
+            final byte[] k = key.clone();
+            ut = new Thread(() -> {
+                UdpLink.Conn c = UdpLink.punch(socks, targets, k, deadline, stopUdp, random);
+                SyncCrypto.wipe(k);
+                synchronized (won) {
+                    if (!decided.get()) { won.add(c != null ? c : "udp-done"); return; }
+                }
+                if (c != null) c.close();
+            }, "pup-sync-punch-udp");
+            ut.setDaemon(true);
+            ut.start();
+        }
+        boolean tcpDone = tt == null, udpDone = ut == null;
+        Socket tcp = null;
+        UdpLink.Conn udp = null;
+        long graceUntil = 0;
+        try {
+            while (udp == null) {
+                long now = System.currentTimeMillis();
+                if (tcp != null && (udpDone || now >= graceUntil)) break;
+                if (tcp == null && tcpDone && udpDone) break;
+                long wait = (tcp != null ? graceUntil : deadline + 2000) - now;
+                if (wait <= 0) break;
+                Object o = won.poll(wait, TimeUnit.MILLISECONDS);
+                if (o instanceof UdpLink.Conn) udp = (UdpLink.Conn) o;
+                else if (o instanceof Socket) { tcp = (Socket) o; tcpDone = true; graceUntil = System.currentTimeMillis() + UDP_GRACE_MS; }
+                else if ("tcp-done".equals(o)) tcpDone = true;
+                else if ("udp-done".equals(o)) udpDone = true;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        stopTcp.set(true);
+        stopUdp.set(true);
+        // Don't wait for the other try to wind down (a TCP punch can take seconds to give up): whatever it still finds
+        // closes itself. One that finished just as we stopped is taken, or closed.
+        Object o;
+        synchronized (won) {
+            decided.set(true);
+            while ((o = won.poll()) != null) {
+                if (o instanceof UdpLink.Conn) { if (udp == null) udp = (UdpLink.Conn) o; else ((UdpLink.Conn) o).close(); }
+                else if (o instanceof Socket) { if (tcp == null) tcp = (Socket) o; else closeQuietly((Socket) o); }
+            }
+        }
+        if (udp != null) {
+            if (tcp != null) closeQuietly(tcp);
+            if (com.puptracker.app.BuildConfig.DEBUG) Log.d(TAG, "met over UDP at " + udp.remoteHost());
+            return new Punched(Pipe.of(udp), "udp");
+        }
+        if (tcp != null) {
+            if (com.puptracker.app.BuildConfig.DEBUG) Log.d(TAG, "met over the TCP punch");
+            return new Punched(Pipe.of(tcp), "punch");
+        }
+        return null;
+    }
+
+    /** The partner's internet addresses at this pairing's UDP port, if the partner speaks UDP (2.3 and newer). */
+    private List<InetSocketAddress> udpTargets(RemoteLink.Info peer, int port) {
+        List<InetSocketAddress> out = new ArrayList<>();
+        if (peer == null || peer.udpPort <= 0) return out;
+        List<String> mine = myAddresses();
+        for (String h : peer.addrs) {
+            InetAddress b = RemoteLink.literal(h);
+            if (b != null && !mine.contains(b.getHostAddress()) && out.size() < 8) out.add(new InetSocketAddress(b, port));
+        }
+        return out;
+    }
+
+    /** A UDP socket on each of this phone's internet addresses that can reach one of the targets. */
+    private List<java.net.DatagramSocket> udpSockets(List<InetSocketAddress> targets, int port) {
+        List<java.net.DatagramSocket> out = new ArrayList<>();
+        for (String m : myAddresses()) {
+            InetAddress a = RemoteLink.literal(m);
+            if (a == null) continue;
+            boolean useful = false;
+            for (InetSocketAddress t : targets) if (t.getAddress().getClass() == a.getClass()) useful = true;
+            if (!useful) continue;
+            try { out.add(UdpLink.open(a, port)); } catch (IOException ignored) { }
+            if (out.size() >= 4) break;
+        }
+        return out;
+    }
+
+    /** Debug builds only, for testing on one network: skip every direct route and always meet in a slot. */
+    private boolean forcedPunch() { return !"auto".equals(punchMode); }
+
+    /**
+     * Debug builds only: "udp", "tcp" or "both" skip every direct route and meet in a slot over that; "auto" is normal
+     * (direct first, then both).
+     */
+    public void setPunchMode(String mode) {
+        if (allowLoopback && ("udp".equals(mode) || "tcp".equals(mode) || "both".equals(mode) || "auto".equals(mode))) punchMode = mode;
     }
 
     /** At most 30 connections a minute from the internet, two at a time. */
@@ -1642,22 +1776,22 @@ public final class LanSync {
                 closeQuietly(s);
                 continue;
             }
-            try { return runJoin(s, inv); } finally { closeQuietly(s); }
+            try { return runJoin(Pipe.of(s), inv); } finally { closeQuietly(s); }
         }
         return false;
     }
 
     /** Joining phone's side of the exchange. True when finished (paired or stopped for good), false to keep trying. */
-    private boolean runJoin(Socket s, RemotePair.Invite inv) {
+    private boolean runJoin(Pipe s, RemotePair.Invite inv) {
         sasShown = false;
         sasAnswer.clear(); // a stale answer from an earlier try must not count
         final boolean nearby = RemotePair.isNearby(inv);
         final Nearby nj = nearbyJoin;
         sasNearby = nearby;
         try {
-            s.setSoTimeout(RemotePair.CONFIRM_TIMEOUT_MS + 60_000);
+            s.setReadTimeout(RemotePair.CONFIRM_TIMEOUT_MS + 60_000);
             emit("remotePairState", "stage", "connected");
-            RemotePair.Result res = RemotePair.join(s.getInputStream(), s.getOutputStream(), inv, myPairInfo(), sasConfirm, random);
+            RemotePair.Result res = RemotePair.join(s.in(), s.out(), inv, myPairInfo(), sasConfirm, random);
             if (nj != null && nj.invite == inv) finishRemotePairing(res, true, nj.host.getHostAddress(), nj.port, nearby);
             else finishRemotePairing(res, true, null, DEFAULT_PORT, nearby);
             return true;
@@ -1690,7 +1824,7 @@ public final class LanSync {
         if (inv == null || !pairingBusy.compareAndSet(false, true)) return;
         try {
             SyncProtocol.writeFrame(s.getOutputStream(), RemoteLink.inviteOk(inv.secret, k.nonce));
-            runHostPairing(s, inv, lanHost);
+            runHostPairing(Pipe.of(s), inv, lanHost);
         } catch (Exception e) {
             Log.w(TAG, "remote pairing (inviting) failed: " + e.getClass().getSimpleName());
         } finally {
@@ -1698,16 +1832,16 @@ public final class LanSync {
         }
     }
 
-    private void runHostPairing(Socket s, RemotePair.Invite inv, String lanHost) {
+    private void runHostPairing(Pipe s, RemotePair.Invite inv, String lanHost) {
         inviteAttempts++;
         sasShown = false;
         sasAnswer.clear(); // a stale answer from an earlier try must not count
         final boolean nearby = RemotePair.isNearby(inv);
         sasNearby = nearby;
         try {
-            s.setSoTimeout(RemotePair.CONFIRM_TIMEOUT_MS + 60_000);
+            s.setReadTimeout(RemotePair.CONFIRM_TIMEOUT_MS + 60_000);
             emit("remotePairState", "stage", "connected");
-            RemotePair.Result res = RemotePair.host(s.getInputStream(), s.getOutputStream(), inv, myPairInfo(), sasConfirm, random);
+            RemotePair.Result res = RemotePair.host(s.in(), s.out(), inv, myPairInfo(), sasConfirm, random);
             finishRemotePairing(res, false, lanHost, DEFAULT_PORT, nearby);
         } catch (Exception e) {
             Log.w(TAG, "remote pairing (inviting) failed: " + e.getClass().getSimpleName());
@@ -1919,7 +2053,7 @@ public final class LanSync {
                 emit("pairResult", "ok", "false", "nearby", "true", "error", "Couldn't connect to " + n.name + "'s phone. If you both tapped each other's name, tap \"We're together\" again and let just one of you pick the other.");
                 return;
             }
-            try { runJoin(s, n.invite); } finally { closeQuietly(s); }
+            try { runJoin(Pipe.of(s), n.invite); } finally { closeQuietly(s); }
         });
         return "";
     }
@@ -2054,13 +2188,12 @@ public final class LanSync {
             peer = RemoteLink.parse(reply, remoteTestMode);
         }
         RemotePair.Invite inv = join != null ? join : hosting;
-        List<InetSocketAddress[]> pairs = punchPairs(peer);
-        if (pairs.isEmpty()) return;
-        Socket s = punchAny(pairs, deadline);
-        if (s == null) return;
+        Punched met = punchBoth(peer, inv.secret, deadline);
+        if (met == null) return;
+        Pipe s = met.pipe;
         try {
-            s.setSoTimeout(15_000);
-            int role = RemoteLink.negotiate(s.getInputStream(), s.getOutputStream(), inv.secret, join != null, replay, random);
+            s.setReadTimeout(15_000);
+            int role = RemoteLink.negotiate(s.in(), s.out(), inv.secret, join != null, replay, random);
             if (join != null && role == RemoteLink.ROLE_CLIENT) runJoin(s, join);
             else if (join == null && role == RemoteLink.ROLE_HOST && pairingBusy.compareAndSet(false, true)) {
                 try { runHostPairing(s, hosting, null); } finally { pairingBusy.set(false); }
@@ -2068,7 +2201,7 @@ public final class LanSync {
         } catch (Exception e) {
             Log.w(TAG, "pairing punch failed: " + e.getClass().getSimpleName());
         } finally {
-            closeQuietly(s);
+            s.close();
         }
     }
 

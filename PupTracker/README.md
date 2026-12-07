@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v2.2.0)
+# Pup Tracker — Android (v2.3.0)
 
 A puppy-themed routine tracker for one person, two partners, or several. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Paired phones sync directly
@@ -212,15 +212,19 @@ tried first, so nothing changes at home. Connection codes, Test connection and t
 
 1. Turn it on on both phones and sync once on the same Wi-Fi. The phones swap their internet addresses.
 2. When you're apart, a sync first tries the partner's address directly (IPv6, or a public address you set up with
-   port forwarding). If that's blocked, both phones try to connect to each other at the same moment, on the clock
-   every half minute ("firewall punch"). That gets through the usual home and mobile firewalls when both phones have IPv6.
+   port forwarding). If that's blocked, both phones try to reach each other at the same moment, on the clock every
+   half minute ("firewall punch"), two ways at once: over UDP (new in 2.3, experimental, the way calls and games get
+   through firewalls) and over TCP. Whichever gets through carries the same encrypted sync. That gets through the usual
+   home and mobile firewalls when both phones have IPv6, and through some home routers on IPv4 too.
 3. If one of you changed networks and syncing stopped, tap **Send my connection code** and send it by any messenger.
    It's sealed with your pairing key, so only your partner's phone can read it. They paste it under **Connection code
    from your partner**.
 4. **Test connection** says whether the partner can be reached and how.
 
 What it can't do: when neither phone has IPv6 (some older mobile networks put many customers behind one shared IPv4
-address), two phones can't reach each other without a server in the middle, and Pup Tracker doesn't use servers.
+address), two phones can't reach each other without a server in the middle, and Pup Tracker doesn't use servers. The
+UDP punch can't change that either: on those networks each phone doesn't even know its own outside address, and
+finding it out takes a server.
 Then sync when you're back on the same Wi-Fi, or set up port forwarding on one router and enter that address under
 **This phone's public address**.
 
@@ -237,7 +241,9 @@ the messenger you can long-press the message, tap **Share** and pick Pup Tracker
 (that works for invites and pairing replies too).
 
 Security: a connection from the internet gets no answer at all until it proves it holds your pairing key (or, while an
-invite is open, the invite's secret; five wrong tries cancel the invite). Connections are rate limited, and
+invite is open, the invite's secret; five wrong tries cancel the invite). Over UDP it's the same: the phone only answers
+packets signed with the pairing key, and every packet of the stream carries a signature from a key made fresh for that
+meeting, so nothing can be slipped in or replayed. Each pairing meets on its own UDP port, worked out from its key. Connections are rate limited, and
 everything is encrypted with that key as on Wi-Fi. Pairing over the internet always needs the number check above.
 Unlinking deletes the key and the stored addresses.
 

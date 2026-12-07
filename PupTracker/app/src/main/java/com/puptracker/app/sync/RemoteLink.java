@@ -287,13 +287,14 @@ public final class RemoteLink {
     public static final class Info {
         public int port;
         public int punchPort = PUNCH_PORT;
+        public int udpPort;                 // 0: the phone can't meet over UDP (before 2.3)
         public final List<String> addrs = new ArrayList<>();
         public String endpoint = "";
         public long at;
 
         /** Same places, ignoring when it was written. */
         public boolean samePlaces(Info o) {
-            return o != null && port == o.port && punchPort == o.punchPort && addrs.equals(o.addrs) && endpoint.equals(o.endpoint);
+            return o != null && port == o.port && punchPort == o.punchPort && udpPort == o.udpPort && addrs.equals(o.addrs) && endpoint.equals(o.endpoint);
         }
         public boolean isEmpty() { return addrs.isEmpty() && endpoint.isEmpty(); }
     }
@@ -302,6 +303,7 @@ public final class RemoteLink {
         StringBuilder sb = new StringBuilder("PUPA1\n");
         sb.append("port ").append(i.port).append('\n');
         sb.append("punch ").append(i.punchPort).append('\n');
+        if (i.udpPort > 0) sb.append("udp ").append(i.udpPort).append('\n');
         for (String a : i.addrs) sb.append("addr ").append(a).append('\n');
         if (!i.endpoint.isEmpty()) sb.append("endpoint ").append(i.endpoint).append('\n');
         sb.append("at ").append(i.at).append('\n');
@@ -324,6 +326,7 @@ public final class RemoteLink {
                 switch (k) {
                     case "port": i.port = Integer.parseInt(v); break;
                     case "punch": i.punchPort = Integer.parseInt(v); break;
+                    case "udp": { int u = Integer.parseInt(v); i.udpPort = u >= 1024 && u <= 65535 ? u : 0; break; }
                     case "addr": {
                         InetAddress a = literal(v);
                         if (a != null && (isGlobal(a) || (allowPrivate && !a.isLoopbackAddress())) && i.addrs.size() < 8 && !i.addrs.contains(a.getHostAddress())) i.addrs.add(a.getHostAddress());

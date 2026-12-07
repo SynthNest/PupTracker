@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.2.0 (`versionCode 20`)
+**Project snapshot:** v2.3.0 (`versionCode 21`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1277,3 +1277,45 @@ Both tapping at once → one number on both. "Different" on one → both report 
 syncing still works. Code fallback pairs as before.
 
 **Open:** real phones on a home router (multicast can be filtered on some routers/mesh systems; hotspot is the fallback).
+
+## 30. v2.3.0 experimental UDP punch (2026-12-06)
+
+User request: a custom protocol so "the phone itself" is trusted and reachable anywhere, no servers. Explained that trust
+was already key-based and the limit is reachability: two IPv4 carrier NATs can't be crossed without a third machine
+(relay or STUN), which the user doesn't want. They chose option A: an experimental UDP punch, for users who can't run
+a relay. It helps where TCP simultaneous open doesn't get through (UDP is what calls and games use; many firewalls and
+home routers keep UDP mappings that TCP doesn't), mainly on IPv6 and on some IPv4 home routers. It does not beat CGNAT.
+
+- **`UdpLink` (new, plain Java).** Meeting: `'H'|nonce16|echo16|HMAC(key,"PUPU1"|'H'|nonce|echo)[16]`, sent every
+  200 ms from each socket to each partner address; a phone has met when a valid hello echoes its own nonce (so packets
+  got through both ways and the partner holds the key; replays echo old nonces). Stream: session key
+  `HMAC(key,"PUPU2"|lower nonce|higher nonce)`, conn id = its first 8 bytes, 8-byte HMAC tag on every packet. DATA
+  `'D'|id|seq4|flags(FIN)|data|tag`, ACK `'A'|id|cum4|sack64|tag`. RTO (Karn), fast retransmit on 3 dup acks, cwnd
+  16→256 (halves on loss), MSS 1100, flush after 15 ms, keepalive 5 s, dead after 30 s, FIN; closing waits ≤3 s for
+  the FIN ack unless the partner already ended. `Conn` keeps every meeting socket open and the follower (higher
+  nonce) moves to the path the leader's new signed packets arrive on, so phones that met on different paths (IPv4 vs
+  IPv6, two addresses) settle on one. `testLoss` (tests only) drops packets.
+- **Ports:** `UdpLink.portFor(key)` = 45000 + HMAC(key,"PUPU3") mod 2000: each pairing (or invite) has its own port,
+  because all partners' slots run at the same moment and two sockets on one UDP port would get each other's packets.
+  Busy → any port. Info line `udp 47393` only says "speaks UDP" (`RemoteLink.Info.udpPort`, 0 = before 2.3; old
+  phones ignore the line).
+- **`Pipe` (new):** one interface over a TCP `Socket` or a `UdpLink.Conn`; `Route` holds a Pipe. `runJoin` /
+  `runHostPairing` take Pipes.
+- **`LanSync.punchBoth(peer, key, deadline)`** replaces the TCP-only punch in `runWindow` and `pairWindow`: TCP
+  (`punchAny`, now with an outside stop flag) and UDP at once; UDP preferred; when TCP wins first UDP gets
+  `UDP_GRACE_MS` 1500 more. No joining of the losing try (a late result closes itself). Route label `udp`
+  ("the internet (both phones met over UDP)" in app.js `ROUTE_LABEL`).
+- **Fixed on the way:** in a slot, "together on Wi-Fi recently, skip" only applies when this phone has no work.
+- **Debug:** `setPunchMode("udp"|"tcp"|"both"|"auto")` (debug builds, bridge + LanSync): anything but "auto" skips
+  every direct route (LAN and direct internet, in `syncNow`, `testRemote` and slots) and meets in a slot over that.
+
+**Tests run:** JVM `UdpLinkTest` 11 (hello tamper/wrong key, per-pairing ports, Info `udp` line and old text, meet and
+600 KB both ways, 15% loss, wrong key never meets, unsigned junk ignored, read timeout, several sockets, different
+paths settle (both leader orders), full negotiate + SyncProtocol sync 250 KB + 300 KB media over UDP at 5% loss);
+all JVM 50; Node 91; lint (4 old ApplySharedPref warnings); instrumentation 41/41 (API 33). Two emulators (API 33 +
+35), paired nearby, connection codes swapped in test mode: "udp" → met in 0.1 s / 0.9 s every slot, Test connection
+and a task synced with route `udp`; "both" → UDP wins, roles agreed, task synced; "auto" + test mode off → Wi-Fi sync
+unchanged (route wifi). "tcp" alone did not meet between these emulators (QEMU networking; the TCP punch was only
+ever verified on loopback, see §24), while UDP did.
+
+**Open:** real phones: IPv6 mobile ↔ home Wi-Fi, both mobile, 2.3 ↔ 2.2 fallback (PHONE_TESTING "Meeting over UDP").
