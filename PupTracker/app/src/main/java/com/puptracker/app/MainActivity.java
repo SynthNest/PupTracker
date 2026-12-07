@@ -673,6 +673,12 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public String setMyEndpoint(String text) { return trusted() ? lanSync.setMyEndpoint(text) : "blocked"; }
 
+        /** This phone's relay computers, one per line or comma-separated; "" clears them. Returns an error or "". */
+        @JavascriptInterface public String setRelays(String text) { return trusted() ? lanSync.setRelays(text) : "blocked"; }
+
+        /** Ask each relay whether it's there; answers arrive as "relayCheck" events. */
+        @JavascriptInterface public void checkRelays() { if (trusted()) lanSync.checkRelays(); }
+
         @JavascriptInterface public String remoteCode(String peer) { return trusted() ? lanSync.connectionCode(peer) : ""; }
 
         /** { peer } when it was one of the partners' codes, else { error }. */
@@ -683,7 +689,7 @@ public class MainActivity extends Activity {
         /** Debug builds only: skip Wi-Fi so internet sync can be tried with both test phones in one place. */
         @JavascriptInterface public void setRemoteTestMode(boolean on) { if (trusted() && BuildConfig.DEBUG) lanSync.setRemoteTestMode(on); }
 
-        /** Debug builds only: skip direct routes and meet over "udp", "tcp" or "both"; "auto" is normal. */
+        /** Debug builds only: skip direct routes and meet over "udp", "tcp", "relay" or "both" (every way); "auto" is normal. */
         @JavascriptInterface public void setPunchMode(String mode) { if (trusted() && BuildConfig.DEBUG) lanSync.setPunchMode(mode); }
 
         // --- remote pairing (see RemotePair: invite + both people confirm the same number) ---

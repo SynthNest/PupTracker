@@ -150,6 +150,14 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] One phone on 2.3 and the other still on 2.2: syncing apart still works (the 2.3 phone falls back to the old way).
 - [ ] Please send back: each network's name, whether each phone has IPv6, and the route **Test connection** named each time.
 
+**Relay computer (2.4)**
+- [ ] The relay is running on the computer at home (`relay/start-relay.ps1`). On a phone **on mobile data**, open `http://[the computer's IPv6 address]:48400/` in the browser: it says "Pup Tracker relay is running". If it doesn't load, the router is blocking it (add a port forward for the computer, TCP 48400) or the phone's network has no IPv6.
+- [ ] Settings → **Stay in sync when apart** → **🖥️ Relay computer**: enter the address, **Save**. It checks the relay and says it answered (with the time it took).
+- [ ] Pair from far away through it: the phone with the relay makes the invite, the other joins. "Meeting your partner's phone at their relay computer" shows, and within half a minute both phones show the same number.
+- [ ] Both phones on mobile data. **Test connection**: note the route ("through your relay computer" is the relay). Send a note and a proof photo; note how long each takes.
+- [ ] Turn the relay computer off (or stop the relay), then **Test connection**: the message says the relay couldn't be reached.
+- [ ] Please send back: each network's name, whether the browser check worked, and the route **Test connection** named each time.
+
 **Pairing from far away (1.11, beta)**
 - [ ] Unlink both phones first (Settings → Unlink). Put them on different networks (one on mobile data).
 - [ ] Phone A: **🌐 Pair from far away → Make an invite**, send it by a messenger. Phone B: paste the whole message, **Join**.
