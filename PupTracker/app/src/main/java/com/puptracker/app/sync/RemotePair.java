@@ -103,6 +103,41 @@ public final class RemotePair {
         return new Invite(Arrays.copyOf(b, ID_BYTES), Arrays.copyOfRange(b, ID_BYTES, ID_BYTES + SECRET_BYTES), exp, info);
     }
 
+    // ----------------------------------------------------------------- pairing nearby (same Wi-Fi or hotspot)
+
+    /** A "pairing nearby" invite: no addresses inside, because the other phone finds this one on the local network. */
+    public static Invite nearbyInvite(long now, SecureRandom random) {
+        return new Invite(SyncCrypto.randomBytes(random, ID_BYTES), SyncCrypto.randomBytes(random, SECRET_BYTES), now + INVITE_TTL_MS, "PUPA1\n");
+    }
+
+    /**
+     * What a phone pairing nearby announces on the local network (mDNS): the invite's id, secret and expiry. Anyone on
+     * that network can read it, exactly like a messenger can read a far-away invite, so it only lets someone start a
+     * pairing. Both people still confirm the same 6-digit number before anything is stored.
+     */
+    public static String encodeNearby(Invite inv) {
+        byte[] exp = new byte[8];
+        for (int i = 0; i < 8; i++) exp[i] = (byte) (inv.expiresAt >>> (56 - 8 * i));
+        return RemoteLink.b64(SyncProtocol.concat(inv.id, inv.secret, exp));
+    }
+
+    /** The invite announced by a phone nearby, or null. */
+    public static Invite decodeNearby(String text) {
+        byte[] b = text == null ? null : RemoteLink.unb64(text.trim());
+        if (b == null || b.length != ID_BYTES + SECRET_BYTES + 8) return null;
+        long exp = 0;
+        for (int i = 0; i < 8; i++) exp = (exp << 8) | (b[ID_BYTES + SECRET_BYTES + i] & 0xff);
+        return new Invite(Arrays.copyOf(b, ID_BYTES), Arrays.copyOfRange(b, ID_BYTES, ID_BYTES + SECRET_BYTES), exp, "PUPA1\n");
+    }
+
+    /** The service name a phone pairing nearby announces: "pupnew-" and the invite id. */
+    public static String nearbyServiceName(Invite inv) { return NEARBY_PREFIX + RemoteLink.hex(inv.id); }
+    public static final String NEARBY_PREFIX = "pupnew-";
+
+    /** An invite announced nearby carries no addresses (a far-away one always has some). */
+    public static boolean isNearby(Invite inv) { return inv != null && inv.info.equals(NEARBY_INFO); }
+    private static final String NEARBY_INFO = "PUPA1\n";
+
     /** The joining phone's addresses, for when the inviting phone can't be reached directly (both then try to meet). */
     public static String encodeReply(Invite inv, String myInfo) throws GeneralSecurityException {
         byte[] info = myInfo.getBytes(StandardCharsets.UTF_8);

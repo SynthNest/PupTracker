@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v2.1.0)
+# Pup Tracker — Android (v2.2.0)
 
 A puppy-themed routine tracker for one person, two partners, or several. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Paired phones sync directly
@@ -149,15 +149,33 @@ You can also open this folder in Android Studio and use **Build → Build APK(s)
 3. Run `./gradlew assembleRelease` to produce a signed `app-release.apk`. Keep the keystore safe: updates must be signed with the same key.
 
 ## Pairing two phones
-1. Connect both phones to the same Wi-Fi network and open the app on both.
-2. On phone A, go to **Settings → Show a pairing code**.
-3. On phone B, go to **Settings → Enter a code from your partner**, then type phone A's address and the code.
-4. The phones sync automatically when something changes while both apps are open. You can also tap **Sync now**.
-5. The partner's address is found automatically on the local network. If that doesn't work (some routers block discovery), type it in.
+Tap **🤝 Pair with your partner** on the home screen (or open Settings). Pick **your role with them** (I lead / they
+lead / we both lead), then:
+
+**We're together** (2.2): both phones on the same Wi-Fi, or one phone's hotspot.
+1. Both of you tap **📱 We're together**. Each phone looks for the other.
+2. When your partner's name shows up, **one** of you taps **Pair with …**.
+3. Both phones show the same 6-digit number. If it matches, both tap **The numbers match**. Done: no address and no
+   code to type.
+4. The app then offers **Stay in sync when you're apart**. Saying yes on both phones while you're together is the
+   easiest way to set that up.
+
+The phones sync by themselves whenever something changes while both apps are open, and find each other's address on
+their own. **Sync now** is there if you want it; **Not syncing?** on the partner card has the address field for
+networks that block discovery.
+
+How it works: each phone announces a one-time invite on the local network (mDNS) and looks for the other's. Anyone on
+that network could see the invite, so it only lets a phone start a pairing, just like a far-away invite sent through a
+messenger: the phones agree on a new key with a fresh key exchange and both people confirm the number (see "Pairing
+from far away" below). A stranger on the same Wi-Fi who tried would produce a different number, or their own name.
+Nearby invites are never accepted from the internet and expire after 15 minutes.
+
+**Pair with a code instead** (every version): one phone shows a code and its address, the other types both. Use this
+with a partner whose app is older than 2.2.
 
 ### More partners
 Already paired? Settings → **➕ Pair with someone else**. Pick **your role with them** (I lead / they lead / we both
-lead), then pair the same way (a code on the same Wi-Fi, or an invite from far away). The new partner picks the
+lead), then pair the same way (together, apart, or with a code). The new partner picks the
 matching role on their phone. Each partner has their own pairing key, so one partner's phone can never read what you
 share with another. A phone paired with several partners works with partners on older versions too: they just see
 your relationship with them.
@@ -168,9 +186,10 @@ A phone's hotspot works too: one phone shares its hotspot and the other joins it
 ### Pairing from far away
 For when you're not together. Both phones need version 1.11 or newer and the app open.
 
-1. Phone A: Settings → **🌐 Pair from far away** → **Make an invite**, then send it by any messenger. It works once and
+1. Phone A: Settings → **🌐 We're apart** → **Make an invite**, then send it by any messenger. It works once and
    expires after 15 minutes.
-2. Phone B: paste the whole message under **Or paste an invite from your partner** and tap **Join**.
+2. Phone B: Settings → **🌐 We're apart**, paste the whole message under **Got an invite? Paste it here** and tap
+   **Join** (or long-press the message → Share → Pup Tracker).
 3. Both phones show the same 6-digit number. Call or video-chat and read it to each other. Tap **The numbers match**
    only if it's exactly the same; otherwise tap **Different** and make a new invite, sent another way.
 4. Once both of you confirm, the phones are paired with internet sync on.
@@ -185,9 +204,11 @@ invite and sat between the phones would end up with different numbers on the two
 per try, and an invite allows three tries). The joining phone commits to its key before it sees the other one, so
 nobody can steer the number. Nothing is saved until both people confirm, and a "Different" on either phone stops both.
 
-## Syncing when you're apart (beta)
-Settings → **Sync over the internet**. It's off until you turn it on, on both phones. Wi-Fi is always tried first, so
-nothing changes at home.
+## Syncing when you're apart
+Settings → **🌐 Stay in sync when apart** → **Sync over the internet too**. It's off until you turn it on, on both
+phones; after pairing side by side the app offers it (together with Live notifications) in one step. Wi-Fi is always
+tried first, so nothing changes at home. Connection codes, Test connection and the public address are under
+**Trouble syncing while apart?**.
 
 1. Turn it on on both phones and sync once on the same Wi-Fi. The phones swap their internet addresses.
 2. When you're apart, a sync first tries the partner's address directly (IPv6, or a public address you set up with

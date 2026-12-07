@@ -704,6 +704,21 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public void confirmRemotePair(boolean yes) { if (trusted()) lanSync.confirmRemotePair(yes); }
 
+        // --- pairing nearby ("We're together": the phones find each other, both confirm the same number) ---
+
+        @JavascriptInterface public String startNearby(String infoJson) {
+            return trusted() ? lanSync.startNearby(infoJson) : "{\"error\":\"blocked\"}";
+        }
+
+        @JavascriptInterface public void stopNearby() { if (trusted()) lanSync.stopNearby(); }
+
+        @JavascriptInterface public String joinNearby(String key, String infoJson) { return trusted() ? lanSync.joinNearby(key, infoJson) : "blocked"; }
+
+        /** Debug builds only: emulators can't find each other with mDNS, so a test adds the other phone by hand. */
+        @JavascriptInterface public boolean debugAddNearby(String host, int port, String name, String invite) {
+            return trusted() && BuildConfig.DEBUG && lanSync.debugAddNearby(host, port, name, invite);
+        }
+
         /** Android's share sheet with a short text (a connection code), so the couple can send it however they like. */
         @JavascriptInterface public void shareText(String text) {
             if (!trusted() || text == null || text.isEmpty() || text.length() > 4000) return;

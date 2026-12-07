@@ -57,6 +57,25 @@ public class RemotePairTest {
         return new Run[]{host, join};
     }
 
+    @Test public void nearbyInvitesRoundTripAndRejectJunk() {
+        RemotePair.Invite inv = RemotePair.nearbyInvite(1_000_000L, random);
+        String txt = RemotePair.encodeNearby(inv);
+        assertTrue("fits an mDNS TXT value", txt.length() < 100);
+        RemotePair.Invite back = RemotePair.decodeNearby(txt);
+        assertNotNull(back);
+        assertTrue(back.sameAs(inv));
+        assertArrayEquals(inv.secret, back.secret);
+        assertEquals(inv.expiresAt, back.expiresAt);
+        assertTrue(RemotePair.nearbyServiceName(inv).startsWith(RemotePair.NEARBY_PREFIX));
+        assertTrue(RemotePair.isNearby(inv));
+        assertTrue(RemotePair.isNearby(back));
+        assertFalse(RemotePair.isNearby(RemotePair.Invite.create(HOST_NET, 1_000_000L, random)));
+        assertTrue("short enough for a DNS label", RemotePair.nearbyServiceName(inv).length() <= 63);
+        assertNull(RemotePair.decodeNearby(txt.substring(1)));
+        assertNull(RemotePair.decodeNearby("not an invite"));
+        assertNull(RemotePair.decodeNearby(null));
+    }
+
     @Test public void invitesAndRepliesRoundTrip() throws Exception {
         RemotePair.Invite inv = RemotePair.Invite.create(HOST_NET, 1000, random);
         String text = "Here's my invite 🐾 " + RemotePair.encodeInvite(inv) + "\nsee you";

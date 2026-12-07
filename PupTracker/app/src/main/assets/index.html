@@ -35,6 +35,7 @@
           <p class="eyebrow">TODAY'S CHECK-IN</p>
           <h1 id="greeting">Welcome, pup!</h1>
           <p class="muted" id="hero-sub">Small steps count. Celebrate what gets done.</p>
+          <button class="secondary small" id="pair-cta" hidden>🤝 Pair with your partner</button>
         </div>
       </div>
       <div class="progress-wrap">
@@ -274,19 +275,22 @@
         <div id="pair-body"></div>
       </div>
       <div class="panel card" id="remote-card" hidden>
-        <h3>🌐 Sync over the internet <span class="beta-chip">beta</span></h3>
-        <p class="muted">For when you're apart. Wi-Fi is always tried first. The two phones connect straight to each other, encrypted with your pairing key: no server, no account, nothing stored anywhere else.</p>
-        <label class="check"><input type="checkbox" id="remote-toggle"> Allow syncing over the internet on this phone</label>
+        <h3>🌐 Stay in sync when apart</h3>
+        <p class="muted">Keep syncing when you're not on the same Wi-Fi. Your phones connect straight to each other over the internet, encrypted with your pairing key: no server and no account.</p>
+        <label class="check"><input type="checkbox" id="remote-toggle"> Sync over the internet too</label>
+        <p class="muted tiny">Both of you need it on. Turning it on while you're together lets the phones swap addresses right away.</p>
         <div id="remote-more" hidden>
           <p class="muted tiny remote-status" id="remote-status" role="status"></p>
           <div id="remote-warn"></div>
+          <p class="field-error" id="remote-error" role="alert"></p>
+          <details class="join-box" id="remote-trouble"><summary>Trouble syncing while apart?</summary>
+          <p class="muted tiny">If one of you changed networks and nothing arrives, send your connection code by any messenger, and paste theirs here.</p>
           <div class="row wrap">
             <button class="secondary small" id="remote-share">💌 Send my connection code</button>
             <button class="secondary small" id="remote-test">Test connection</button>
           </div>
           <label for="remote-code">Connection code from your partner</label>
           <div class="row"><input id="remote-code" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="PUPC1.…"><button class="primary small" id="remote-use">Use</button></div>
-          <p class="field-error" id="remote-error" role="alert"></p>
           <details class="join-box"><summary>This phone's public address (advanced)</summary>
             <p class="muted tiny">Only if you've set up port forwarding (or an IPv6 firewall rule) on your router for this phone, port <span id="remote-port">47391</span>. Leave it empty otherwise.</p>
             <div class="row"><input id="remote-endpoint" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="home.example.net:47391"><button class="secondary small" id="remote-endpoint-save">Save</button></div>
@@ -299,6 +303,7 @@
               <li>If one of you changes networks and syncing stops, send a fresh connection code by any messenger. It's sealed with your pairing key, so only your partner's phone can read it. In the messenger, you can also long-press the message, tap Share and pick Pup Tracker.</li>
               <li>Some networks can't work without a server in the middle, for example when neither phone has IPv6 (older mobile networks put many customers behind one shared address). Pup Tracker doesn't use servers, so then you sync when you're back on the same Wi-Fi, or set up port forwarding on one router.</li>
             </ul>
+          </details>
           </details>
         </div>
       </div>
@@ -361,7 +366,7 @@
         <p class="footnote">Everything is stored on this phone only. Backups are plain JSON files you choose where to save. Pairing keys are never included in backups.</p>
         <p class="footnote" id="app-version"></p>
       </div>
-      <div class="panel note"><h3>Privacy</h3><p>Pairing works only between two phones on the same Wi-Fi network. Data travels directly between them, encrypted with a key that never leaves the two devices. There is no account, no cloud server and no third-party service.</p></div>
+      <div class="panel note"><h3>Privacy</h3><p>Data travels directly between your phones, on the same Wi-Fi or, if you turn it on, over the internet, encrypted with a key that never leaves them. Pairing always needs both of you: a code, or the same number confirmed on both phones. There is no account, no cloud server and no third-party service.</p></div>
     </section>
   </main>
 
@@ -656,7 +661,7 @@
       <h2 id="sas-title">Is this really your partner?</h2>
       <p id="sas-lead">Call or video-chat them and compare this number. Their phone shows one too.</p>
       <div class="pair-code sas-number" id="sas-number" aria-live="polite"></div>
-      <p class="muted tiny">Tap <strong>The numbers match</strong> only if their phone shows exactly the same number. If it's different, someone else may have seen the invite: tap <strong>Different</strong>, then make a new invite and send it another way. Nothing is saved until you both confirm.</p>
+      <p class="muted tiny" id="sas-fine">Tap <strong>The numbers match</strong> only if their phone shows exactly the same number. If it's different, someone else may have seen the invite: tap <strong>Different</strong>, then make a new invite and send it another way. Nothing is saved until you both confirm.</p>
       <div class="dialog-actions"><button type="button" class="secondary" id="sas-no">Different</button><button type="button" class="primary" id="sas-yes">The numbers match</button></div>
     </form>
   </dialog>

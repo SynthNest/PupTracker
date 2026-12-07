@@ -147,7 +147,27 @@ public final class LanSync {
     private final LinkedBlockingQueue<Boolean> sasAnswer = new LinkedBlockingQueue<>();
     private volatile JSONObject pendingSas;             // the check number on screen, waiting for an answer
     private volatile boolean sasShown;
+    private volatile boolean sasNearby;                 // the number on screen is for a pairing nearby
     private Thread pairThread;                          // guarded by this
+
+    // Pairing nearby: both phones announce an invite on the local network and look for each other (mDNS).
+    private volatile boolean inviteNearby;              // `invite` is announced nearby, not sent by a messenger
+    private volatile Nearby nearbyJoin;                 // the phone nearby this one is joining
+    private final Map<String, Nearby> nearbyFound = new java.util.LinkedHashMap<>(); // guarded by this
+    private NsdManager.RegistrationListener nearbyReg;  // guarded by this
+    private NsdManager.DiscoveryListener nearbyDisc;    // guarded by this
+    private WifiManager.MulticastLock nearbyLock;       // guarded by this
+    private final LinkedBlockingQueue<NsdServiceInfo> nearbyResolve = new LinkedBlockingQueue<>();
+    private Thread nearbyResolver;                      // guarded by this
+
+    /** A phone nearby that's ready to pair. */
+    private static final class Nearby {
+        final String key, name;
+        final InetAddress host;
+        final int port;
+        final RemotePair.Invite invite;
+        Nearby(String key, String name, InetAddress host, int port, RemotePair.Invite invite) { this.key = key; this.name = name; this.host = host; this.port = port; this.invite = invite; }
+    }
 
     /** Something waiting to be sent to one partner over the internet in the next punch window. */
     private static final class Work {
@@ -250,13 +270,29 @@ public final class LanSync {
             o.put("maxPeers", MAX_PEERS);
             o.put("remote", remoteStatus());
             RemotePair.Invite inv = activeInvite();
-            if (inv != null) {
+            if (inviteNearby && inv == null && nearbyJoin == null) stopNearbyLocked();
+            if (inviteNearby || nearbyJoin != null) {
+                JSONObject nb = new JSONObject();
+                Nearby nj = nearbyJoin;
+                if (nj != null) nb.put("joining", nj.name);
+                if (inv != null) nb.put("expiresAt", inv.expiresAt);
+                JSONArray found = new JSONArray();
+                for (Nearby n : nearbyFound.values()) {
+                    if (n.invite.expired(System.currentTimeMillis())) continue;
+                    JSONObject f = new JSONObject();
+                    f.put("key", n.key); f.put("name", n.name);
+                    found.put(f);
+                }
+                nb.put("found", found);
+                if (allowLoopback && inv != null) { nb.put("debugInvite", RemotePair.encodeNearby(inv)); nb.put("debugPort", server != null ? server.getLocalPort() : DEFAULT_PORT); }
+                o.put("nearby", nb);
+            } else if (inv != null) {
                 JSONObject i = new JSONObject();
                 i.put("invite", RemotePair.encodeInvite(inv)); i.put("expiresAt", inv.expiresAt); i.put("hasReply", inviteReplyInfo != null);
                 o.put("remoteInvite", i);
             }
             RemotePair.Invite j = joining;
-            if (j != null) {
+            if (j != null && nearbyJoin == null) {
                 JSONObject i = new JSONObject();
                 i.put("expiresAt", j.expiresAt);
                 if (joinReply != null) i.put("reply", joinReply);
@@ -561,7 +597,7 @@ public final class LanSync {
             InetAddress remote = s.getInetAddress();
             if (isAllowedPeer(remote)) { handlers.execute(() -> handle(s)); continue; }
             // From the internet: only with internet sync on, a few at a time, and silent until the knock checks out.
-            if ((!remoteOn() && activeInvite() == null) || !admitPublic()) { closeQuietly(s); continue; }
+            if ((!remoteOn() && (activeInvite() == null || inviteNearby)) || !admitPublic()) { closeQuietly(s); continue; }
             try { publicHandlers.execute(() -> handlePublic(s)); }
             catch (RuntimeException e) { publicActive.decrementAndGet(); closeQuietly(s); }
         }
@@ -573,7 +609,7 @@ public final class LanSync {
             s.setSoTimeout(TIMEOUT_MS);
             PartnerHost host = new PartnerHost(remoteHost, true);
             boolean knocked = SyncProtocol.serve(s.getInputStream(), s.getOutputStream(), host, random, SyncCrypto.PBKDF2_ITERATIONS);
-            if (knocked && host.inviteKnock != null) { hostInvite(s, host.inviteKnock); return; }
+            if (knocked && host.inviteKnock != null) { hostInvite(s, host.inviteKnock, remoteHost); return; }
             if (knocked && host.knock != null && host.peer != null) {
                 // An internet session that arrived from a local address (a VPN, or the router looping it back).
                 byte[] key;
@@ -1409,8 +1445,9 @@ public final class LanSync {
             s.setSoTimeout(8000);
             byte[] frame = RemoteLink.readExact(s.getInputStream(), RemoteLink.KNOCK_LEN);
             if (frame[0] == SyncProtocol.TYPE_INVITE) {
+                if (inviteNearby) return; // a nearby invite is only for the local network
                 RemoteLink.Knock ik = checkInviteKnock(frame);
-                if (ik != null) hostInvite(s, ik);
+                if (ik != null) hostInvite(s, ik, null);
                 return;
             }
             if (!remoteOn()) return;
@@ -1494,6 +1531,7 @@ public final class LanSync {
             String ep = endpoint == null ? "" : endpoint.trim();
             if (!ep.isEmpty() && RemoteLink.parseEndpoint(ep, DEFAULT_PORT) == null) { r.put("error", "Use a public address like 203.0.113.5:47391 or home.example.net:47391, or leave it empty."); return r.toString(); }
             prefs().edit().putString("myEndpoint", ep).apply();
+            stopNearbyLocked();
             joining = null;
             joinReply = null;
             myInfoJson = infoJson;
@@ -1516,6 +1554,7 @@ public final class LanSync {
     }
 
     public synchronized void cancelInvite() {
+        stopNearbyLocked();
         invite = null;
         inviteReplyInfo = null;
         joining = null;
@@ -1557,6 +1596,7 @@ public final class LanSync {
             if (RemoteLink.parse(inv.info, remoteTestMode) == null) return "That invite couldn't be read. Ask your partner for a new one.";
             if (invite != null && invite.sameAs(inv)) return "That's this phone's own invite. Send it to your partner instead.";
             if (joining != null && joining.sameAs(inv)) return "";
+            stopNearbyLocked();
             invite = null;
             inviteReplyInfo = null;
             myInfoJson = infoJson;
@@ -1611,15 +1651,19 @@ public final class LanSync {
     private boolean runJoin(Socket s, RemotePair.Invite inv) {
         sasShown = false;
         sasAnswer.clear(); // a stale answer from an earlier try must not count
+        final boolean nearby = RemotePair.isNearby(inv);
+        final Nearby nj = nearbyJoin;
+        sasNearby = nearby;
         try {
             s.setSoTimeout(RemotePair.CONFIRM_TIMEOUT_MS + 60_000);
             emit("remotePairState", "stage", "connected");
             RemotePair.Result res = RemotePair.join(s.getInputStream(), s.getOutputStream(), inv, myPairInfo(), sasConfirm, random);
-            finishRemotePairing(res, true);
+            if (nj != null && nj.invite == inv) finishRemotePairing(res, true, nj.host.getHostAddress(), nj.port, nearby);
+            else finishRemotePairing(res, true, null, DEFAULT_PORT, nearby);
             return true;
         } catch (Exception e) {
             Log.w(TAG, "remote pairing (joining) failed: " + e.getClass().getSimpleName());
-            remotePairFailed(e, false);
+            remotePairFailed(e, false, nearby);
             return joining != inv;
         }
     }
@@ -1641,12 +1685,12 @@ public final class LanSync {
     }
 
     /** The inviting phone, on a direct connection whose knock checked out. */
-    private void hostInvite(Socket s, RemoteLink.Knock k) {
+    private void hostInvite(Socket s, RemoteLink.Knock k, String lanHost) {
         RemotePair.Invite inv = activeInvite();
         if (inv == null || !pairingBusy.compareAndSet(false, true)) return;
         try {
             SyncProtocol.writeFrame(s.getOutputStream(), RemoteLink.inviteOk(inv.secret, k.nonce));
-            runHostPairing(s, inv);
+            runHostPairing(s, inv, lanHost);
         } catch (Exception e) {
             Log.w(TAG, "remote pairing (inviting) failed: " + e.getClass().getSimpleName());
         } finally {
@@ -1654,18 +1698,20 @@ public final class LanSync {
         }
     }
 
-    private void runHostPairing(Socket s, RemotePair.Invite inv) {
+    private void runHostPairing(Socket s, RemotePair.Invite inv, String lanHost) {
         inviteAttempts++;
         sasShown = false;
         sasAnswer.clear(); // a stale answer from an earlier try must not count
+        final boolean nearby = RemotePair.isNearby(inv);
+        sasNearby = nearby;
         try {
             s.setSoTimeout(RemotePair.CONFIRM_TIMEOUT_MS + 60_000);
             emit("remotePairState", "stage", "connected");
             RemotePair.Result res = RemotePair.host(s.getInputStream(), s.getOutputStream(), inv, myPairInfo(), sasConfirm, random);
-            finishRemotePairing(res, false);
+            finishRemotePairing(res, false, lanHost, DEFAULT_PORT, nearby);
         } catch (Exception e) {
             Log.w(TAG, "remote pairing (inviting) failed: " + e.getClass().getSimpleName());
-            remotePairFailed(e, true);
+            remotePairFailed(e, true, nearby);
         }
     }
 
@@ -1675,13 +1721,216 @@ public final class LanSync {
         return o.toString();
     }
 
+    // ----------------------------------------------------------------- pairing nearby (see RemotePair.encodeNearby)
+
+    /**
+     * "We're together": announce a pairing invite on the local network and look for other phones doing the same.
+     * Returns { expiresAt } or { error }. Phones found arrive as "nearbyFound" events (see status().nearby).
+     */
+    public synchronized String startNearby(String infoJson) {
+        JSONObject r = new JSONObject();
+        try {
+            if (peers().size() >= MAX_PEERS) { r.put("error", "You're paired with " + MAX_PEERS + " partners, the most this app allows. Unlink one first."); return r.toString(); }
+            JSONObject me = parsePeer(infoJson);
+            if (me == null) { r.put("error", "Invalid device info."); return r.toString(); }
+            if (localAddresses().isEmpty()) { r.put("error", "Connect to Wi-Fi first, or turn on one phone's hotspot and connect the other to it."); return r.toString(); }
+            stopNearbyLocked();
+            joining = null;
+            joinReply = null;
+            stopPairThread();
+            myInfoJson = infoJson;
+            if (!ensureServer()) { r.put("error", "Couldn't open a local connection."); return r.toString(); }
+            invite = RemotePair.nearbyInvite(System.currentTimeMillis(), random);
+            inviteNearby = true;
+            inviteReplyInfo = null;
+            inviteAttempts = 0;
+            inviteWrongKnocks = 0;
+            announceNearby(me.optString("name", "Partner"));
+            r.put("expiresAt", invite.expiresAt);
+        } catch (JSONException ignored) { }
+        return r.toString();
+    }
+
+    /** Stop announcing and looking (Cancel, or paired). */
+    public synchronized void stopNearby() {
+        boolean was = inviteNearby || nearbyJoin != null;
+        if (was && pendingSas != null) sasAnswer.offer(false);
+        stopNearbyLocked();
+        if (was) { invite = null; joining = null; }
+        if (!isPaired() && activePairingCode() == null && activeInvite() == null && joining == null) stopServer();
+    }
+
+    private synchronized void stopNearbyLocked() {
+        if (nearbyReg != null) { try { nsdManager().unregisterService(nearbyReg); } catch (Exception ignored) { } }
+        if (nearbyDisc != null) { try { nsdManager().stopServiceDiscovery(nearbyDisc); } catch (Exception ignored) { } }
+        try { if (nearbyLock != null && nearbyLock.isHeld()) nearbyLock.release(); } catch (Exception ignored) { }
+        if (nearbyResolver != null) nearbyResolver.interrupt();
+        nearbyReg = null; nearbyDisc = null; nearbyLock = null; nearbyResolver = null;
+        nearbyResolve.clear();
+        nearbyFound.clear();
+        if (inviteNearby) { inviteNearby = false; if (activeInvite() != null) invite = null; }
+        nearbyJoin = null;
+    }
+
+    private NsdManager nsdManager() {
+        if (nsd == null) nsd = (NsdManager) ctx.getSystemService(Context.NSD_SERVICE);
+        return nsd;
+    }
+
+    private void announceNearby(String name) {
+        final RemotePair.Invite inv = invite;
+        final String mine = RemotePair.nearbyServiceName(inv);
+        try {
+            NsdManager m = nsdManager();
+            if (m == null) return;
+            NsdServiceInfo info = new NsdServiceInfo();
+            info.setServiceName(mine);
+            info.setServiceType(SERVICE_TYPE);
+            info.setPort(server.getLocalPort());
+            info.setAttribute("n", name.length() > 32 ? name.substring(0, 32) : name);
+            info.setAttribute("i", RemotePair.encodeNearby(inv));
+            nearbyReg = new NsdManager.RegistrationListener() {
+                @Override public void onServiceRegistered(NsdServiceInfo i) { }
+                @Override public void onRegistrationFailed(NsdServiceInfo i, int err) { Log.w(TAG, "nearby: announce failed " + err); }
+                @Override public void onServiceUnregistered(NsdServiceInfo i) { }
+                @Override public void onUnregistrationFailed(NsdServiceInfo i, int err) { }
+            };
+            m.registerService(info, NsdManager.PROTOCOL_DNS_SD, nearbyReg);
+
+            WifiManager wm = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) { nearbyLock = wm.createMulticastLock("pup-nearby"); nearbyLock.setReferenceCounted(false); nearbyLock.acquire(); }
+            nearbyResolver = new Thread(this::resolveNearbyLoop, "pup-nearby");
+            nearbyResolver.setDaemon(true);
+            nearbyResolver.start();
+            nearbyDisc = new NsdManager.DiscoveryListener() {
+                @Override public void onDiscoveryStarted(String t) { }
+                @Override public void onDiscoveryStopped(String t) { }
+                @Override public void onStartDiscoveryFailed(String t, int e) { Log.w(TAG, "nearby: discovery failed " + e); }
+                @Override public void onStopDiscoveryFailed(String t, int e) { }
+                @Override public void onServiceFound(NsdServiceInfo i) {
+                    String n = i.getServiceName();
+                    // Android may add " (2)" to a name that's taken; ours is unique anyway.
+                    if (n != null && n.startsWith(RemotePair.NEARBY_PREFIX) && !n.startsWith(mine)) nearbyResolve.offer(i);
+                }
+                @Override public void onServiceLost(NsdServiceInfo i) {
+                    String n = i.getServiceName();
+                    boolean gone;
+                    synchronized (LanSync.this) { gone = n != null && nearbyFound.remove(n) != null; }
+                    if (gone) emit("nearbyFound", "count", "-1");
+                }
+            };
+            m.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, nearbyDisc);
+        } catch (Exception e) {
+            Log.w(TAG, "nearby: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** Older Android resolves one service at a time, so phones found are resolved in turn. */
+    @SuppressWarnings("deprecation")
+    private void resolveNearbyLoop() {
+        Thread me = Thread.currentThread();
+        while (!me.isInterrupted()) {
+            final NsdServiceInfo found;
+            try { found = nearbyResolve.poll(30, TimeUnit.SECONDS); } catch (InterruptedException e) { return; }
+            if (found == null) continue;
+            final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            try {
+                nsdManager().resolveService(found, new NsdManager.ResolveListener() {
+                    @Override public void onResolveFailed(NsdServiceInfo i, int e) {
+                        // Busy resolving something else (older Android does one at a time): try again shortly.
+                        if (e == NsdManager.FAILURE_ALREADY_ACTIVE) new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> nearbyResolve.offer(found), 1000);
+                        done.countDown();
+                    }
+                    @Override public void onServiceResolved(NsdServiceInfo i) {
+                        try { addNearby(i); } finally { done.countDown(); }
+                    }
+                });
+                done.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                return;
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private void addNearby(NsdServiceInfo i) {
+        InetAddress h = i.getHost();
+        if (h == null || !isAllowedPeer(h) || localAddresses().contains(h.getHostAddress())) return;
+        if (!(h instanceof Inet4Address)) return;
+        Map<String, byte[]> a = i.getAttributes();
+        byte[] nb = a == null ? null : a.get("n"), ib = a == null ? null : a.get("i");
+        if (nb == null || ib == null) return;
+        RemotePair.Invite inv = RemotePair.decodeNearby(new String(ib, java.nio.charset.StandardCharsets.US_ASCII));
+        if (inv == null || inv.expired(System.currentTimeMillis()) || !i.getServiceName().startsWith(RemotePair.nearbyServiceName(inv))) return;
+        String name = new String(nb, java.nio.charset.StandardCharsets.UTF_8).replaceAll("[\\p{Cntrl}]", "").trim();
+        if (name.isEmpty()) name = "Partner";
+        if (name.length() > 32) name = name.substring(0, 32);
+        synchronized (this) {
+            if (!inviteNearby) return;
+            nearbyFound.put(i.getServiceName(), new Nearby(i.getServiceName(), name, h, i.getPort(), inv));
+        }
+        emit("nearbyFound", "count", "1");
+    }
+
+    /** Debug builds only: a phone "found nearby" by hand, for emulators (mDNS doesn't cross their networks). */
+    public synchronized boolean debugAddNearby(String host, int port, String name, String inviteText) {
+        if (!allowLoopback || !inviteNearby) return false;
+        InetAddress h = parseAllowedHost(host);
+        RemotePair.Invite inv = RemotePair.decodeNearby(inviteText);
+        if (h == null || inv == null) return false;
+        String key = RemotePair.nearbyServiceName(inv);
+        nearbyFound.put(key, new Nearby(key, name, h, port, inv));
+        emit("nearbyFound", "count", "1");
+        return true;
+    }
+
+    /** Pair with a phone found nearby. Returns an error message, or "" when it started (events follow). */
+    public String joinNearby(String key, String infoJson) {
+        final Nearby n;
+        synchronized (this) {
+            if (peers().size() >= MAX_PEERS) return "You're paired with " + MAX_PEERS + " partners, the most this app allows. Unlink one first.";
+            if (parsePeer(infoJson) == null) return "Invalid device info.";
+            // Already showing the number for this pairing (the other person tapped first): nothing more to do.
+            if (pairingBusy.get() || pendingSas != null) return "";
+            n = nearbyFound.get(key);
+            if (n == null || n.invite.expired(System.currentTimeMillis())) return "That phone isn't looking any more. Ask them to tap \"We're together\" again.";
+            // This phone stops announcing its own invite: only one of the two joins the other.
+            if (nearbyReg != null) { try { nsdManager().unregisterService(nearbyReg); } catch (Exception ignored) { } nearbyReg = null; }
+            invite = null;
+            myInfoJson = infoJson;
+            nearbyJoin = n;
+            joining = n.invite;
+            joinReply = null;
+        }
+        io.execute(() -> {
+            emit("remotePairState", "stage", "connecting");
+            Socket s = null;
+            try {
+                s = connect(n.host, n.port, 15_000);
+                RemoteLink.openInvite(s.getInputStream(), s.getOutputStream(), n.invite.secret, random);
+            } catch (Exception e) {
+                if (s != null) closeQuietly(s);
+                synchronized (LanSync.this) {
+                    if (nearbyJoin != n) return;
+                    joining = null;
+                    nearbyJoin = null;
+                    if (pairingBusy.get()) return; // the other person tapped first: that pairing carries on
+                    stopNearbyLocked();
+                }
+                emit("pairResult", "ok", "false", "nearby", "true", "error", "Couldn't connect to " + n.name + "'s phone. If you both tapped each other's name, tap \"We're together\" again and let just one of you pick the other.");
+                return;
+            }
+            try { runJoin(s, n.invite); } finally { closeQuietly(s); }
+        });
+        return "";
+    }
+
     /** Show both people the check number and wait for this person's answer. */
     private boolean askSas(String number, String peerInfo) throws Exception {
         JSONObject peer = parsePeer(peerInfo);
         if (peer == null) return false;
         sasShown = true;
         JSONObject d = new JSONObject();
-        d.put("number", number); d.put("peer", peer);
+        d.put("number", number); d.put("peer", peer); d.put("nearby", sasNearby);
         pendingSas = d;
         listener.onSyncEvent("remotePairVerify", d);
         Boolean yes = sasAnswer.poll(RemotePair.CONFIRM_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -1698,8 +1947,18 @@ public final class LanSync {
     /** The person's answer to "do both phones show this number?". */
     public void confirmRemotePair(boolean yes) { if (pendingSas != null) sasAnswer.offer(yes); }
 
-    private void remotePairFailed(Exception e, boolean hosting) {
+    private void remotePairFailed(Exception e, boolean hosting, boolean nearby) {
         pendingSas = null;
+        if (nearby) {
+            // Nearby: nothing to wait for. Say what happened; the person can simply search again.
+            boolean partner = e instanceof RemotePair.NotConfirmed && ((RemotePair.NotConfirmed) e).byPartner;
+            synchronized (this) { invite = null; joining = null; stopNearbyLocked(); }
+            emit("pairResult", "ok", "false", "nearby", "true", "error", sasShown || e instanceof RemotePair.NotConfirmed
+                    ? (partner ? "The other phone said no, or the connection dropped. Nothing was saved." : "The number wasn't confirmed on both phones, so nothing was saved.")
+                    + " If the numbers were different, someone else on this network tried to pair: try again, or use a phone's hotspot."
+                    : "The connection dropped before the number came up. Tap the button again on both phones.");
+            return;
+        }
         if (sasShown || e instanceof RemotePair.NotConfirmed) {
             // Once the number has been shown, a "no" or no answer ends this invite for good.
             if (hosting) invite = null; else joining = null;
@@ -1715,28 +1974,30 @@ public final class LanSync {
         }
     }
 
-    private void finishRemotePairing(RemotePair.Result res, boolean initiator) throws Exception {
+    /** lanHost: the partner's local address when the pairing ran over the local network, else null. */
+    private void finishRemotePairing(RemotePair.Result res, boolean initiator, String lanHost, int lanPort, boolean nearby) throws Exception {
         JSONObject peer = parsePeer(res.peerInfo);
         if (peer == null) throw new IOException("bad peer info");
         String net = new JSONObject(res.peerInfo).optString("net", "");
         String id = peer.optString("deviceId");
         synchronized (this) {
             if (!roomFor(id)) throw new IOException("too many partners");
-            storePairing(res.key, peer, "", DEFAULT_PORT);
-            prefs().edit().putBoolean("remoteOn", true).apply(); // paired from afar: they'll need internet sync
+            storePairing(res.key, peer, lanHost == null ? "" : lanHost, lanHost == null ? DEFAULT_PORT : lanPort);
+            if (!nearby) prefs().edit().putBoolean("remoteOn", true).apply(); // paired from afar: they'll need internet sync
+            stopNearbyLocked();
             invite = null;
             inviteReplyInfo = null;
             joining = null;
             joinReply = null;
             pendingSas = null;
-            if (foreground || background) { ensureServer(); startNsd(); startRemote(); }
+            if (foreground || background) { ensureServer(); startNsd(); if (remoteOn()) startRemote(); }
         }
         SyncCrypto.wipe(res.key);
         storePeerInfo(id, net, true);
         rememberKnown(id, myInfo());
         stopPairThread();
         JSONObject d = new JSONObject();
-        d.put("ok", true); d.put("initiator", initiator); d.put("peer", peer); d.put("remote", true);
+        d.put("ok", true); d.put("initiator", initiator); d.put("peer", peer); d.put("remote", !nearby); d.put("nearby", nearby);
         listener.onSyncEvent("pairResult", d);
     }
 
@@ -1802,7 +2063,7 @@ public final class LanSync {
             int role = RemoteLink.negotiate(s.getInputStream(), s.getOutputStream(), inv.secret, join != null, replay, random);
             if (join != null && role == RemoteLink.ROLE_CLIENT) runJoin(s, join);
             else if (join == null && role == RemoteLink.ROLE_HOST && pairingBusy.compareAndSet(false, true)) {
-                try { runHostPairing(s, hosting); } finally { pairingBusy.set(false); }
+                try { runHostPairing(s, hosting, null); } finally { pairingBusy.set(false); }
             }
         } catch (Exception e) {
             Log.w(TAG, "pairing punch failed: " + e.getClass().getSimpleName());
