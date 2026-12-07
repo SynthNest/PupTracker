@@ -158,6 +158,11 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 - [ ] Turn the relay computer off (or stop the relay), then **Test connection**: the message says the relay couldn't be reached.
 - [ ] Please send back: each network's name, whether the browser check worked, and the route **Test connection** named each time.
 
+**Relay saved when pairing (2.5.1)**
+- [ ] Only phone A has the relay address. Pair the two phones (any way). Phone B says "Saved …'s relay computer for syncing apart", and Settings → **Stay in sync when apart** → **🖥️ Relay computer** on B shows the address.
+- [ ] Same, the other way round: only the phone that joins has the relay. The other phone saves it.
+- [ ] On B, clear the relay field and **Save**. Sync again: it stays empty (syncing still works through A's relay).
+
 **Always connected (2.5)**
 - [ ] The relay computer runs the 2.5 relay (`relay/stop-relay.ps1`, then `relay/start-relay.ps1`). Both phones have 2.5, **Live notifications** on, and battery use "Unrestricted".
 - [ ] Settings → **Stay in sync when apart** on both: "Always connected to … ✓", and "Connected through the relay computer now ✓" for the partner.

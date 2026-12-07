@@ -409,7 +409,7 @@ public final class LanSync {
         }
         io.execute(() -> {
             try (Socket s = connect(addr, port)) {
-                SyncProtocol.PairResult res = SyncProtocol.pair(s.getInputStream(), s.getOutputStream(), code, infoJson, random, SyncCrypto.PBKDF2_ITERATIONS);
+                SyncProtocol.PairResult res = SyncProtocol.pair(s.getInputStream(), s.getOutputStream(), code, withRelays(infoJson), random, SyncCrypto.PBKDF2_ITERATIONS);
                 JSONObject peer = parsePeer(res.hostInfoJson);
                 if (peer == null) throw new IOException("bad peer info");
                 synchronized (LanSync.this) {
@@ -419,6 +419,7 @@ public final class LanSync {
                     if (foreground || background) { ensureServer(); startNsd(); }
                 }
                 SyncCrypto.wipe(res.key);
+                adoptRelays(relaysIn(res.hostInfoJson), peer.optString("name"));
                 JSONObject d = new JSONObject();
                 d.put("ok", true); d.put("initiator", true); d.put("peer", peer);
                 listener.onSyncEvent("pairResult", d);
@@ -690,10 +691,11 @@ public final class LanSync {
                 if (!roomFor(peer.optString("deviceId"))) throw new IOException("too many partners");
                 storePairing(key, peer, remoteHost, DEFAULT_PORT);
                 pairingCode = null;
-                info = myInfoJson;
+                info = withRelays(myInfoJson);
                 if (foreground || background) startNsd();
             }
             SyncCrypto.wipe(key);
+            adoptRelays(relaysIn(clientInfoJson), peer.optString("name"));
             JSONObject d = new JSONObject();
             d.put("ok", true); d.put("initiator", false); d.put("peer", peer);
             listener.onSyncEvent("pairResult", d);
@@ -1045,6 +1047,7 @@ public final class LanSync {
     private void storePeerInfo(String peer, String text, boolean force) {
         RemoteLink.Info i = RemoteLink.parse(text, remoteTestMode);
         if (i == null || i.samePlaces(myInfo())) return; // never take our own addresses for the partner's
+        if (isPeer(peer)) adoptRelays(i.relays, peerPrefs(peer).getString("peerName", ""));
         synchronized (this) {
             if (!isPeer(peer)) return;
             RemoteLink.Info old = peerInfo(peer);
@@ -1639,11 +1642,59 @@ public final class LanSync {
             if (!out.contains(a)) out.add(a);
         }
         if (out.size() > RemoteLink.MAX_RELAYS) return "Up to " + RemoteLink.MAX_RELAYS + " relays.";
-        prefs().edit().putString("relays", android.text.TextUtils.join("\n", out)).apply();
+        // Cleared on purpose: don't take a partner's relay again by itself (see adoptRelays).
+        prefs().edit().putString("relays", android.text.TextUtils.join("\n", out)).putBoolean("relaysCleared", out.isEmpty()).apply();
         relayState = "";
         lastSentInfo.clear();
         synchronized (this) { if (remoteOn() && isListening()) startRemote(); }
         return "";
+    }
+
+    /**
+     * One less step when pairing: when the partner has a relay computer and this phone has none, save theirs as this
+     * phone's too (it shows in Settings like one typed in). Not when this phone has its own, or when its person cleared
+     * the field on purpose. Reports "relaysAdopted" { relays, name }.
+     */
+    private void adoptRelays(List<String> theirs, String name) {
+        if (theirs == null || theirs.isEmpty()) return;
+        List<String> out = new ArrayList<>();
+        synchronized (this) {
+            if (!myRelays().isEmpty() || prefs().getBoolean("relaysCleared", false)) return;
+            for (String r : theirs) {
+                String a = RemoteLink.relayAddress(r);
+                if (a != null && !out.contains(a) && out.size() < RemoteLink.MAX_RELAYS) out.add(a);
+            }
+            if (out.isEmpty()) return;
+            prefs().edit().putString("relays", android.text.TextUtils.join("\n", out)).apply();
+            relayState = "";
+            lastSentInfo.clear();
+            if (remoteOn() && isListening()) startRemote(); else updateLines();
+        }
+        emit("relaysAdopted", "relays", android.text.TextUtils.join(", ", out), "name", name == null ? "" : name);
+    }
+
+    /** The pairing info this phone sends, with its relay computers (2.5.1; older phones ignore them). */
+    private String withRelays(String infoJson) {
+        List<String> mine = myRelays();
+        if (mine.isEmpty()) return infoJson;
+        try {
+            JSONObject o = new JSONObject(infoJson);
+            o.put("relays", new JSONArray(mine));
+            return o.toString();
+        } catch (JSONException e) { return infoJson; }
+    }
+
+    /** The relay computers in a partner's pairing info (none from older phones). */
+    public static List<String> relaysIn(String infoJson) {
+        List<String> out = new ArrayList<>();
+        try {
+            JSONArray a = new JSONObject(infoJson).optJSONArray("relays");
+            if (a != null) for (int i = 0; i < a.length() && out.size() < RemoteLink.MAX_RELAYS; i++) {
+                String r = RemoteLink.relayAddress(a.optString(i, ""));
+                if (r != null && !out.contains(r)) out.add(r);
+            }
+        } catch (JSONException | NullPointerException e) { /* nothing usable */ }
+        return out;
     }
 
     /** Check that each relay answers. Reports "relayCheck" { ok, relay, ms | error } per relay. */
@@ -2699,6 +2750,8 @@ public final class LanSync {
             if (foreground || background) { ensureServer(); startNsd(); if (remoteOn()) startRemote(); }
         }
         SyncCrypto.wipe(res.key);
+        RemoteLink.Info netInfo = RemoteLink.parse(net, remoteTestMode);
+        if (netInfo != null) adoptRelays(netInfo.relays, peer.optString("name"));
         storePeerInfo(id, net, true);
         rememberKnown(id, myInfo());
         stopPairThread();

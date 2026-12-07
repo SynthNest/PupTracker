@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v2.5.0)
+# Pup Tracker — Android (v2.5.1)
 
 A puppy-themed routine tracker for one person, two partners, or several. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Paired phones sync directly
@@ -263,6 +263,10 @@ pairing key, which it never has.
   through wins (UDP, then the TCP punch, then the relay), so a relay only carries a sync when nothing else works.
   Route label: "the internet (through your relay computer)".
 - Pairing from far away works through it too (see above).
+- Only one of you has to enter it (2.5.1): when you pair, a phone without a relay computer saves its partner's
+  automatically (any way of pairing: together, with a code, or from far away), and says "Saved Sam's relay computer
+  for syncing apart". Couples who paired before get it at their next sync. A phone that has its own relay keeps it,
+  and if you clear the field on purpose it stays clear.
 - Test connection says when the relay couldn't be reached, or when it was reached but the partner's phone didn't come.
 
 What the relay sees: the phones' IP addresses, when they meet and how much they send; not the key or anything inside the

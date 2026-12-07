@@ -3403,6 +3403,12 @@
       case "lineChanged":
         refreshSyncStatus();
         break;
+      case "relaysAdopted":
+        // The partner's relay computer, saved on this phone too (one less thing to set up).
+        refreshSyncStatus(); renderRemote();
+        // A moment later, so a "Paired with …" message doesn't hide it.
+        setTimeout(() => toast(`Saved ${data.name ? `${data.name}'s` : "your partner's"} relay computer for syncing apart 🖥️`), 2600);
+        break;
       case "remotePairState":
         remotePairMsg = data.stage === "needReply" ? "" : (REMOTE_STAGE[data.stage] || "");
         refreshSyncStatus();

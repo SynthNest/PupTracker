@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.5.0 (`versionCode 23`)
+**Project snapshot:** v2.5.1 (`versionCode 24`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1433,3 +1433,25 @@ and answers a line on the public IPv4 address.
 
 **Open:** real phones apart on mobile data with Live on (PHONE_TESTING "Always connected"); carrier NAT timeouts shorter
 than the 8-minute ping (would show as reconnects; lower `LINE_PING_MINUTES` if so); battery figures over a day.
+
+## 33. v2.5.1 the relay address travels with pairing (2026-12-07)
+
+User request: when one person has the relay set up and pairs with someone who hasn't, the other phone should get the
+address and save it by itself ("Just one less step for ppl to do"), whichever side has it.
+
+- **`LanSync.adoptRelays(theirs, name)`:** when this phone has no relays and `relaysCleared` isn't set, save the
+  partner's (≤3, normalised) as this phone's `relays`, restart remote/lines, emit `relaysAdopted {relays, name}`.
+  Called from: typed-code LAN pairing on both sides (pairing info now carries `relays`, via `withRelays`; `relaysIn`
+  reads it; older phones ignore/omit it), remote and nearby pairing (`finishRemotePairing`, from the partner's `net`
+  info, which has carried relays since 2.4), and `storePeerInfo` (address exchanges and connection codes, so couples who
+  paired earlier get it too). `setRelays` sets `relaysCleared` when the person saves an empty field, so a deliberately
+  cleared relay isn't brought back (the partner's relay is still used through `relaysFor`). The JS saves the field only
+  when it changed, so an untouched empty field never sets the flag. Unpairing the last partner resets the flag.
+- **UI:** toast "Saved Sam's relay computer for syncing apart 🖥️" (2.6 s later, after "Paired with …"); the Settings
+  field shows the address.
+
+**Tests run:** JVM 72, Node 91, lint 0 errors. Device: `MailboxDeviceTest.relaysAreReadFromPairingInfo`; 45 on-device
+(`RemoteLinkDeviceTest.punchedConnectionCarriesASync` failed once on its random loopback port, passed on rerun).
+Emulators (fresh data each time, relay 10.0.2.2:48401, host port 47400 redirected to the hosting emulator): typed code,
+host has relay → joiner saved it + toast; typed code, joiner has relay → host saved it; far-away invite, inviter has
+relay → joiner saved it; cleared on purpose, then the partner's connection code → stays empty, partner's relay known.
