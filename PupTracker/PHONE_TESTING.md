@@ -229,9 +229,17 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 **Accessibility (optional)**
 - [ ] With TalkBack on, you can reach and read every button on the Check-in and Agreements tabs.
 
+## 4a. Invite links (2.5.3)
+Update the relay computer first (restart it, or run the new PupRelay.exe), so it has the link page.
+- [ ] Phone A (with the relay saved): We're apart → Make an invite → send it by your usual messenger.
+- [ ] Phone B: tap the link. The browser flashes, then Pup Tracker opens at "Join (name)'s invite?" with the matching
+      role picked. Tap Join, compare the number, confirm on both.
+- [ ] Without a relay: the message says to copy it. Copy it on phone B, open Pup Tracker: it asks "Join?" by itself.
+- [ ] Opening a link from someone you don't know only shows the question: nothing joins until you tap Join.
+
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).
-- [ ] Unzip `PupRelay-2.5.2-windows.zip` into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).
+- [ ] Unzip `PupRelay-2.5.3-windows.zip` into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).
 - [ ] Click **Set it up for me**, then Yes on the Windows prompt. Firewall shows ✓ Allowed.
 - [ ] Router: ✓ forwarded, or "Couldn't find automatic setup" → **Do it myself…** shows this computer's address and the
       router's page. If the router didn't say the public address, type it in the box and click **Use it**.

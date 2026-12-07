@@ -14,8 +14,8 @@ android {
         applicationId 'com.puptracker.app'
         minSdk 23
         targetSdk 35
-        versionCode 25
-        versionName '2.5.2'
+        versionCode 26
+        versionName '2.5.3'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 

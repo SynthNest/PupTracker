@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.5.2 (`versionCode 25`)
+**Project snapshot:** v2.5.3 (`versionCode 26`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1529,3 +1529,36 @@ answered on the public IPv4 from the PC). Window rendered off-screen in four sta
 `--background --bind 127.0.0.1 --port 48402 --data F:\…` : relay answered, a second launch handed over and exited in
 1.1 s, the keep-awake helper ended with it. **Not run here:** the UAC firewall step, autostart and a real UPnP router
 (owner away / router has UPnP off / not changing the owner's router without asking).
+
+## 36. v2.5.3 tappable invite links (2026-12-07)
+
+The owner asked for the far-away invite to be a link that opens the app and joins, to make pairing less clunky.
+
+- **Link:** `shareInvite` sends `Pup Tracker invite from <name>. Tap to join: http://<relay>/open#puptracker://join?i=<PUPI1…>&r=<inviter's role>&n=<name>`
+  when this phone has a relay that isn't a bracketed IPv6 address (`relayForLinks`), else "Copy this whole message…"
+  plus the bare `puptracker://` link. No emoji (an emoji makes an SMS UCS-2, about 3× the parts). `r`/`n` are
+  unauthenticated hints for the UI only; the real name comes in the number check.
+- **Relay `/open`** (`PupRelay.OPEN_PAGE/OPEN_SCRIPT/OPEN_SCRIPT_HASH`): generic page; script follows
+  `location.hash` only if it matches `^[a-z][a-z0-9.+-]{1,30}://join\?[A-Za-z0-9._~=&%-]{1,4000}$` and isn't
+  intent/javascript/data/file/content/http(s)/ftp/blob/about/chrome/market/vbscript; CSP `script-src 'sha256-…'`;
+  `X-Robots-Tag: noindex`. Any other path → the plain "Relay is running." page.
+- **App:** manifest VIEW filter `puptracker://join` (DEFAULT + BROWSABLE). `MainActivity.takeShare` keeps the URI as
+  shared text (cleared after). `onWindowFocusChanged(true)` → `focus` event → `checkCopiedInvite()` (only when not
+  paired, or on the "We're apart" screen; not while joining/inviting/verifying) → bridge `clipInvite()` →
+  `copiedInvite()`: reads the clipboard only if its timestamp (API 26+) is newer than the last one looked at and under
+  20 min old, then only returns a valid, unexpired invite that isn't this phone's own or the one it's joining
+  (`LanSync.isOwnInvite`). Android 12+ shows its "pasted from your clipboard" note when it reads.
+- **One-tap join:** `offerJoin` (link, share, copy) → `#join-dialog` "Join Sam's invite?" with `#join-role`
+  preselected to the match of `r` (`MATCH_ROLE`), else the usual default. **Never joins by itself:** roles lock once
+  paired (owner/pup), and any web page or app can fire a `puptracker://` link. Join → `joinInvite` with that role
+  (`joinRole` keeps the far view's role picker on it until the partner is added or it's cancelled) → the number check
+  as before.
+
+**Tests run:** JVM 88 (+ `RelayLineTest.theLinkPageHandsTheLinkToTheAppAndSaysNothingElse`); the page script run
+in Node against 10 hashes (only the real app link opens); Node 91; lint 0 errors; device 46. Emulators: B made an
+invite with the test relay; the text was delivered to A's Google Messages (emulator SMS), where the whole
+`http://…/open#puptracker://…` link was tappable; the bare `puptracker://` link was not. Chrome on the test emulator
+stopped at its first-run terms screen (not accepted), so the browser→app hop was done with the same VIEW intent the
+page fires: A showed "Join Pup's invite?", Join → both showed 080 190 → confirmed → paired. Share → Pup Tracker with
+`r=organizer` → "Participant: they lead" preselected. A copied invite on B → offered after switching back, not offered
+again the next time. Owner's relay restarted on 2.5.3: `/open` and `/` answer on the public IPv4.

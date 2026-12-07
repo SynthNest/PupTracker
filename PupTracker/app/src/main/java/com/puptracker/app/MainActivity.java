@@ -163,9 +163,21 @@ public class MainActivity extends Activity {
         takeShare(intent);
     }
 
-    /** "Share → Pup Tracker" from a messenger: keep the text for the page, which only acts on Pup Tracker codes. */
+    /**
+     * "Share → Pup Tracker" from a messenger, or a tapped invite link (puptracker://join?i=…, 2.5.3): keep the text for
+     * the page, which only acts on Pup Tracker codes and always asks before joining.
+     */
     private void takeShare(Intent intent) {
-        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
+        if (intent == null) return;
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            Uri u = intent.getData();
+            if (u == null || !"puptracker".equals(u.getScheme()) || !"join".equals(u.getHost())) return;
+            String text = u.toString();
+            sharedText = text.length() > 8000 ? text.substring(0, 8000) : text;
+            intent.setData(null); // handled once, not again after a rotation
+            return;
+        }
+        if (!Intent.ACTION_SEND.equals(intent.getAction())) return;
         CharSequence t = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
         if (t == null) return;
         String text = t.toString();
@@ -182,6 +194,44 @@ public class MainActivity extends Activity {
         LiveService.sync(this);
         sendEvent("resume", new JSONObject());
     }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // Android only lets the app look at the clipboard while it has focus: tell the page it can (copied invites).
+        if (hasFocus) sendEvent("focus", new JSONObject());
+    }
+
+    private long lastClipAt; // the newest copied text already looked at, so it's never offered twice
+
+    /**
+     * A Pup Tracker invite someone copied (say from a messenger) in the last 20 minutes, or "". Only looks at text copied
+     * since it last looked, so the clipboard isn't read over and over; never offers this phone's own invite.
+     */
+    synchronized String copiedInvite() {
+        android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (cm == null || !cm.hasPrimaryClip()) return "";
+        android.content.ClipDescription d = cm.getPrimaryClipDescription();
+        if (d == null || !(d.hasMimeType("text/plain") || d.hasMimeType("text/html"))) return "";
+        if (Build.VERSION.SDK_INT >= 26) {
+            long at = d.getTimestamp();
+            if (at <= lastClipAt || System.currentTimeMillis() - at > 20 * 60_000L) return "";
+            lastClipAt = at;
+        }
+        android.content.ClipData clip = cm.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) return "";
+        CharSequence t = clip.getItemAt(0).getText();
+        if (t == null || t.length() > 8000) return "";
+        String text = t.toString();
+        if (!text.contains(com.puptracker.app.sync.RemotePair.INVITE_PREFIX)) return "";
+        com.puptracker.app.sync.RemotePair.Invite inv = com.puptracker.app.sync.RemotePair.decodeInvite(text);
+        if (inv == null || inv.expired(System.currentTimeMillis()) || lanSync.isOwnInvite(text)) return "";
+        if (Build.VERSION.SDK_INT < 26) {
+            if (text.equals(lastClipText)) return "";
+            lastClipText = text;
+        }
+        return text;
+    }
+    private String lastClipText;
 
     @Override protected void onPause() {
         resumed = false;
@@ -703,6 +753,12 @@ public class MainActivity extends Activity {
             String t = sharedText;
             sharedText = null;
             return t == null ? "" : t;
+        }
+
+        /** A freshly copied invite, or "" (see copiedInvite). */
+        @JavascriptInterface public String clipInvite() {
+            if (!trusted()) return "";
+            try { return copiedInvite(); } catch (RuntimeException e) { return ""; }
         }
 
         @JavascriptInterface public void cancelInvite() { if (trusted()) lanSync.cancelInvite(); }

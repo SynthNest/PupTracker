@@ -66,6 +66,12 @@ app to a new version, restart the relay too (stop, then start), so it runs the m
 Check it from a phone **on mobile data** (not your home Wi-Fi): open `http://[your IPv6 address]:48400/` (or
 `http://your.public.ipv4:48400/`) in the phone's browser. "Relay is running." means phones can reach it (the page deliberately doesn't say what it's for).
 
+## Invite links (2.5.3)
+`http://<relay>/open#puptracker://join?i=…` makes a pairing invite tappable in any messenger. The relay serves a tiny
+page at `/open` that hands the part after `#` to the app; browsers never send that part, so the relay never sees the
+invite. The page follows only a `…://join?…` link made of plain characters (never a web, `intent:` or script address),
+allows only its own script (CSP hash), and, like the main page, doesn't say which app it's for.
+
 ## Telling the app
 On one phone: Settings → **🌐 Stay in sync when apart** → **🖥️ Relay computer**, enter the address (for example
 `[2001:db8::5]:48400`), tap **Save**, then **Check relay**. Then tap **Send my connection code** so the other phone learns

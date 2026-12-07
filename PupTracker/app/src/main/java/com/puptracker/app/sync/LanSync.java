@@ -2369,6 +2369,12 @@ public final class LanSync {
     }
 
     /** Join a partner's invite. Returns an error message, or "" when it started (events follow). */
+    /** Whether {@code text} holds this phone's own invite, or the one it's already joining (so it isn't offered again). */
+    public synchronized boolean isOwnInvite(String text) {
+        RemotePair.Invite inv = RemotePair.decodeInvite(text);
+        return inv != null && ((invite != null && invite.sameAs(inv)) || (joining != null && joining.sameAs(inv)));
+    }
+
     public String joinInvite(String text, String infoJson) {
         final RemotePair.Invite inv = RemotePair.decodeInvite(text);
         synchronized (this) {

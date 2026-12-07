@@ -672,6 +672,16 @@
     </form>
   </dialog>
 
+  <dialog id="join-dialog" aria-labelledby="join-title" aria-describedby="join-lead">
+    <form method="dialog">
+      <h2 id="join-title">Join your partner's invite?</h2>
+      <p id="join-lead"></p>
+      <div id="join-role-box"></div>
+      <p class="field-error" id="join-error" role="alert"></p>
+      <div class="dialog-actions"><button type="button" class="secondary" id="join-no">Not now</button><button type="button" class="primary" id="join-yes">Join</button></div>
+    </form>
+  </dialog>
+
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="js/boot-check.js"></script>
   <script src="js/core.js"></script>

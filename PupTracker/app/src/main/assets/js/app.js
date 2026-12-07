@@ -2115,7 +2115,7 @@
     if (s && Array.isArray(s.peers)) {
       let changed = false;
       // Paired while the page wasn't listening (say it reloaded mid-pairing): add them now.
-      for (const p of s.peers) if (p && !book.rels[p.deviceId] && addPartner(p, pairRole())) changed = true;
+      for (const p of s.peers) if (p && !book.rels[p.deviceId] && addPartner(p, pairRole())) { changed = true; joinRole = ""; }
       // The only partner's pairing is gone from Android: back to "Just me", keeping everything (as before 2.0).
       if (book.order.length === 1 && !peerStatus(book.order[0])) { C.removeRel(book, book.order[0], Date.now()); changed = true; }
       if (changed) { if (!allRels().includes(state)) state = allRels()[0]; persist(); fillSettingsForm(); pushLive(); }
@@ -2190,11 +2190,17 @@
   }
 
   /** "Your role with them", for a new pairing. */
-  function pairRoleHtml() {
+  function roleLabels() {
     const names = C.ROLE_NAMES[state.settings.roleNames] || C.ROLE_NAMES.organizer;
-    const want = paired() ? (storageGet("pup_pair_role") || "participant") : state.profile.role;
-    const opts = [["organizer", `${names[0]}: I lead`], ["participant", `${names[1]}: they lead`], ["solo", "We both lead (switches, or just sharing)"]]
-      .map(([v, l]) => `<option value="${v}"${v === want ? " selected" : ""}>${esc(l)}</option>`).join("");
+    return { organizer: `${names[0]}: I lead`, participant: `${names[1]}: they lead`, solo: "We both lead (switches, or just sharing)" };
+  }
+  function roleOptionsHtml(want) {
+    const labels = roleLabels();
+    return ["organizer", "participant", "solo"].map((v) => `<option value="${v}"${v === want ? " selected" : ""}>${esc(labels[v])}</option>`).join("");
+  }
+  function pairRoleHtml() {
+    const want = joinRole || (paired() ? (storageGet("pup_pair_role") || "participant") : state.profile.role);
+    const opts = roleOptionsHtml(want);
     return `<label for="pair-role">Your role with them</label><select id="pair-role">${opts}</select>
       <p class="muted tiny">They pick the matching role on their phone. You can change it later in Profile.</p>`;
   }
@@ -2286,7 +2292,7 @@
       ${pairRoleHtml()}
       <ol class="pair-steps">
         <li>One of you taps <strong>Make an invite</strong> and sends it by any messenger.</li>
-        <li>The other copies the whole message and pastes it below. (Or long-press the message → Share → Pup Tracker.)</li>
+        <li>The other taps the link in it (with a relay computer), or copies the whole message and opens Pup Tracker: it asks "Join?" by itself. Pasting below works too.</li>
         <li>Call or video-chat: both phones show a number. If they match, tap <strong>The numbers match</strong> on both.</li>
       </ol>
       <button class="primary" id="invite-create">💌 Make an invite</button>
@@ -2377,6 +2383,7 @@
     } else if (id === "far-start" || id === "code-start" || id === "code-from-nearby") {
       if (id === "code-from-nearby") callNative("stopNearby");
       pairView = id === "far-start" ? "far" : "code"; refreshSyncStatus();
+      if (id === "far-start") checkCopiedInvite();
     } else if (id === "pair-back") {
       pairView = ""; renderTogether();
     } else if (id === "nearby-cancel") {
@@ -2603,13 +2610,7 @@
       if (err) { toast(String(err)); return; }
       remotePairMsg = REMOTE_STAGE.meeting; refreshSyncStatus(); selectTab("settings", false, true);
     } else if (/PUPI1\./.test(text)) {
-      if (book.order.length >= C.MAX_PARTNERS) { toast(`You're paired with ${book.order.length} partners, the most this app allows.`); return; }
-      if (syncStatus.nearby) callNative("stopNearby");
-      pairView = "far"; refreshSyncStatus();
-      selectTab("settings", false, true);
-      const add = $("#add-partner"); if (add) add.open = true;
-      const input = $("#invite-text");
-      if (input) { input.value = text; $("#invite-join").focus(); toast("Invite pasted. Check your role with them, then tap Join."); }
+      offerJoin(text, /^puptracker:/.test(text) ? "link" : "shared");
     } else {
       toast("That isn't a Pup Tracker code.");
     }
@@ -2724,13 +2725,104 @@
       const j = syncStatus.remoteJoin;
       if (j && j.reply) callNative("shareText", `Pup Tracker pairing reply 🐾 Paste it under "Reply from your partner" on your phone:\n${j.reply}`);
     } else if (id === "invite-cancel" || id === "join-remote-cancel") {
-      callNative("cancelInvite"); remotePairMsg = ""; closeSas(); refreshSyncStatus();
+      callNative("cancelInvite"); remotePairMsg = ""; joinRole = ""; closeSas(); refreshSyncStatus();
     }
   });
 
+  // ------------------------------------------------------------ invite links and copied invites (2.5.3)
+  // The invite goes out as a link. Messengers only make web addresses tappable, so with a relay computer it's
+  // http://relay/open#puptracker://join?…: the part after # never leaves the phone, and the relay's page just hands it to
+  // the app. Without one, the person copies the message and the app finds the invite when it opens. Either way the app
+  // asks first (one tap, with the matching role picked), then both people compare the number as always.
+
+  let offeredInvite = "";
+  let joinRole = "";
+  const MATCH_ROLE = { organizer: "participant", participant: "organizer", solo: "solo" };
+
+  /** The invite code, plus the inviter's name and role when it came with a link (puptracker://join?i=…&r=…&n=…). */
+  function inviteHints(text) {
+    const m = /PUPI1\.[A-Za-z0-9_-]+/.exec(text || "");
+    if (!m) return null;
+    const out = { code: m[0], name: "", role: "" };
+    const q = /puptracker:\/\/join\?([^\s#]*)/.exec(text);
+    if (q) for (const part of q[1].split("&")) {
+      const eq = part.indexOf("=");
+      if (eq < 0) continue;
+      let v = "";
+      try { v = decodeURIComponent(part.slice(eq + 1)); } catch (e) { continue; }
+      const k = part.slice(0, eq);
+      if (k === "r" && C.ROLES.includes(v)) out.role = v;
+      if (k === "n") out.name = v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 32);
+    }
+    return out;
+  }
+
+  /** "Join Sam's invite?": one tap, with the role that matches theirs already picked. Never joins by itself. */
+  function offerJoin(text, how) {
+    const h = inviteHints(text);
+    if (!h) return false;
+    if (book.order.length >= C.MAX_PARTNERS) { toast(`You're paired with ${book.order.length} partners, the most this app allows.`); return true; }
+    if (syncStatus.remoteJoin || syncStatus.remoteVerify) return true; // already joining
+    const d = $("#join-dialog");
+    offeredInvite = h.code;
+    const who = h.name || "your partner";
+    $("#join-title").textContent = h.name ? `Join ${h.name}'s invite?` : "Join your partner's invite?";
+    $("#join-lead").textContent = (how === "copied" ? "You copied a Pup Tracker invite. " : "")
+      + "Tap Join to pair. Then you both compare a 6-digit number, on a call or video chat, to be sure it's really them.";
+    const want = h.role ? MATCH_ROLE[h.role] : (paired() ? (storageGet("pup_pair_role") || "participant") : state.profile.role);
+    const chose = { organizer: "chose to lead", participant: "chose to follow your lead", solo: "chose “we both lead”" };
+    const their = h.role ? `${who} ${chose[h.role]}, so the matching role is picked for you.` : "";
+    $("#join-role-box").innerHTML = `<label for="join-role">Your role with ${esc(who)}</label><select id="join-role">${roleOptionsHtml(want)}</select>
+      <p class="muted tiny">${esc(their.trim())} Roles stay as they are while you're paired.</p>`;
+    $("#join-error").textContent = "";
+    if (!d.open) openDialog(d);
+    $("#join-yes").focus();
+    return true;
+  }
+
+  $("#join-yes").addEventListener("click", () => {
+    const role = ($("#join-role") || {}).value;
+    if (!C.ROLES.includes(role) || !offeredInvite) return;
+    if (syncStatus.nearby) callNative("stopNearby");
+    joinRole = role;
+    storageSet("pup_pair_role", role);
+    const err = callNative("joinInvite", offeredInvite, JSON.stringify({ deviceId: state.deviceId, name: state.profile.name, role }));
+    if (err) { $("#join-error").textContent = String(err); joinRole = ""; return; }
+    offeredInvite = "";
+    $("#join-dialog").close();
+    pairView = "far"; remotePairMsg = REMOTE_STAGE.connecting;
+    selectTab("settings", false, true);
+    const add = $("#add-partner"); if (add) add.open = true;
+    refreshSyncStatus();
+  });
+  $("#join-no").addEventListener("click", () => { offeredInvite = ""; $("#join-dialog").close(); });
+
+  /** A Pup Tracker invite copied in the last few minutes, offered when the app comes up (only while pairing is likely). */
+  function checkCopiedInvite() {
+    if (!native || document.hidden) return;
+    if ($("#join-dialog").open || $("#sas-dialog").open) return;
+    if (syncStatus.remoteJoin || syncStatus.remoteInvite || syncStatus.remoteVerify || book.order.length >= C.MAX_PARTNERS) return;
+    if (paired() && !$("#invite-text")) return; // paired already: only on the "We're apart" screen
+    const t = callNative("clipInvite");
+    if (typeof t === "string" && t) offerJoin(t, "copied");
+  }
+
+  function inviteLink(code) {
+    const enc = (v) => encodeURIComponent(v).replace(/[!'()*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+    return `puptracker://join?i=${code}&r=${enc(pairRole())}&n=${enc(state.profile.name || "")}`;
+  }
+
+  /** A relay the other phone's browser can open: an IPv4 address or a name (messengers don't link [IPv6] addresses). */
+  function relayForLinks() { return relayList().find((r) => r && !r.startsWith("[")) || ""; }
+
   function shareInvite(code) {
     if (!code) return;
-    callNative("shareText", `Pup Tracker pairing invite 🐾 Open Pup Tracker → Settings → We're apart, and paste this (or share this message to Pup Tracker). It works once, for 15 minutes:\n${code}`);
+    const from = state.profile.name ? ` from ${state.profile.name}` : "";
+    const app = inviteLink(code), relay = relayForLinks();
+    // Plain text, no emoji: an emoji makes a text message (SMS) three times as long.
+    callNative("shareText", relay
+      ? `Pup Tracker invite${from}. Tap to join: http://${relay}/open#${app}\nWorks once, for 15 minutes. If the link doesn't open the app, copy this message and open Pup Tracker.`
+      : `Pup Tracker invite${from}. Copy this whole message, then open Pup Tracker: it finds the invite by itself. Works once, for 15 minutes.\n${app}`);
   }
 
   let autoSyncTimer = 0;
@@ -3322,6 +3414,9 @@
   function onNative(type, data) {
     data = data || {};
     switch (type) {
+      case "focus":
+        checkCopiedInvite();
+        break;
       case "resume":
         takeInbox(); setTimeout(takeShared, 300);
         applyPendingActions(); checkMissed(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync(true); fetchProofMedia(false);
