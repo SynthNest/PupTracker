@@ -283,6 +283,12 @@
           <p class="muted tiny remote-status" id="remote-status" role="status"></p>
           <div id="remote-warn"></div>
           <p class="field-error" id="remote-error" role="alert"></p>
+          <details class="join-box" id="remote-relay-box"><summary>🖥️ Relay computer (when direct connections fail)</summary>
+            <p class="muted tiny">If your phones can't reach each other over the internet (common on mobile data), they can meet through a computer that stays on at one of your homes, running the Pup Tracker relay. It only passes along encrypted data it can't read: no account and no cloud. Enter its address on one phone, then tap <strong>Send my connection code</strong> so the other phone learns it too.</p>
+            <div class="row"><input id="remote-relay" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="[2001:db8::5]:48400"><button class="secondary small" id="remote-relay-save">Save</button></div>
+            <div class="row wrap"><button class="secondary small" id="remote-relay-check">Check relay</button></div>
+            <p class="muted tiny" id="remote-relay-msg" role="status"></p>
+          </details>
           <details class="join-box" id="remote-trouble"><summary>Trouble syncing while apart?</summary>
           <p class="muted tiny">If one of you changed networks and nothing arrives, send your connection code by any messenger, and paste theirs here.</p>
           <div class="row wrap">

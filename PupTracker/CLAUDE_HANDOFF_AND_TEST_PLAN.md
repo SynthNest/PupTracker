@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.3.0 (`versionCode 21`)
+**Project snapshot:** v2.4.0 (`versionCode 22`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1319,3 +1319,53 @@ unchanged (route wifi). "tcp" alone did not meet between these emulators (QEMU n
 ever verified on loopback, see §24), while UDP did.
 
 **Open:** real phones: IPv6 mobile ↔ home Wi-Fi, both mobile, 2.3 ↔ 2.2 fallback (PHONE_TESTING "Meeting over UDP").
+
+## 31. v2.4.0 relay computer (2026-12-07)
+
+User report: pairing with someone across the internet didn't work with 2.3. The user then chose option B from §30: their
+own PC as a relay ("use my pc as the relay"), with the app working "from anywhere on both all parties phones". Still no
+third-party service: the relay is a program the couple runs on their own computer, and it never has the key.
+
+- **`relay/src/com/puptracker/relay/PupRelay.java` (new, plain Java 11+, no libraries, runs on a computer, not in the
+  app).** Phone → relay `"PUPRLY1"|token32|phone16`; relay → phone `'W'` (waiting), then `'G'|match8` (joined: raw
+  bytes both ways from here) or `'X'|reason` (1 busy, 2 timeout, 3 duplicate, 4 full). All-zero token = check (answers
+  `'W'`, closes). `GET`/`HEAD` → a small "relay is running" page (for checking from a phone's browser). Joins two
+  connections with the same token and different phone ids; a phone that reaches the relay twice in one meeting (IPv6 and
+  IPv4) is joined to its partner once (`DUPLICATE_MS` 8 s for the same token + phone pair). A waiting phone that hangs
+  up is dropped, so nobody is joined to a dead connection. Limits: hello 10 s, wait 45 s, idle 2 min, 30 min and
+  512 MB per pair, 400 connections, 40 per address, 4 waiting per token. Half-close aware (each side finishes before both
+  close). Logs only "joined two phones (n so far)". `start-relay.ps1` (starts it through WMI so it outlives the shell;
+  `-XX:-UsePerfData`, temp dir in `relay/`), `stop-relay.ps1`, `relay/README.md` (setup and router notes). The test
+  source set includes `../relay/src` (app/build.gradle), so the JVM tests run the real relay.
+- **`RelayLink` (new, app, plain Java):** `token(key)` = HMAC(key, "PUPRLY-T"); `meet` (one relay; `Outcome` records
+  whether any relay answered or refused); `meetAny` (every relay address at once; after the first join waits
+  `SETTLE_MS` 400 for others and keeps the smallest match id, which both ends of a join share, so both phones keep the
+  same connection); `check` (Settings button). After a join the phones run `RemoteLink.negotiate` exactly as after a
+  punch, so the relay adds nothing to trust.
+- **`RemoteLink.Info.relays`** (`relay host:port` lines, ≤3, normalised by `relayAddress`, default port 48400; old
+  phones ignore the line). Counts in `samePlaces` and `isEmpty` (an invite or code with only a relay is usable).
+- **`LanSync`:** `punchBoth` is now a three-way race (`race`/`bestRank`/`closeConnection`): UDP (rank 0), TCP punch (1),
+  relay (2); the best that gets through wins, a lower rank waits `UDP_GRACE_MS` 1500 for better ones. Relays used = this
+  phone's (`myRelays`, prefs `relays`) + the partner's from Info (`relaysFor`); host names are looked up then
+  (`relayTargets`: one IPv6 + one IPv4 each). `relayPhone` = random per app start. `relayState` ("ok", "alone",
+  "unreachable") feeds `remoteHint` and the status line. `canPunch` is true with a relay even without IPv6.
+  `setRelays` / `checkRelays` (+ bridge, event `relayCheck`). Pairing: `pairWindow` hosting without a reply meets at
+  its own relays; `joinFirstTry` goes straight to the relay (stage `relay`, no reply) when the invite has one, and only
+  asks for a reply when the inviter has none. Unpairing the last partner keeps `relays` (everything else is cleared as
+  before). Debug `setPunchMode("relay")`; any forced mode now also skips `tryJoinDirect`.
+- **UI:** Settings → Stay in sync when apart → **🖥️ Relay computer** (address, Save, Check relay, result line); the
+  "We're apart" screen has the same field (saved on Make an invite / Join, with Check). `ROUTE_LABEL.relay`,
+  `REMOTE_STAGE.relay`, status line "Relay computer: … (last meeting worked ✓ / reached it, but the other phone didn't
+  come / couldn't reach it last time)", and "meets this one at the relay computer" when that's the only way known.
+
+**Tests run:** JVM `RelayLinkTest` 12 against the real relay (token, meet + full negotiate/sync 250 KB + 300 KB media,
+different pairs never joined, never joined to itself, reaching the relay twice → one connection, two relays → both
+phones keep the same one (3 rounds), waiting too long → `X` timeout, junk dropped silently, stop flag, check, browser
+page, Info relay lines); all JVM 62; Node 91; lint (4 old warnings). Two emulators (API 33), relay on the PC reached
+at 10.0.2.2:48400, test mode + `setPunchMode("relay")`: pairing from far away through the relay (inviter had the relay,
+joiner had none; "Meeting … at their relay computer", same number on both, paired, joiner learned the relay), Test
+connection via relay, a task synced via relay (met in ~0.1 s every slot, roles agreed); `auto` mode → direct route,
+task in ~10 s; test mode off → Wi-Fi sync unchanged (3 s). Relay check button: answered.
+
+**Open:** real phones through a real home relay over IPv6 and IPv4 (PHONE_TESTING "Relay computer"); whether the
+owner's router lets incoming IPv6 through to the relay without a port forward.

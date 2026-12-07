@@ -289,14 +289,16 @@ public final class RemoteLink {
         public int punchPort = PUNCH_PORT;
         public int udpPort;                 // 0: the phone can't meet over UDP (before 2.3)
         public final List<String> addrs = new ArrayList<>();
+        public final List<String> relays = new ArrayList<>(); // relay computers this phone uses (2.4), "host:port"
         public String endpoint = "";
         public long at;
 
         /** Same places, ignoring when it was written. */
         public boolean samePlaces(Info o) {
-            return o != null && port == o.port && punchPort == o.punchPort && udpPort == o.udpPort && addrs.equals(o.addrs) && endpoint.equals(o.endpoint);
+            return o != null && port == o.port && punchPort == o.punchPort && udpPort == o.udpPort && addrs.equals(o.addrs) && relays.equals(o.relays) && endpoint.equals(o.endpoint);
         }
-        public boolean isEmpty() { return addrs.isEmpty() && endpoint.isEmpty(); }
+        /** Nothing to reach this phone by: no address, no public address, no relay. */
+        public boolean isEmpty() { return addrs.isEmpty() && endpoint.isEmpty() && relays.isEmpty(); }
     }
 
     public static String format(Info i) {
@@ -306,6 +308,7 @@ public final class RemoteLink {
         if (i.udpPort > 0) sb.append("udp ").append(i.udpPort).append('\n');
         for (String a : i.addrs) sb.append("addr ").append(a).append('\n');
         if (!i.endpoint.isEmpty()) sb.append("endpoint ").append(i.endpoint).append('\n');
+        for (String r : i.relays) sb.append("relay ").append(r).append('\n');
         sb.append("at ").append(i.at).append('\n');
         return sb.toString();
     }
@@ -333,6 +336,7 @@ public final class RemoteLink {
                         break;
                     }
                     case "endpoint": if (parseEndpoint(v, 1) != null) i.endpoint = v; break;
+                    case "relay": { String r = relayAddress(v); if (r != null && i.relays.size() < MAX_RELAYS && !i.relays.contains(r)) i.relays.add(r); break; }
                     case "at": i.at = Long.parseLong(v); break;
                     default: break;
                 }
@@ -340,6 +344,15 @@ public final class RemoteLink {
         }
         if (i.port < 1024 || i.port > 65535 || i.punchPort < 1024 || i.punchPort > 65535) return null;
         return i;
+    }
+
+    public static final int MAX_RELAYS = 3;
+
+    /** A relay's address written one way ("host:port" or "[v6]:port", default port filled in), or null when malformed. */
+    public static String relayAddress(String v) {
+        String[] hp = parseEndpoint(v, RelayLink.DEFAULT_PORT);
+        if (hp == null) return null;
+        return (hp[0].indexOf(':') >= 0 ? "[" + hp[0] + "]" : hp[0].toLowerCase(Locale.ROOT)) + ":" + hp[1];
     }
 
     /** An IP literal (never a DNS lookup), or null. */

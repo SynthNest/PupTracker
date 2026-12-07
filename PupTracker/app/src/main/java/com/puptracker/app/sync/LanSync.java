@@ -120,6 +120,10 @@ public final class LanSync {
     private static final long ADDR_RESEND_MS = 30 * 60 * 1000;
     private static final long CODE_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000;
     private final RemoteLink.ReplayCache replay = new RemoteLink.ReplayCache(1024);
+    /** Who this phone is at a relay, so a phone that reaches the same relay twice is never joined to itself. */
+    private final byte[] relayPhone = SyncCrypto.randomBytes(random, RelayLink.PHONE_LEN);
+    /** How the last try at a relay went: "ok", "alone" (the partner didn't come), "unreachable", or "" (none yet). */
+    private volatile String relayState = "";
     private final ExecutorService publicHandlers = Executors.newFixedThreadPool(2);
     private final AtomicInteger publicActive = new AtomicInteger();
     private final Object publicLock = new Object();
@@ -190,7 +194,7 @@ public final class LanSync {
         void close() { pipe.close(); }
     }
 
-    /** A connection made in a meeting slot, and how ("udp" or "punch"). */
+    /** A connection made in a meeting slot, and how ("udp", "punch" or "relay"). */
     private static final class Punched {
         final Pipe pipe;
         final String via;
@@ -566,7 +570,9 @@ public final class LanSync {
         stopNsd();
         if (!ids.isEmpty()) { if (server != null) startNsd(); return; }
         stopRemote();
-        prefs().edit().clear().apply();
+        // The relay computer is this person's own, not the partner's: keep it for the next pairing.
+        String relays = prefs().getString("relays", "");
+        prefs().edit().clear().putString("relays", relays).apply();
         try {
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
@@ -925,6 +931,8 @@ public final class LanSync {
         r.put("on", remoteOn());
         r.put("test", remoteTestMode);
         r.put("endpoint", p.getString("myEndpoint", ""));
+        r.put("relays", new JSONArray(myRelays()));
+        r.put("relayState", relayState);
         r.put("mine", new JSONArray(myAddresses()));
         r.put("background", background);
         r.put("exactAlarms", canUseExactAlarms());
@@ -937,6 +945,7 @@ public final class LanSync {
         RemoteLink.Info peer = peerInfo(id);
         r.put("peerAddrs", new JSONArray(peer == null ? new ArrayList<String>() : peer.addrs));
         r.put("peerEndpoint", peer == null ? "" : peer.endpoint);
+        r.put("peerRelays", new JSONArray(peer == null ? new ArrayList<String>() : peer.relays));
         r.put("peerInfoAt", peer == null ? 0 : peer.at);
         String route = lastRoutes.get(id);
         r.put("lastRoute", route == null ? "" : route);
@@ -952,13 +961,14 @@ public final class LanSync {
         i.addrs.addAll(myAddresses());
         i.udpPort = UdpLink.PORT;
         i.endpoint = prefs().getString("myEndpoint", "");
+        i.relays.addAll(myRelays());
         i.at = System.currentTimeMillis();
         return i;
     }
 
     private static String placesKey(RemoteLink.Info i) {
         RemoteLink.Info c = new RemoteLink.Info();
-        c.port = i.port; c.punchPort = i.punchPort; c.udpPort = i.udpPort; c.addrs.addAll(i.addrs); c.endpoint = i.endpoint; c.at = 0;
+        c.port = i.port; c.punchPort = i.punchPort; c.udpPort = i.udpPort; c.addrs.addAll(i.addrs); c.relays.addAll(i.relays); c.endpoint = i.endpoint; c.at = 0;
         return RemoteLink.format(c);
     }
 
@@ -1192,7 +1202,8 @@ public final class LanSync {
     private boolean canPunch(String peer) {
         Thread t;
         synchronized (this) { t = punchThread; }
-        return t != null && t.isAlive() && !punchPairs(peerInfo(peer)).isEmpty();
+        RemoteLink.Info i = peerInfo(peer);
+        return t != null && t.isAlive() && (!punchPairs(i).isEmpty() || !relaysFor(i).isEmpty());
     }
 
     /** Try again next window, or give up and say so. */
@@ -1440,87 +1451,186 @@ public final class LanSync {
     }
 
     /**
-     * Meet the partner in a slot: over UDP (2.3, see UdpLink) and with the TCP punch at the same time. UDP is preferred:
-     * when TCP gets through first, UDP gets a moment more, so both phones normally end up on the same one. A partner
-     * on an older version doesn't announce a UDP port, so only TCP is tried with them. key: the pairing key, or an
-     * invite's secret while pairing.
+     * Meet the partner in a slot, every way at once: over UDP (2.3, see UdpLink), with the TCP punch, and at a relay
+     * computer if either phone has one (2.4, see RelayLink). The most direct way wins: UDP, then the TCP punch, then the
+     * relay. When a less direct one gets through first, the others get a moment more, so both phones normally end up
+     * on the same one. A partner on an older version doesn't announce a UDP port or relays, so only TCP is tried with
+     * them. key: the pairing key, or an invite's secret while pairing. peer may be null (only relays are tried then).
      */
     private Punched punchBoth(RemoteLink.Info peer, byte[] key, final long deadline) {
-        final List<InetSocketAddress[]> pairs = "udp".equals(punchMode) ? new ArrayList<>() : punchPairs(peer);
+        final List<InetSocketAddress[]> pairs = "udp".equals(punchMode) || "relay".equals(punchMode) ? new ArrayList<>() : punchPairs(peer);
         final int udpPort = UdpLink.portFor(key);
-        final List<InetSocketAddress> targets = "tcp".equals(punchMode) ? new ArrayList<>() : udpTargets(peer, udpPort);
+        final List<InetSocketAddress> targets = "tcp".equals(punchMode) || "relay".equals(punchMode) ? new ArrayList<>() : udpTargets(peer, udpPort);
         final List<java.net.DatagramSocket> socks = targets.isEmpty() ? new ArrayList<>() : udpSockets(targets, udpPort);
-        if (pairs.isEmpty() && socks.isEmpty()) return null;
-        final AtomicBoolean stopTcp = new AtomicBoolean(), stopUdp = new AtomicBoolean();
-        final LinkedBlockingQueue<Object> won = new LinkedBlockingQueue<>();
+        final List<String> relays = "udp".equals(punchMode) || "tcp".equals(punchMode) ? new ArrayList<>() : relaysFor(peer);
+        if (pairs.isEmpty() && socks.isEmpty() && relays.isEmpty()) return null;
+        final AtomicBoolean[] stops = {new AtomicBoolean(), new AtomicBoolean(), new AtomicBoolean()}; // by rank
+        final LinkedBlockingQueue<Object[]> won = new LinkedBlockingQueue<>(); // {rank, connection or null}
         final AtomicBoolean decided = new AtomicBoolean(); // once set, a late result closes itself
-        Thread tt = null, ut = null;
-        if (!pairs.isEmpty()) {
-            tt = new Thread(() -> {
-                Socket s = punchAny(pairs, deadline, stopTcp);
-                synchronized (won) {
-                    if (!decided.get()) { won.add(s != null ? s : "tcp-done"); return; }
-                }
-                if (s != null) closeQuietly(s);
-            }, "pup-sync-punch-tcp");
-            tt.setDaemon(true);
-            tt.start();
-        }
+        final boolean[] running = new boolean[3];
+        final String[] via = {"udp", "punch", "relay"};
+        final RelayLink.Outcome relayOutcome = new RelayLink.Outcome();
         if (!socks.isEmpty()) {
             final byte[] k = key.clone();
-            ut = new Thread(() -> {
-                UdpLink.Conn c = UdpLink.punch(socks, targets, k, deadline, stopUdp, random);
-                SyncCrypto.wipe(k);
-                synchronized (won) {
-                    if (!decided.get()) { won.add(c != null ? c : "udp-done"); return; }
-                }
-                if (c != null) c.close();
-            }, "pup-sync-punch-udp");
-            ut.setDaemon(true);
-            ut.start();
+            running[0] = race(0, won, decided, () -> {
+                try { return UdpLink.punch(socks, targets, k, deadline, stops[0], random); } finally { SyncCrypto.wipe(k); }
+            });
         }
-        boolean tcpDone = tt == null, udpDone = ut == null;
-        Socket tcp = null;
-        UdpLink.Conn udp = null;
+        if (!pairs.isEmpty()) running[1] = race(1, won, decided, () -> punchAny(pairs, deadline, stops[1]));
+        if (!relays.isEmpty()) {
+            final byte[] token;
+            try { token = RelayLink.token(key); } catch (java.security.GeneralSecurityException e) { return null; }
+            running[2] = race(2, won, decided, () -> RelayLink.meetAny(relayTargets(relays), token, relayPhone, deadline, stops[2], relayOutcome));
+        }
+        Object[] best = new Object[3];
         long graceUntil = 0;
         try {
-            while (udp == null) {
+            while (true) {
+                int b = bestRank(best);
+                if (b == 0) break;
                 long now = System.currentTimeMillis();
-                if (tcp != null && (udpDone || now >= graceUntil)) break;
-                if (tcp == null && tcpDone && udpDone) break;
-                long wait = (tcp != null ? graceUntil : deadline + 2000) - now;
+                boolean betterRunning = false;
+                for (int r = 0; r < (b < 0 ? 3 : b); r++) betterRunning |= running[r];
+                if (!betterRunning) break;
+                long wait = (b >= 0 ? graceUntil : deadline + 2000) - now;
                 if (wait <= 0) break;
-                Object o = won.poll(wait, TimeUnit.MILLISECONDS);
-                if (o instanceof UdpLink.Conn) udp = (UdpLink.Conn) o;
-                else if (o instanceof Socket) { tcp = (Socket) o; tcpDone = true; graceUntil = System.currentTimeMillis() + UDP_GRACE_MS; }
-                else if ("tcp-done".equals(o)) tcpDone = true;
-                else if ("udp-done".equals(o)) udpDone = true;
+                Object[] o = won.poll(wait, TimeUnit.MILLISECONDS);
+                if (o == null) continue;
+                int rank = (Integer) o[0];
+                running[rank] = false;
+                if (o[1] != null) { best[rank] = o[1]; if (graceUntil == 0) graceUntil = System.currentTimeMillis() + UDP_GRACE_MS; }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        stopTcp.set(true);
-        stopUdp.set(true);
-        // Don't wait for the other try to wind down (a TCP punch can take seconds to give up): whatever it still finds
-        // closes itself. One that finished just as we stopped is taken, or closed.
-        Object o;
+        for (AtomicBoolean st : stops) st.set(true);
+        // Don't wait for the other tries to wind down (a TCP punch can take seconds to give up): whatever they still
+        // find closes itself. One that finished just as we stopped is taken, or closed.
         synchronized (won) {
             decided.set(true);
+            Object[] o;
             while ((o = won.poll()) != null) {
-                if (o instanceof UdpLink.Conn) { if (udp == null) udp = (UdpLink.Conn) o; else ((UdpLink.Conn) o).close(); }
-                else if (o instanceof Socket) { if (tcp == null) tcp = (Socket) o; else closeQuietly((Socket) o); }
+                int rank = (Integer) o[0];
+                if (o[1] == null) continue;
+                if (best[rank] == null) best[rank] = o[1]; else closeConnection(o[1]);
             }
         }
-        if (udp != null) {
-            if (tcp != null) closeQuietly(tcp);
-            if (com.puptracker.app.BuildConfig.DEBUG) Log.d(TAG, "met over UDP at " + udp.remoteHost());
-            return new Punched(Pipe.of(udp), "udp");
+        if (!relays.isEmpty()) relayState = relayOutcome.reached ? (best[2] != null ? "ok" : "alone") : "unreachable";
+        int b = bestRank(best);
+        for (int r = 0; r < 3; r++) if (r != b && best[r] != null) closeConnection(best[r]);
+        if (b < 0) return null;
+        if (com.puptracker.app.BuildConfig.DEBUG) Log.d(TAG, "met over " + via[b]);
+        return new Punched(best[b] instanceof UdpLink.Conn ? Pipe.of((UdpLink.Conn) best[b]) : Pipe.of((Socket) best[b]), via[b]);
+    }
+
+    /** One way of meeting, on its own thread. Its result goes to {@code won}, or closes itself once it's too late. */
+    private static boolean race(final int rank, final LinkedBlockingQueue<Object[]> won, final AtomicBoolean decided, final java.util.concurrent.Callable<Object> attempt) {
+        Thread t = new Thread(() -> {
+            Object c = null;
+            try { c = attempt.call(); } catch (Exception e) { /* didn't meet */ }
+            synchronized (won) {
+                if (!decided.get()) { won.add(new Object[]{rank, c}); return; }
+            }
+            if (c != null) closeConnection(c);
+        }, "pup-sync-meet-" + rank);
+        t.setDaemon(true);
+        t.start();
+        return true;
+    }
+
+    private static int bestRank(Object[] best) {
+        for (int r = 0; r < best.length; r++) if (best[r] != null) return r;
+        return -1;
+    }
+
+    private static void closeConnection(Object c) {
+        if (c instanceof UdpLink.Conn) ((UdpLink.Conn) c).close();
+        else if (c instanceof Socket) closeQuietly((Socket) c);
+    }
+
+    // ----------------------------------------------------------------- relay computer (see RelayLink)
+
+    /** The relays set on this phone ("host:port"), in the order they were entered. */
+    private List<String> myRelays() {
+        List<String> out = new ArrayList<>();
+        for (String r : prefs().getString("relays", "").split("\n")) {
+            String a = RemoteLink.relayAddress(r);
+            if (a != null && !out.contains(a) && out.size() < RemoteLink.MAX_RELAYS) out.add(a);
         }
-        if (tcp != null) {
-            if (com.puptracker.app.BuildConfig.DEBUG) Log.d(TAG, "met over the TCP punch");
-            return new Punched(Pipe.of(tcp), "punch");
+        return out;
+    }
+
+    /** The relays to meet a partner at: this phone's and the ones the partner told us about. */
+    private List<String> relaysFor(RemoteLink.Info peer) {
+        List<String> out = myRelays();
+        if (peer != null) for (String r : peer.relays) if (!out.contains(r) && out.size() < 2 * RemoteLink.MAX_RELAYS) out.add(r);
+        return out;
+    }
+
+    /** Where to connect for each relay: its IPv6 and IPv4 address (a host name is looked up here). */
+    private static List<InetSocketAddress> relayTargets(List<String> relays) {
+        List<InetSocketAddress> out = new ArrayList<>();
+        for (String r : relays) {
+            String[] hp = RemoteLink.parseEndpoint(r, RelayLink.DEFAULT_PORT);
+            if (hp == null) continue;
+            int port = Integer.parseInt(hp[1]);
+            InetAddress literal = RemoteLink.literal(hp[0]);
+            if (literal != null) { out.add(new InetSocketAddress(literal, port)); continue; }
+            try {
+                boolean v4 = false, v6 = false;
+                for (InetAddress a : InetAddress.getAllByName(hp[0])) {
+                    if (a.isAnyLocalAddress() || a.isMulticastAddress()) continue;
+                    boolean six = a instanceof Inet6Address;
+                    if (six ? v6 : v4) continue;
+                    if (six) v6 = true; else v4 = true;
+                    out.add(new InetSocketAddress(a, port));
+                }
+            } catch (IOException ignored) { /* can't look it up right now */ }
         }
-        return null;
+        return out;
+    }
+
+    /** Set this phone's relay computers (one per line or separated by commas; "" clears them). Returns an error or "". */
+    public String setRelays(String text) {
+        List<String> out = new ArrayList<>();
+        for (String part : (text == null ? "" : text).split("[\\s,]+")) {
+            if (part.isEmpty()) continue;
+            String a = RemoteLink.relayAddress(part);
+            if (a == null) return "\"" + (part.length() > 60 ? part.substring(0, 60) + "…" : part) + "\" isn't an address. Use one like [2001:db8::5]:" + RelayLink.DEFAULT_PORT + ", 203.0.113.5:" + RelayLink.DEFAULT_PORT + " or home.example.net.";
+            if (!out.contains(a)) out.add(a);
+        }
+        if (out.size() > RemoteLink.MAX_RELAYS) return "Up to " + RemoteLink.MAX_RELAYS + " relays.";
+        prefs().edit().putString("relays", android.text.TextUtils.join("\n", out)).apply();
+        relayState = "";
+        lastSentInfo.clear();
+        synchronized (this) { if (remoteOn() && isListening()) startRemote(); }
+        return "";
+    }
+
+    /** Check that each relay answers. Reports "relayCheck" { ok, relay, ms | error } per relay. */
+    public void checkRelays() {
+        final List<String> relays = myRelays();
+        handlers.execute(() -> {
+            if (relays.isEmpty()) { emit("relayCheck", "ok", "false", "error", "Add a relay address first."); return; }
+            for (String r : relays) {
+                String err = null;
+                long best = -1;
+                List<InetSocketAddress> ts = relayTargets(Collections.singletonList(r));
+                if (ts.isEmpty()) err = "Couldn't look up " + r + ".";
+                for (InetSocketAddress t : ts) {
+                    try { long ms = RelayLink.check(t, 6000); if (best < 0 || ms < best) best = ms; }
+                    catch (IOException e) {
+                        boolean myV6 = false;
+                        for (String h : myAddresses()) myV6 |= h.indexOf(':') >= 0;
+                        if (err == null) err = t.getAddress() instanceof Inet6Address && !myV6
+                                ? "This phone has no IPv6 on this network, so it can't reach " + r + "."
+                                : "No answer from " + r + ". Is the relay computer on, with the relay running, and reachable from the internet?";
+                    }
+                }
+                if (best >= 0) emit("relayCheck", "ok", "true", "relay", r, "ms", String.valueOf(best));
+                else emit("relayCheck", "ok", "false", "relay", r, "error", err);
+            }
+        });
     }
 
     /** The partner's internet addresses at this pairing's UDP port, if the partner speaks UDP (2.3 and newer). */
@@ -1554,11 +1664,11 @@ public final class LanSync {
     private boolean forcedPunch() { return !"auto".equals(punchMode); }
 
     /**
-     * Debug builds only: "udp", "tcp" or "both" skip every direct route and meet in a slot over that; "auto" is normal
-     * (direct first, then both).
+     * Debug builds only: "udp", "tcp", "relay" or "both" (every way) skip every direct route and meet in a slot over
+     * that; "auto" is normal (direct first, then every way).
      */
     public void setPunchMode(String mode) {
-        if (allowLoopback && ("udp".equals(mode) || "tcp".equals(mode) || "both".equals(mode) || "auto".equals(mode))) punchMode = mode;
+        if (allowLoopback && ("udp".equals(mode) || "tcp".equals(mode) || "both".equals(mode) || "relay".equals(mode) || "auto".equals(mode))) punchMode = mode;
     }
 
     /** At most 30 connections a minute from the internet, two at a time. */
@@ -1614,9 +1724,12 @@ public final class LanSync {
         RemoteLink.Info peer = peerInfo(id);
         boolean myV6 = false;
         for (String h : myAddresses()) if (h.indexOf(':') >= 0) myV6 = true;
+        List<String> relays = relaysFor(peer);
+        if (!relays.isEmpty() && "unreachable".equals(relayState)) return "Couldn't reach the relay (" + android.text.TextUtils.join(", ", relays) + "). Check that the relay computer is on with the relay running. Settings → Relay computer → Check tells you more.";
+        if (!relays.isEmpty() && "alone".equals(relayState)) return "This phone reached the relay, but your partner's phone didn't come. Their app needs Pup Tracker 2.4 or newer with internet sync on, and to be open (or Live notifications on). If they've never synced with this relay set, send them your connection code.";
         if (peer == null || peer.isEmpty()) return "This phone doesn't know an internet address for your partner yet. Sync once on the same Wi-Fi with internet sync on for both of you, or paste their connection code.";
         if (!peer.endpoint.isEmpty()) return "Couldn't reach " + peer.endpoint + ". Check the port forwarding on that router, and that your partner's app is open with internet sync on.";
-        if (!myV6) return "This phone has no IPv6 internet address on this network, and your partner hasn't set a public address. Try another network (many mobile networks have IPv6), or set up port forwarding on one router.";
+        if (!myV6) return "This phone has no IPv6 internet address on this network, and your partner hasn't set a public address. Try another network (many mobile networks have IPv6), or use a relay computer (Settings → Stay in sync when apart → Relay computer).";
         return "Couldn't reach your partner's phone. Their app needs to be open (or Live notifications on) with internet sync on. If either of you changed networks, send a fresh connection code. Some networks block direct connections.";
     }
 
@@ -1673,7 +1786,7 @@ public final class LanSync {
             RemoteLink.Info mine = myInfo();
             if (mine.isEmpty()) {
                 if (activePairingCode() == null) stopServer();
-                r.put("error", "This phone has no internet address your partner could reach (no IPv6 on this network). Ask your partner to make the invite instead, try another network, or pair on the same Wi-Fi or a phone hotspot.");
+                r.put("error", "This phone has no internet address your partner could reach (no IPv6 on this network). Add a relay computer below, ask your partner to make the invite instead, try another network, or pair on the same Wi-Fi or a phone hotspot.");
                 return r.toString();
             }
             invite = RemotePair.Invite.create(RemoteLink.format(mine), System.currentTimeMillis(), random);
@@ -1745,9 +1858,15 @@ public final class LanSync {
         emit("remotePairState", "stage", "connecting");
         if (tryJoinDirect(inv) || joining != inv) return;
         RemoteLink.Info host = RemoteLink.parse(inv.info, remoteTestMode);
-        if (punchPairs(host).isEmpty()) {
+        if (host != null && !host.relays.isEmpty()) {
+            // The inviting phone goes to its relay every half minute: meet it there, no reply needed.
+            emit("remotePairState", "stage", "relay");
+            startPairThread();
+            return;
+        }
+        if (punchPairs(host).isEmpty() && myRelays().isEmpty()) {
             joining = null;
-            emit("pairResult", "ok", false, "error", "Couldn't reach your partner's phone, and this phone has no IPv6 address to meet it with. Try another network (many mobile networks have IPv6), or pair on the same Wi-Fi or a phone hotspot.");
+            emit("pairResult", "ok", false, "error", "Couldn't reach your partner's phone, and this phone has no IPv6 address to meet it with. Try another network (many mobile networks have IPv6), add a relay computer, or pair on the same Wi-Fi or a phone hotspot.");
             return;
         }
         try {
@@ -1765,6 +1884,7 @@ public final class LanSync {
 
     /** Connect straight to the inviting phone. True when this pairing finished (paired, or stopped for good). */
     private boolean tryJoinDirect(RemotePair.Invite inv) {
+        if (forcedPunch()) return false; // debug: meet in a slot only
         for (InetSocketAddress t : directTargets(RemoteLink.parse(inv.info, remoteTestMode))) {
             if (joining != inv) return true;
             Socket s = new Socket();
@@ -2184,8 +2304,9 @@ public final class LanSync {
             peer = RemoteLink.parse(join.info, remoteTestMode);
         } else {
             String reply = inviteReplyInfo;
-            if (reply == null) return; // waiting for the partner to connect directly, or for their reply
-            peer = RemoteLink.parse(reply, remoteTestMode);
+            // Without a reply: wait for the partner to connect directly, and meet them at our relay if we have one.
+            if (reply == null && myRelays().isEmpty()) return;
+            peer = reply == null ? null : RemoteLink.parse(reply, remoteTestMode);
         }
         RemotePair.Invite inv = join != null ? join : hosting;
         Punched met = punchBoth(peer, inv.secret, deadline);

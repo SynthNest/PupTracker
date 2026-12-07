@@ -14,8 +14,8 @@ android {
         applicationId 'com.puptracker.app'
         minSdk 23
         targetSdk 35
-        versionCode 21
-        versionName '2.3.0'
+        versionCode 22
+        versionName '2.4.0'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 
@@ -47,6 +47,9 @@ android {
     }
 
     testOptions { unitTests.returnDefaultValues = false }
+
+    // The relay program (relay/, runs on a computer, not in the app) is tested together with the app's side of it.
+    sourceSets { test { java.srcDir '../relay/src' } }
 
     lint {
         abortOnError true

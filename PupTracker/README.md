@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v2.3.0)
+# Pup Tracker — Android (v2.4.0)
 
 A puppy-themed routine tracker for one person, two partners, or several. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Paired phones sync directly
@@ -196,7 +196,10 @@ For when you're not together. Both phones need version 1.11 or newer and the app
 
 If phone B can't reach phone A directly, B shows a **reply** to send back; A pastes it, and both phones then try to
 reach each other every half minute. The same limits as internet sync apply (see below): at least one phone needs IPv6
-or a forwarded port.
+or a forwarded port, or one of you needs a [relay computer](#relay-computer-optional-24).
+
+With a relay computer, the phone that has it should make the invite (its address is under **🖥️ Relay computer** on
+the **We're apart** screen). The joining phone then meets it at the relay within half a minute, with no reply to send.
 
 Why the number: the invite travels through a messenger, which could read it. The phones agree on a new key with a fresh
 key exchange (P-256 ECDH) that never travels, and the number is taken from that exchange. Someone who copied the
@@ -221,12 +224,11 @@ tried first, so nothing changes at home. Connection codes, Test connection and t
    from your partner**.
 4. **Test connection** says whether the partner can be reached and how.
 
-What it can't do: when neither phone has IPv6 (some older mobile networks put many customers behind one shared IPv4
-address), two phones can't reach each other without a server in the middle, and Pup Tracker doesn't use servers. The
-UDP punch can't change that either: on those networks each phone doesn't even know its own outside address, and
-finding it out takes a server.
-Then sync when you're back on the same Wi-Fi, or set up port forwarding on one router and enter that address under
-**This phone's public address**.
+What it can't do on its own: when neither phone has IPv6 (some older mobile networks put many customers behind one
+shared IPv4 address), two phones can't reach each other without a third machine in the middle. The UDP punch can't
+change that either: on those networks each phone doesn't even know its own outside address. Then use a **relay
+computer** of your own (below), sync when you're back on the same Wi-Fi, or set up port forwarding on one router and
+enter that address under **This phone's public address**.
 
 **Staying in sync while apart:** a phone answers only while Pup Tracker is on screen, unless **Live notifications**
 is on. So turn Live notifications on on both phones (the app offers it after pairing from far away, and the internet
@@ -245,7 +247,29 @@ invite is open, the invite's secret; five wrong tries cancel the invite). Over U
 packets signed with the pairing key, and every packet of the stream carries a signature from a key made fresh for that
 meeting, so nothing can be slipped in or replayed. Each pairing meets on its own UDP port, worked out from its key. Connections are rate limited, and
 everything is encrypted with that key as on Wi-Fi. Pairing over the internet always needs the number check above.
-Unlinking deletes the key and the stored addresses.
+Unlinking deletes the key and the stored addresses (a relay address you entered stays, since it's yours).
+
+## Relay computer (optional, 2.4)
+For when the phones can't reach each other any other way. One of you leaves a computer on at home running the Pup
+Tracker relay (`relay/`, plain Java, no libraries: see [relay/README.md](relay/README.md) for setting it up, including
+the router). It isn't a cloud service: it's your own computer, and it only passes along data that's encrypted with your
+pairing key, which it never has.
+
+- Settings → **🌐 Stay in sync when apart** → **🖥️ Relay computer**: enter its address (for example
+  `[2001:db8::5]:48400`), **Save**, then **Check relay**. Then **Send my connection code**, so the other phone learns
+  it too (it also learns it at the next sync). Up to 3 relays.
+- In each meeting slot (every half minute while the app is open; every 2 or 6 minutes in the background with Live
+  notifications), both phones also go to the relay, alongside the UDP and TCP punch. The most direct way that gets
+  through wins (UDP, then the TCP punch, then the relay), so a relay only carries a sync when nothing else works.
+  Route label: "the internet (through your relay computer)".
+- Pairing from far away works through it too (see above).
+- Test connection says when the relay couldn't be reached, or when it was reached but the partner's phone didn't come.
+
+What the relay sees: the phones' IP addresses, when they meet and how much they send; not the key or anything inside the
+sync, and it can't change what they send without that being caught. Each pair meets there under a token made from its
+key (or the invite's secret), which can't be turned back into the key. Both phones then knock with the key exactly as
+after a firewall punch, so a stranger who copied the token gets nowhere. The relay has limits so strangers can't tie
+it up, and keeps no log of addresses.
 
 ## Requirements and limitations
 - Android 6.0 (API 23) or newer, with an up-to-date **Android System WebView** (Chrome 80 or newer recommended). If the WebView is too old, the app shows a message asking you to update it.

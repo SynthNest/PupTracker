@@ -2154,7 +2154,7 @@
   function renderTogether() {
     // Keep what's typed in the pairing fields, and which boxes are open, when the card redraws.
     const kept = {}, open = {};
-    ["invite-text", "invite-reply", "invite-endpoint", "pair-role", "join-host", "join-code"].forEach((id) => { const el = document.getElementById(id); if (el) kept[id] = el.value; });
+    ["invite-text", "invite-reply", "invite-endpoint", "far-relay", "pair-role", "join-host", "join-code"].forEach((id) => { const el = document.getElementById(id); if (el) kept[id] = el.value; });
     ["add-partner", "join-box", "nearby-help"].forEach((id) => { const el = document.getElementById(id); if (el) open[id] = el.open; });
     renderTogetherBody();
     Object.keys(kept).forEach((id) => { const el = document.getElementById(id); if (el) el.value = kept[id]; });
@@ -2278,6 +2278,8 @@
       <button class="secondary" id="nearby-cancel">Cancel</button>`;
   }
 
+  function relayList() { const r = remoteInfo(); return (r && r.relays) || []; }
+
   /** "We're apart": make an invite, or paste one. */
   function farHtml() {
     return `<p><strong>🌐 Pairing from far away</strong></p>
@@ -2291,6 +2293,11 @@
       <label for="invite-text">Got an invite? Paste it here</label>
       <div class="row"><input id="invite-text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="PUPI1.…"><button class="primary small" id="invite-join">Join</button></div>
       <p class="field-error" id="far-error" role="alert"></p>
+      <details class="join-box" ${relayList().length ? "open" : ""}><summary class="muted tiny">🖥️ Relay computer (optional)</summary>
+        <p class="muted tiny">If you have a computer at home running the Pup Tracker relay, enter its address. It helps when the phones can't reach each other directly. The phone with the relay should make the invite.</p>
+        <div class="row"><input id="far-relay" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="[2001:db8::5]:48400" value="${esc(relayList().join(", "))}"><button class="secondary small" id="far-relay-check">Check</button></div>
+        <p class="muted tiny" id="far-relay-msg" role="status"></p>
+      </details>
       <details class="join-box"><summary class="muted tiny">This phone's public address (advanced, optional)</summary>
         <p class="muted tiny">Only if you set up port forwarding on your router for this phone. Leave it empty otherwise.</p>
         <input id="invite-endpoint" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="home.example.net:47391">
@@ -2407,7 +2414,7 @@
 
   // ------------------------------------------------------------ internet sync (optional: "Stay in sync when apart")
 
-  const ROUTE_LABEL = { wifi: "Wi-Fi", ipv6: "the internet (IPv6, direct)", internet: "the internet (direct)", punch: "the internet (both phones met)", udp: "the internet (both phones met over UDP)" };
+  const ROUTE_LABEL = { wifi: "Wi-Fi", ipv6: "the internet (IPv6, direct)", internet: "the internet (direct)", punch: "the internet (both phones met)", udp: "the internet (both phones met over UDP)", relay: "the internet (through your relay computer)" };
   const remoteTesting = new Set();
 
   function remoteInfo() { return (syncStatus && syncStatus.remote) || null; }
@@ -2431,13 +2438,17 @@
     for (const st of rels) {
       const ps = peerStatus(st.partner.deviceId), pr = ps.remote || {}, name = esc(partnerNameOf(st));
       const known = (pr.peerAddrs || []).length > 0 || !!pr.peerEndpoint;
+      const relayOnly = !known && ((pr.peerRelays || []).length > 0 || (r.relays || []).length > 0);
       let line = known ? `${name}'s phone: addresses known (updated ${esc(fmtWhen(pr.peerInfoAt || Date.now()))}).`
+        : relayOnly ? `${name}'s phone: meets this one at the relay computer.`
         : `${name}'s phone: no internet address yet. Sync once on the same Wi-Fi with this on for both of you, or use their connection code.`;
       if (pr.lastRoute && ps.lastSync) line += ` Last synced over ${esc(ROUTE_LABEL[pr.lastRoute] || pr.lastRoute)}.`;
       if (pr.waiting || remoteTesting.has(ps.deviceId)) line += ` Trying to reach ${name} over the internet…`;
       if (pr.addressChanged) moved.push(name);
       lines.push(several ? `<span class="remote-peer" data-rel="${esc(ps.deviceId)}">${line} <span class="remote-peer-actions"><button class="secondary small" data-remote-share>💌 Send my code</button> <button class="secondary small" data-remote-test ${remoteTesting.has(ps.deviceId) ? "disabled" : ""}>Test</button></span></span>` : line);
     }
+    const relays = r.relays || [];
+    if (relays.length) lines.push(`Relay computer: ${esc(relays.join(", "))}${RELAY_STATE[r.relayState] ? ` (${RELAY_STATE[r.relayState]})` : ""}.`);
     if (r.test) lines.push("Test mode: Wi-Fi is skipped.");
     $("#remote-status").innerHTML = lines.join("<br>");
     $("#remote-share").parentElement.hidden = several;
@@ -2449,8 +2460,29 @@
     if (moved.length) $("#remote-trouble").open = true;
     const ep = $("#remote-endpoint");
     if (document.activeElement !== ep) ep.value = r.endpoint || "";
+    const rl = $("#remote-relay");
+    if (rl && document.activeElement !== rl) rl.value = relays.join(", ");
     $("#remote-port").textContent = String(syncStatus.port || 47391);
     $("#remote-test").disabled = remoteTesting.size > 0;
+  }
+
+  const RELAY_STATE = { ok: "last meeting worked ✓", alone: "reached it, but the other phone didn't come", unreachable: "couldn't reach it last time" };
+
+  /** Save the relay field if it changed. Returns an error message, or "". */
+  function saveRelays(value) {
+    const r = remoteInfo();
+    const now = ((r && r.relays) || []).join(", ");
+    const v = String(value || "").trim();
+    if (v === now) return "";
+    const err = callNative("setRelays", v);
+    if (err) return String(err);
+    refreshSyncStatus();
+    return "";
+  }
+
+  function onRelayCheck(data) {
+    const msg = data.ok ? `✓ ${data.relay} answered (${data.ms} ms).` : String(data.error || "The relay didn't answer.");
+    ["#remote-relay-msg", "#far-relay-msg"].forEach((sel) => { const el = $(sel); if (el) el.textContent = msg; });
   }
 
   function onRemoteTest(data) {
@@ -2497,6 +2529,20 @@
       if (err) { $("#remote-error").textContent = String(err); return; }
       $("#remote-error").textContent = "";
       toast(`Saved. ${many() ? "Your partners' phones learn" : "Your partner's phone learns"} it at the next sync.`); refreshSyncStatus(); syncSoon(true);
+    } else if (id === "remote-relay-save") {
+      const err = saveRelays($("#remote-relay").value);
+      if (err) { $("#remote-relay-msg").textContent = err; return; }
+      const has = !!$("#remote-relay").value.trim();
+      $("#remote-relay-msg").textContent = has ? "Saved. Checking it…" : "Relay removed.";
+      if (has) callNative("checkRelays");
+      syncSoon(true);
+    } else if (id === "remote-relay-check" || id === "far-relay-check") {
+      const field = id === "far-relay-check" ? $("#far-relay") : $("#remote-relay");
+      const msgEl = id === "far-relay-check" ? $("#far-relay-msg") : $("#remote-relay-msg");
+      const err = saveRelays(field ? field.value : "");
+      if (err) { msgEl.textContent = err; return; }
+      msgEl.textContent = "Checking…";
+      callNative("checkRelays");
     } else if (id === "remote-live") {
       turnOnLive();
     } else if (id === "remote-alarms") {
@@ -2578,6 +2624,7 @@
     connecting: "Connecting to your partner's phone…",
     connected: "Connected. Getting the number ready…",
     meeting: "Got their reply. Both phones are trying to reach each other every half minute…",
+    relay: "Meeting your partner's phone at their relay computer. This takes up to half a minute…",
     waiting: "The connection dropped. Still waiting for your partner…",
     retrying: "The connection dropped. Trying again every half minute…",
   };
@@ -2643,6 +2690,10 @@
 
   document.addEventListener("click", (e) => {
     const id = e.target.id;
+    if ((id === "invite-create" || id === "invite-join") && $("#far-relay")) {
+      const err = saveRelays($("#far-relay").value);
+      if (err) { $("#far-error").textContent = err; return; }
+    }
     if (id === "invite-create") {
       const r = nativeJson("createInvite", deviceInfo(), ($("#invite-endpoint") || {}).value || "");
       if (!r || r.error) { $("#far-error").textContent = (r && r.error) || "Couldn't make an invite."; return; }
@@ -3335,6 +3386,9 @@
         break;
       case "remoteTest":
         onRemoteTest(data);
+        break;
+      case "relayCheck":
+        onRelayCheck(data);
         break;
       case "remotePairState":
         remotePairMsg = data.stage === "needReply" ? "" : (REMOTE_STAGE[data.stage] || "");
