@@ -103,6 +103,7 @@ public final class PupRelay {
 
     public void close() {
         closed = true;
+        saveInboxes();
         try { server.close(); } catch (IOException ignored) { }
         synchronized (lock) {
             for (List<Waiting> l : waiting.values()) for (Waiting w : l) closeQuietly(w.s);
@@ -119,7 +120,8 @@ public final class PupRelay {
             boolean ok;
             synchronized (lock) {
                 int n = perAddress.getOrDefault(addr, 0);
-                ok = open.get() < maxConnections && n < maxPerAddress;
+                long[] c = counts(addr, System.currentTimeMillis());
+                ok = open.get() < maxConnections && n < maxPerAddress && ++c[1] <= maxConnectsPerMinute;
                 if (ok) { perAddress.put(addr, n + 1); open.incrementAndGet(); }
             }
             if (!ok) { refuse(s, NO_FULL); continue; }
@@ -325,10 +327,13 @@ public final class PupRelay {
     // owner says it has it. Messages are sealed by the phones with their pairing key: the relay can't read or change
     // them, only hold and pass them on.
     //
-    // phone → relay: "PUPLINE1" | ping minutes(1), then frames: type(1) | length(4) | body
-    //   'S' claims(32 each, ≤16)    these inboxes are mine (replaces the earlier list); kept messages follow
+    // phone → relay: "PUPLINE2" | ping minutes(1), then frames: type(1) | length(4) | body
+    //   'S' (claim(32) | post check(32)) each, ≤16: these inboxes are mine (replaces the earlier list), and only someone
+    //       holding the post pass whose SHA-256 ("PUPPOSTH" | pass) is the post check may leave letters in them (the
+    //       phones make the pass from their pairing key, so strangers can't fill the mailbox); kept messages follow
     //   'W' inboxes(32 each, ≤16)   tell me when these come and go
-    //   'M' inbox(32) | keep(1) | slot(1) | sealed message      → 'K' status (1 handed over now, 2 kept, 3 both, 0 no)
+    //   'M' inbox(32) | post pass(32) | keep(1) | slot(1) | sealed message → 'K' status (1 handed over now, 2 kept, 3 both,
+    //       0 no). A wrong pass, or an inbox nobody has claimed yet, gets 'K' 0 and the line is closed.
     //   'A' message id(8)           I have it: forget it
     //   'q' answer to a ping;  'p' a ping from the phone (answered with 'q')
     // relay → phone: 'H' version(1) once, 'D' inbox | id(8) | slot(1) | sealed message, 'P' inbox | present(1),
@@ -336,7 +341,9 @@ public final class PupRelay {
     // A kept message replaces the one kept before in the same inbox and slot (each holds a phone's whole shared
     // state, so only the newest matters).
 
-    public static final byte[] LINE_MAGIC = "PUPLINE1".getBytes(StandardCharsets.US_ASCII);
+    public static final byte[] LINE_MAGIC = "PUPLINE2".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] POST_LABEL = "PUPPOSTH".getBytes(StandardCharsets.US_ASCII);
+    static final int POST_HEAD = 32 + 32 + 2;
     public static final int MAX_MESSAGE = 9 << 20;
     public static final int MAX_INTEREST = 16;
     public static final int KEEP = 1, NOW = 1, KEPT = 2;
@@ -347,6 +354,13 @@ public final class PupRelay {
     public long maxStoredPerAddress = 64L << 20;
     public long keepMs = 30L * 24 * 3600 * 1000;
     public int maxPostsPerMinute = 60;
+    public int maxLinesPerAddress = 10;
+    public int maxConnectsPerMinute = 60;            // new connections from one address
+    public int maxNewInboxesPerHour = 64;            // inboxes one address may register
+    public int maxInboxes = 20_000;
+    public long inboxKeepMs = 90L * 24 * 3600 * 1000; // an inbox nobody claimed for this long is forgotten
+    public long maxInFlightBytes = 96L << 20;         // letters being read at once, all lines together
+    public int claimWithinMs = 30_000;                // a line that doesn't say whose it is by then is closed
 
     private final Map<String, Line> owners = new HashMap<>();          // inbox → the line that claimed it, guarded by lock
     private final Map<String, java.util.Set<Line>> watchers = new HashMap<>(); // inbox → lines watching, guarded by lock
@@ -355,6 +369,17 @@ public final class PupRelay {
     private long keptBytes;                                            // guarded by lock
     private long lastKeptAt;                                           // guarded by lock
     private File dataDir;                                              // null: kept in memory only
+    private final Map<String, Inbox> inboxes = new java.util.LinkedHashMap<>(); // registered inboxes, guarded by lock
+    private boolean inboxesChanged;                                    // guarded by lock
+    private final Map<String, long[]> addressCounts = new HashMap<>(); // addr → {minute, connects, hour, new inboxes}, guarded by lock
+    private final AtomicLong inFlight = new AtomicLong();
+
+    /** An inbox a phone has claimed: who may post to it (by the hash of the pair's post pass) and when it was last seen. */
+    private static final class Inbox {
+        final byte[] postCheck;
+        long seen;
+        Inbox(byte[] postCheck, long seen) { this.postCheck = postCheck; this.seen = seen; }
+    }
 
     private static final class Kept {
         final String inbox, from;
@@ -412,6 +437,13 @@ public final class PupRelay {
                 closeQuietly(s);
             }
         }
+        /** Wait (a little) until everything queued has gone out, before the line is closed. */
+        void drain(long ms) {
+            long until = System.currentTimeMillis() + ms;
+            while (queued.get() > 0 && !s.isClosed() && System.currentTimeMillis() < until) {
+                try { Thread.sleep(10); } catch (InterruptedException e) { return; }
+            }
+        }
         void sendQuietly(int type, byte[]... parts) { try { send(type, parts); } catch (IOException e) { closeQuietly(s); } }
     }
 
@@ -420,6 +452,7 @@ public final class PupRelay {
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("can't make " + dir);
         dataDir = dir;
         long now = System.currentTimeMillis();
+        loadInboxes();
         File[] files = dir.listFiles((d, n) -> n.endsWith(".msg"));
         if (files == null) return this;
         synchronized (lock) {
@@ -427,7 +460,7 @@ public final class PupRelay {
                 try {
                     byte[] all = java.nio.file.Files.readAllBytes(f.toPath());
                     String name = f.getName();
-                    if (all.length < 16 + 1 || !name.matches("^[0-9a-f]{64}-[0-9]\\.msg$")) { f.delete(); continue; }
+                    if (all.length < 16 + 1 || !name.matches("^[0-9a-f]{64}-[0-9](-[0-9a-f]{16})?\\.msg$")) { f.delete(); continue; }
                     long at = 0;
                     for (int i = 8; i < 16; i++) at = (at << 8) | (all[i] & 0xff);
                     int fromLen = all[16] & 0xff;
@@ -437,6 +470,12 @@ public final class PupRelay {
                     Kept k = new Kept(name.substring(0, 64), name.charAt(65) - '0', java.util.Arrays.copyOf(all, 8), at, from, blob);
                     k.blob = null;
                     k.file = f;
+                    Kept other = kept.get(k.inbox + "|" + k.slot);
+                    if (other != null) { // two for one slot (a crash between writing and removing): keep the newer
+                        if (other.at >= k.at) { f.delete(); continue; }
+                        keptBytes -= other.size;
+                        other.file.delete();
+                    }
                     kept.put(k.inbox + "|" + k.slot, k);
                     keptBytes += k.size;
                     lastKeptAt = Math.max(lastKeptAt, at);
@@ -447,6 +486,55 @@ public final class PupRelay {
     }
 
     public int keptMessages() { synchronized (lock) { return kept.size(); } }
+    public int knownInboxes() { synchronized (lock) { return inboxes.size(); } }
+
+    private void evictOldestInbox() { // call under lock
+        String oldest = null;
+        long at = Long.MAX_VALUE;
+        for (Map.Entry<String, Inbox> e : inboxes.entrySet()) if (e.getValue().seen < at && !owners.containsKey(e.getKey())) { at = e.getValue().seen; oldest = e.getKey(); }
+        if (oldest == null) oldest = inboxes.keySet().iterator().next();
+        inboxes.remove(oldest);
+        inboxesChanged = true;
+    }
+
+    /** Registered inboxes (inbox, post check, last seen), so letters can be posted for a phone after a restart. */
+    private void loadInboxes() {
+        File f = new File(dataDir, "inboxes.txt");
+        if (!f.isFile()) return;
+        long now = System.currentTimeMillis();
+        try {
+            for (String l : java.nio.file.Files.readAllLines(f.toPath(), StandardCharsets.US_ASCII)) {
+                String[] p = l.trim().split(" ");
+                if (p.length != 3 || !p[0].matches("^[0-9a-f]{64}$") || !p[1].matches("^[0-9a-f]{64}$")) continue;
+                long seen;
+                try { seen = Long.parseLong(p[2]); } catch (NumberFormatException e) { continue; }
+                if (now - seen > inboxKeepMs) continue;
+                synchronized (lock) { if (inboxes.size() < maxInboxes) inboxes.put(p[0], new Inbox(unhex(p[1]), seen)); }
+            }
+        } catch (IOException e) { /* start without them: phones register again when they connect */ }
+    }
+
+    private void saveInboxes() {
+        if (dataDir == null) return;
+        StringBuilder sb = new StringBuilder();
+        long now = System.currentTimeMillis();
+        synchronized (lock) {
+            if (!inboxesChanged) return;
+            inboxesChanged = false;
+            for (Iterator<Map.Entry<String, Inbox>> it = inboxes.entrySet().iterator(); it.hasNext(); ) {
+                Map.Entry<String, Inbox> e = it.next();
+                if (now - e.getValue().seen > inboxKeepMs && !owners.containsKey(e.getKey())) { it.remove(); continue; }
+                sb.append(e.getKey()).append(' ').append(hex(e.getValue().postCheck, 0, 32)).append(' ').append(e.getValue().seen).append('\n');
+            }
+        }
+        File f = new File(dataDir, "inboxes.txt"), tmp = new File(dataDir, "inboxes.tmp");
+        try {
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(tmp)) { o.write(sb.toString().getBytes(StandardCharsets.US_ASCII)); o.getFD().sync(); }
+            java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            synchronized (lock) { inboxesChanged = true; }
+        }
+    }
     public int lines() { synchronized (lock) { return lines.size(); } }
 
     private void handleLine(Socket s, InputStream in) throws IOException {
@@ -457,26 +545,37 @@ public final class PupRelay {
         int minutes = Math.max(1, Math.min(30, rest[rest.length - 1] & 0xff));
         Line line = new Line(s, s.getInetAddress().getHostAddress(), minutes * 60_000L);
         synchronized (lock) {
-            if (lines.size() >= maxLines) { refuse(s, NO_FULL); return; }
+            int fromHere = 0;
+            for (Line l : lines) if (l.addr.equals(line.addr)) fromHere++;
+            if (lines.size() >= maxLines || fromHere >= maxLinesPerAddress) { refuse(s, NO_FULL); return; }
             lines.add(line);
         }
         ensurePinger();
         try {
-            s.setSoTimeout((int) Math.min(Integer.MAX_VALUE, line.pingMs + 150_000));
-            line.send('H', new byte[]{1});
+            s.setSoTimeout(claimWithinMs); // until it says whose it is
+            line.send('H', new byte[]{2});
             java.io.DataInputStream d = new java.io.DataInputStream(in);
+            boolean claimed = false;
             while (!closed) {
                 int type = d.read();
                 if (type < 0) return;
                 int len = d.readInt();
-                if (len < 0 || len > MAX_MESSAGE + 64) return;
+                if (type == 'M') {
+                    if (!claimed || len < POST_HEAD + 16 || len > POST_HEAD + MAX_MESSAGE) return;
+                    if (!takePost(line, d, len)) return;
+                    continue;
+                }
+                if (len < 0 || len > MAX_INTEREST * 64) return; // nothing else is big: never allocate much for a stranger
                 byte[] body = new byte[len];
                 d.readFully(body);
                 line.lastHeard = System.currentTimeMillis();
                 switch (type) {
-                    case 'S': if (len % 32 != 0 || len / 32 > MAX_INTEREST) return; claim(line, body); break;
-                    case 'W': if (len % 32 != 0 || len / 32 > MAX_INTEREST) return; watch(line, body); break;
-                    case 'M': if (len < 34) return; line.send('K', new byte[]{(byte) post(line, body)}); break;
+                    case 'S':
+                        if (len % 64 != 0 || len / 64 > MAX_INTEREST) return;
+                        claim(line, body);
+                        if (!claimed) { claimed = true; s.setSoTimeout((int) Math.min(Integer.MAX_VALUE, line.pingMs + 150_000)); }
+                        break;
+                    case 'W': if (!claimed || len % 32 != 0 || len / 32 > MAX_INTEREST) return; watch(line, body); break;
                     case 'A': if (len != 8) return; forget(line, body); break;
                     case 'p': line.send('q'); break;
                     case 'q': break;
@@ -488,12 +587,88 @@ public final class PupRelay {
         }
     }
 
+    /**
+     * A letter: the head first (inbox, pass, keep, slot), checked before the rest is read, so only phones holding the
+     * pair's pass can make the relay take (and keep) anything. False closes the line.
+     */
+    private boolean takePost(Line line, java.io.DataInputStream d, int len) throws IOException {
+        byte[] head = new byte[POST_HEAD];
+        d.readFully(head);
+        line.lastHeard = System.currentTimeMillis();
+        String inbox = hex(head, 0, 32);
+        byte[] check = postCheck(java.util.Arrays.copyOfRange(head, 32, 64));
+        boolean ok;
+        synchronized (lock) {
+            Inbox in = inboxes.get(inbox);
+            ok = in != null && java.security.MessageDigest.isEqual(in.postCheck, check);
+        }
+        int size = len - POST_HEAD;
+        if (!ok || inFlight.addAndGet(size) > maxInFlightBytes) {
+            if (ok) inFlight.addAndGet(-size);
+            line.send('K', new byte[]{0});
+            line.drain(2000); // the phone hears "no" before the line closes
+            return false;
+        }
+        byte[] blob;
+        try {
+            blob = new byte[size];
+            d.readFully(blob);
+        } catch (IOException | OutOfMemoryError e) {
+            inFlight.addAndGet(-size);
+            return false;
+        }
+        try {
+            line.lastHeard = System.currentTimeMillis();
+            line.send('K', new byte[]{(byte) post(line, inbox, (head[64] & KEEP) != 0, head[65], blob)});
+            return true;
+        } finally {
+            inFlight.addAndGet(-size);
+        }
+    }
+
+    static byte[] postCheck(byte[] pass) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            md.update(POST_LABEL);
+            return md.digest(pass);
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
+    /** {minute, connects this minute, hour, new inboxes this hour} for an address (call under lock). */
+    private long[] counts(String addr, long now) {
+        long[] c = addressCounts.get(addr);
+        if (c == null) {
+            if (addressCounts.size() > 10_000) addressCounts.clear();
+            c = new long[4];
+            addressCounts.put(addr, c);
+        }
+        if (c[0] != now / 60_000) { c[0] = now / 60_000; c[1] = 0; }
+        if (c[2] != now / 3_600_000) { c[2] = now / 3_600_000; c[3] = 0; }
+        return c;
+    }
+
     private void claim(Line line, byte[] body) throws IOException {
         java.util.Set<String> now = new java.util.HashSet<>();
-        for (int i = 0; i < body.length; i += 32) now.add(inboxOf(java.util.Arrays.copyOfRange(body, i, i + 32)));
         List<Kept> deliver = new ArrayList<>();
         List<Object[]> tell = new ArrayList<>(); // {watcher line, inbox, present}
+        long t0 = System.currentTimeMillis();
         synchronized (lock) {
+            long[] c = counts(line.addr, t0);
+            for (int i = 0; i < body.length; i += 64) {
+                String inbox = inboxOf(java.util.Arrays.copyOfRange(body, i, i + 32));
+                byte[] check = java.util.Arrays.copyOfRange(body, i + 32, i + 64);
+                Inbox known = inboxes.get(inbox);
+                if (known == null) {
+                    if (++c[3] > maxNewInboxesPerHour) continue; // a stranger making up inboxes: not this one
+                    while (inboxes.size() >= maxInboxes) evictOldestInbox();
+                    inboxes.put(inbox, new Inbox(check, t0));
+                    inboxesChanged = true;
+                } else {
+                    if (!java.security.MessageDigest.isEqual(known.postCheck, check)) { inboxes.put(inbox, new Inbox(check, t0)); inboxesChanged = true; }
+                    else { if (t0 - known.seen > 3_600_000) inboxesChanged = true; known.seen = t0; }
+                }
+                now.add(inbox);
+            }
             for (String old : line.mine) if (!now.contains(old) && owners.get(old) == line) { owners.remove(old); presence(old, false, tell); }
             line.mine.clear();
             line.mine.addAll(now);
@@ -534,44 +709,47 @@ public final class PupRelay {
     }
 
     /** A message for an inbox: hand it over now if its phone is connected, and keep it if asked. Returns the status. */
-    private int post(Line from, byte[] body) {
+    private int post(Line from, String inbox, boolean keep, int slot, byte[] blob) {
         long now = System.currentTimeMillis();
         synchronized (lock) {
             if (now / 60_000 != from.minute) { from.minute = now / 60_000; from.posts = 0; }
             if (++from.posts > maxPostsPerMinute) return 0;
         }
-        String inbox = hex(body, 0, 32);
-        boolean keep = (body[32] & KEEP) != 0;
-        int slot = body[33];
         if (slot < 0 || slot > 9 || (keep && slot == 0)) return 0;
-        byte[] blob = java.util.Arrays.copyOfRange(body, 34, body.length);
         byte[] id = new byte[8];
         if (keep) random.nextBytes(id);
         int status = 0;
         Line owner;
+        Kept k = null;
         synchronized (lock) {
             if (keep) {
                 Kept old = kept.get(inbox + "|" + slot);
                 long fromAddr = 0;
-                for (Kept k : kept.values()) if (k.from.equals(from.addr) && k != old) fromAddr += k.size;
+                for (Kept x : kept.values()) if (x.from.equals(from.addr) && x != old) fromAddr += x.size;
                 long total = keptBytes - (old == null ? 0 : old.size);
                 if (total + blob.length <= maxStoredBytes && fromAddr + blob.length <= maxStoredPerAddress) {
                     lastKeptAt = Math.max(now, lastKeptAt + 1); // kept letters are handed over in the order they came
-                    Kept k = new Kept(inbox, slot, id, lastKeptAt, from.addr, blob);
+                    k = new Kept(inbox, slot, id, lastKeptAt, from.addr, blob);
                     if (old != null) { keptBytes -= old.size; if (old.file != null) old.file.delete(); }
                     kept.put(inbox + "|" + slot, k);
                     keptBytes += k.size;
-                    if (dataDir != null) {
-                        try { k.file = write(k, blob); k.blob = null; } catch (IOException e) { /* keep it in memory */ }
-                    }
                     status |= KEPT;
                 }
             }
             owner = owners.get(inbox);
         }
+        // Hand it over first; writing it to disk (which can take a moment) comes after.
         if (owner != null) {
             try { owner.send('D', unhex(inbox), id, new byte[]{(byte) slot}, blob); status |= NOW; }
             catch (IOException e) { closeQuietly(owner.s); }
+        }
+        if (k != null && dataDir != null) {
+            File f = null;
+            try { f = write(k, blob); } catch (IOException e) { /* stays in memory */ }
+            if (f != null) synchronized (lock) {
+                if (kept.get(inbox + "|" + slot) == k) { k.file = f; k.blob = null; }
+                else f.delete(); // already replaced or taken meanwhile
+            }
         }
         return status;
     }
@@ -602,8 +780,9 @@ public final class PupRelay {
     }
 
     private File write(Kept k, byte[] blob) throws IOException {
-        File f = new File(dataDir, k.inbox + "-" + k.slot + ".msg");
-        File tmp = new File(dataDir, k.inbox + "-" + k.slot + ".tmp");
+        String name = k.inbox + "-" + k.slot + "-" + hex(k.id, 0, 8);
+        File f = new File(dataDir, name + ".msg");
+        File tmp = new File(dataDir, name + ".tmp");
         byte[] from = k.from.getBytes(StandardCharsets.US_ASCII);
         byte[] head = new byte[17];
         System.arraycopy(k.id, 0, head, 0, 8);
@@ -644,6 +823,7 @@ public final class PupRelay {
                     if (now - l.lastHeard > l.pingMs + 120_000) { closeQuietly(l.s); continue; }
                     if (now - l.lastPing >= l.pingMs) { l.lastPing = now; l.sendQuietly('p'); }
                 }
+                saveInboxes();
                 if (now - lastPurge > 3_600_000) {
                     lastPurge = now;
                     synchronized (lock) {
@@ -682,11 +862,12 @@ public final class PupRelay {
         int got = 0;
         try { while (got < buf.length) { int n = in.read(buf, got, buf.length - got); if (n < 0) break; got += n; if (new String(buf, 0, got, StandardCharsets.ISO_8859_1).contains("\r\n\r\n")) break; } }
         catch (SocketTimeoutException ignored) { }
-        String html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Pup Tracker relay</title></head>"
-                + "<body style=\"font-family:sans-serif;padding:2em;max-width:30em\"><h1>&#x1F43E; Pup Tracker relay is running</h1>"
-                + "<p>Your phone reached it, so the app can use it. Put this address in Pup Tracker under Settings &rarr; Stay in sync when apart &rarr; Relay computer.</p></body></html>";
+        // Deliberately plain: someone scanning the internet learns nothing about what this is or who uses it.
+        String html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Relay</title></head>"
+                + "<body style=\"font-family:sans-serif;padding:2em\"><p>Relay is running.</p></body></html>";
         byte[] b = html.getBytes(StandardCharsets.UTF_8);
-        String head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + b.length + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+        String head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + b.length
+                + "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n";
         OutputStream out = s.getOutputStream();
         out.write(head.getBytes(StandardCharsets.US_ASCII));
         if (body) out.write(b);

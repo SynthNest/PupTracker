@@ -104,6 +104,16 @@ public class WebUiTest {
         js("return !!window.AndroidBridge && JSON.parse(AndroidBridge.getInfo()).sdk > 0;");
     }
 
+    /** A tap on the emoji or words inside a pairing card works the first time (it used to need several taps). */
+    @Test public void pairingCardsWorkWhenTheTapLandsOnTheirText() {
+        click("#tab-settings");
+        js("return !!document.querySelector('#far-start strong');");
+        js("document.querySelector('#far-start strong').click(); return true;");
+        js("return !!document.getElementById('invite-create');");
+        js("document.getElementById('pair-back').click(); return !!document.getElementById('far-start');");
+        js("document.querySelector('#far-start span').click(); return !!document.getElementById('invite-create');");
+    }
+
     @Test public void tabsSwitchAndBackReturnsToTasks() {
         for (String tab : new String[]{"rewards", "connect", "agreements", "history", "profile", "settings"}) {
             click("#tab-" + tab);

@@ -29,6 +29,7 @@ public final class Mailbox {
     /** Kinds of letter. */
     public static final byte SYNC = 'S', REPLY = 'R', TEST = 'T', TEST_BACK = 'U', MEET = 'M';
 
+    private static final byte[] POST_LABEL = ascii("PUPPOST1"), POST_CHECK_LABEL = ascii("PUPPOSTH");
     private static final byte[] CLAIM_LABEL = ascii("PUPCLAIM1"), INBOX_LABEL = ascii("PUPIN1"), KEY_LABEL = ascii("PUPMAILKEY1"), AAD_LABEL = ascii("PUPMB1");
     private static final int VERSION = 1;
     /** The most a letter may unpack to (a phone's whole shared state is far smaller). */
@@ -39,6 +40,27 @@ public final class Mailbox {
     /** What a phone tells the relay to get the letters for its inbox. Only the two phones of a pair can make it. */
     public static byte[] claim(byte[] pairKey, String deviceId) throws GeneralSecurityException {
         return RemoteLink.hmac(pairKey, SyncProtocol.concat(CLAIM_LABEL, deviceId.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    /**
+     * What a phone shows the relay to leave a letter in this phone's inbox. Only the pair can make it, so strangers
+     * can't fill the relay's mailbox. The owner registers only its hash ({@link #postCheck}).
+     */
+    public static byte[] postPass(byte[] pairKey, String recipientId) throws GeneralSecurityException {
+        return RemoteLink.hmac(pairKey, SyncProtocol.concat(POST_LABEL, recipientId.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    public static byte[] postCheck(byte[] pass) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            md.update(POST_CHECK_LABEL);
+            return md.digest(pass);
+        } catch (GeneralSecurityException e) { throw new IllegalStateException(e); }
+    }
+
+    /** One entry of a line's "these inboxes are mine": the claim and who may post to it. */
+    public static byte[] interest(byte[] pairKey, String myId) throws GeneralSecurityException {
+        return SyncProtocol.concat(claim(pairKey, myId), postCheck(postPass(pairKey, myId)));
     }
 
     /** The inbox a claim opens (the relay works this out the same way). */

@@ -39,7 +39,7 @@ public final class RelayLine {
     /** Where the relay is: looked up again before every connection (a name can point somewhere new). */
     public interface Targets { List<InetSocketAddress> get(); }
 
-    public static final byte[] MAGIC = "PUPLINE1".getBytes(StandardCharsets.US_ASCII);
+    public static final byte[] MAGIC = "PUPLINE2".getBytes(StandardCharsets.US_ASCII);
     public static final int NOW = 1, KEPT = 2;
     /** The most inboxes one line may claim or watch (as the relay allows). */
     public static final int MAX_INTEREST = 16;
@@ -92,7 +92,10 @@ public final class RelayLine {
     public long lastHeard() { return lastHeard; }
     public boolean isPresent(String inboxHex) { synchronized (lock) { return connected && Boolean.TRUE.equals(present.get(inboxHex)); } }
 
-    /** Which inboxes are mine (by claim) and whose I watch. Sent at once when connected, and after every reconnect. */
+    /**
+     * Which inboxes are mine (each entry: claim | post check, see Mailbox.interest) and whose I watch. Sent at once when
+     * connected, and after every reconnect ("mine" first: the relay wants to know whose a line is before anything else).
+     */
     public void setInterest(List<byte[]> myClaims, List<byte[]> watching) {
         final byte[] s = SyncProtocol.concat(myClaims.toArray(new byte[0][])), w = SyncProtocol.concat(watching.toArray(new byte[0][]));
         synchronized (lock) {
@@ -101,8 +104,8 @@ public final class RelayLine {
             if (!connected) return;
             present.clear();
         }
-        write('W', w);
         write('S', s);
+        write('W', w);
     }
 
     /**
@@ -133,9 +136,9 @@ public final class RelayLine {
      * Returns what the relay did (NOW and/or KEPT, 0 when it refused). Throws if the line is down or no answer came.
      * Never call it on the UI thread.
      */
-    public int post(byte[] inbox, boolean keep, int slot, byte[] blob, long timeoutMs) throws IOException {
+    public int post(byte[] inbox, byte[] pass, boolean keep, int slot, byte[] blob, long timeoutMs) throws IOException {
         final int[] result = {-1};
-        final byte[] body = SyncProtocol.concat(inbox, new byte[]{(byte) (keep ? 1 : 0), (byte) slot}, blob);
+        final byte[] body = SyncProtocol.concat(inbox, pass, new byte[]{(byte) (keep ? 1 : 0), (byte) slot}, blob);
         synchronized (lock) { if (!connected) throw new IOException("relay line down"); }
         try {
             writer.submit(() -> {
@@ -282,8 +285,8 @@ public final class RelayLine {
             sClaims = SyncProtocol.concat(claims.toArray(new byte[0][]));
             wInboxes = SyncProtocol.concat(watches.toArray(new byte[0][]));
         }
-        write('W', wInboxes);
         write('S', sClaims);
+        write('W', wInboxes);
         handler.onState(this, true, "");
         while (true) {
             int type = in.read();

@@ -88,6 +88,7 @@ public final class LanSync {
     private static final int MAX_PAIRING_FAILURES = 5;
     private static final int TIMEOUT_MS = 30_000;
     private static final int MEDIA_TIMEOUT_MS = 8_000;
+    private static final int LAN_CONNECT_MS = 6000, LAN_QUICK_MS = 1500;
     private static final Pattern ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
     private static final Pattern IPV4 = Pattern.compile("^(25[0-5]|2[0-4]\\d|1?\\d?\\d)(\\.(25[0-5]|2[0-4]\\d|1?\\d?\\d)){3}$");
 
@@ -460,7 +461,10 @@ public final class LanSync {
                 learnMyId(peer, payloadJson);
                 // The local network first, exactly as without internet sync; then a letter through the relay computer
                 // (2.5), then the partner's internet addresses.
-                r = forcedPunch() ? null : openRoute(peer, addr, port, key, false, TIMEOUT_MS);
+                // When a letter can reach the partner, don't wait long for a phone that isn't on this Wi-Fi: one that is
+                // answers within a fraction of a second.
+                int lanMs = remote && lettersAllowed() && covered(peer) ? LAN_QUICK_MS : LAN_CONNECT_MS;
+                r = forcedPunch() ? null : openRoute(peer, addr, port, key, false, TIMEOUT_MS, lanMs);
                 if (r == null && remote && lettersAllowed() && syncByLetter(peer, payloadJson)) return;
                 if (r == null && remote && !forcedPunch()) r = openDirect(peer, key, TIMEOUT_MS);
                 if (r == null) {
@@ -1091,9 +1095,9 @@ public final class LanSync {
     }
 
     /** The local network first (unchanged from before internet sync), then the partner's internet addresses. */
-    private Route openRoute(String peer, InetAddress lanAddr, int lanPort, byte[] key, boolean remote, int readTimeoutMs) {
+    private Route openRoute(String peer, InetAddress lanAddr, int lanPort, byte[] key, boolean remote, int readTimeoutMs, int lanConnectMs) {
         if (lanAddr != null && !remoteTestMode) {
-            try { return new Route(connect(lanAddr, lanPort, readTimeoutMs), false, "wifi"); }
+            try { return new Route(connect(lanAddr, lanPort, readTimeoutMs, lanConnectMs), false, "wifi"); }
             catch (IOException e) { /* not on the same network right now */ }
         }
         return remote ? openDirect(peer, key, readTimeoutMs) : null;
@@ -1393,7 +1397,8 @@ public final class LanSync {
         if (!summoned && covered(peer)) {
             // Letters reach this partner: a slot isn't needed. Waiting work starts a meeting as soon as their phone is
             // on the line (now, or when it comes); until then it stays queued.
-            if (work != null) {
+            if (work != null && work.payload != null && lettersAllowed() && syncByLetter(peer, work.payload)) work.payload = null;
+            if (work != null && !work.done()) {
                 if (System.currentTimeMillis() - work.since < PENDING_MS && remoteOn()) queueForWindow(work);
                 else giveUp(work, remoteFailure(peer));
             }
@@ -1950,8 +1955,8 @@ public final class LanSync {
             byte[] key = loadKey(peer);
             if (key == null) continue;
             try {
-                byte[] claim = Mailbox.claim(key, me);
-                byte[] myIn = Mailbox.inbox(claim), theirIn = Mailbox.inbox(Mailbox.claim(key, peer));
+                byte[] claim = Mailbox.interest(key, me); // claim | who may post to it
+                byte[] myIn = Mailbox.inbox(Mailbox.claim(key, me)), theirIn = Mailbox.inbox(Mailbox.claim(key, peer));
                 List<String> rs = new ArrayList<>();
                 for (String r : relaysFor(peerInfo(peer))) {
                     Interest in = want.get(r);
@@ -2074,11 +2079,12 @@ public final class LanSync {
         int best = -1;
         try {
             byte[] inbox = Mailbox.inbox(Mailbox.claim(key, peer));
+            byte[] pass = Mailbox.postPass(key, peer);
             byte[] blob = Mailbox.seal(key, inbox, slot, new Mailbox.Letter(kind, nextSeq(peer), System.currentTimeMillis(), me, peer, payload), random);
             if (blob.length > MAX_LETTER) return -1;
             for (RelayLine l : ls) {
                 try {
-                    int st = l.post(inbox, slot != Mailbox.SLOT_NOW, slot, blob, 25_000);
+                    int st = l.post(inbox, pass, slot != Mailbox.SLOT_NOW, slot, blob, 25_000);
                     if (st > 0) best = Math.max(best, 0) | st;
                 } catch (IOException e) {
                     Log.w(TAG, "letter not posted: " + e.getMessage());
@@ -2132,6 +2138,9 @@ public final class LanSync {
     private final RelayLine.Handler lineHandler = new RelayLine.Handler() {
         @Override public void onState(RelayLine line, boolean connected, String problem) {
             emit("lineChanged", "relay", line.name, "ok", connected ? "true" : "false", "problem", problem);
+            if (connected) {
+                try { letterWork.execute(LanSync.this::sendAllWaiting); } catch (RuntimeException ignored) { }
+            }
         }
 
         @Override public void onPresence(RelayLine line, String inboxHex, boolean present) {
@@ -2207,9 +2216,33 @@ public final class LanSync {
 
     /** Work waits for a partner whose phone is on the line now: start a meeting on both phones. */
     private void ringIfWaiting(String peer) {
+        sendWaitingByLetter(peer);
         boolean waiting;
         synchronized (remoteLock) { waiting = pending.containsKey(peer); }
         if (waiting) ring(peer);
+    }
+
+    /**
+     * A sync that was queued for a meeting (the line wasn't up yet, say) goes as a letter as soon as letters reach the
+     * partner, instead of waiting for a meeting; photos, recordings and tests still need one.
+     */
+    private void sendWaitingByLetter(String peer) {
+        String payload;
+        synchronized (remoteLock) { Work w = pending.get(peer); payload = w == null ? null : w.payload; }
+        if (payload == null || !lettersAllowed() || !covered(peer)) return;
+        if (!syncByLetter(peer, payload)) return;
+        synchronized (remoteLock) {
+            Work w = pending.get(peer);
+            if (w != null && w.payload == payload) w.payload = null;
+            if (w != null && w.done()) pending.remove(peer);
+        }
+    }
+
+    /** A line just came up: whatever waits for the partners it reaches goes now. */
+    private void sendAllWaiting() {
+        List<String> ids;
+        synchronized (remoteLock) { ids = new ArrayList<>(pending.keySet()); }
+        for (String id : ids) ringIfWaiting(id);
     }
 
     private void ring(String peer) {
@@ -2835,9 +2868,11 @@ public final class LanSync {
 
     private Socket connect(InetAddress addr, int port) throws IOException { return connect(addr, port, TIMEOUT_MS); }
 
-    private Socket connect(InetAddress addr, int port, int readTimeoutMs) throws IOException {
+    private Socket connect(InetAddress addr, int port, int readTimeoutMs) throws IOException { return connect(addr, port, readTimeoutMs, LAN_CONNECT_MS); }
+
+    private Socket connect(InetAddress addr, int port, int readTimeoutMs, int connectMs) throws IOException {
         Socket s = new Socket();
-        s.connect(new InetSocketAddress(addr, port), 6000);
+        s.connect(new InetSocketAddress(addr, port), connectMs);
         s.setSoTimeout(readTimeoutMs);
         return s;
     }

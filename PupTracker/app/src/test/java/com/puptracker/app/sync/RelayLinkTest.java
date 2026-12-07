@@ -216,7 +216,7 @@ public class RelayLinkTest {
             while ((r = s.getInputStream().read(all, n, all.length - n)) > 0) n += r;
             String page = new String(all, 0, n, StandardCharsets.UTF_8);
             assertTrue(page.startsWith("HTTP/1.1 200 OK"));
-            assertTrue(page.contains("Pup Tracker relay is running"));
+            assertTrue(page.contains("Relay is running"));
         }
     }
 

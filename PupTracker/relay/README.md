@@ -34,7 +34,7 @@ stops it. Any computer with Java can also run it directly: `java src/com/puptrac
 app to a new version, restart the relay too (stop, then start), so it runs the matching code.
 
 Check it from a phone **on mobile data** (not your home Wi-Fi): open `http://[your IPv6 address]:48400/` (or
-`http://your.public.ipv4:48400/`) in the phone's browser. "Pup Tracker relay is running" means phones can reach it.
+`http://your.public.ipv4:48400/`) in the phone's browser. "Relay is running." means phones can reach it (the page deliberately doesn't say what it's for).
 
 ## Telling the app
 On one phone: Settings → **🌐 Stay in sync when apart** → **🖥️ Relay computer**, enter the address (for example
@@ -54,10 +54,30 @@ the relay without sending a reply.
   (AES-GCM with a key made from the pairing key, bound to their inbox), only the newest of each kind per inbox, at most
   30 days. Someone who can watch the connection could at worst make a letter not arrive, which they could do anyway by
   blocking it; they can't read, change or replay one.
+- Only the two phones of a pair can leave letters for each other: each letter carries a pass made from their pairing
+  key, and the relay checks it (against a hash the receiving phone registered) before reading the rest. A wrong pass
+  closes the connection. The registered inboxes are kept in `mailbox/inboxes.txt` (hashes only), so letters can still
+  wait for a phone after the relay restarts.
 - Limits keep strangers from tying it up: 45 seconds to wait for a partner, 2 minutes of silence or 30 minutes or
   512 MB per joined pair, 400 connections in all and 40 per address, 300 always-on connections, 60 letters a minute
-  per connection, 9 MB per letter, 512 MB of waiting letters in all and 64 MB from any one address. Besides the
+  per connection, 9 MB per letter, 512 MB of waiting letters in all and 64 MB from any one address, 60 new connections
+a minute and 10 always-on connections per address, 64 new inboxes an hour per address, 96 MB of letters being read at
+once, and 30 seconds for a new connection to say whose it is. Besides the
   letters it keeps nothing on disk except a short log line each time it joins two phones (no addresses).
+
+## Keeping the computer safe
+- The relay is plain Java with no libraries, reads everything with fixed size limits, and never runs or saves anything
+  it receives except sealed letters (which it can't open).
+- Windows asks to let Java through the firewall the first time. That rule lets **every** Java program on the computer
+  accept connections, on any port. Better: allow only the relay's port. In PowerShell **as administrator**:
+
+  ```
+  Get-NetFirewallRule -DisplayName "OpenJDK Platform binary" | Remove-NetFirewallRule
+  New-NetFirewallRule -DisplayName "Pup Tracker relay" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 48400 -Program "F:\Tools\jdk-17.0.21.1+2\bin\java.exe"
+  ```
+
+  (Use the path of your own java.exe; the router's port forward should also be only TCP 48400.)
+- After updating the app, restart the relay (stop-relay.ps1, then start-relay.ps1) so it runs the matching code.
 
 ## Limits
 - The computer has to be on. If it's off, the phones fall back to the other ways (Wi-Fi, direct internet).

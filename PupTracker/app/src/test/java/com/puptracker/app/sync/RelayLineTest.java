@@ -67,12 +67,23 @@ public class RelayLineTest {
 
     private byte[] claimOf(String id) throws GeneralSecurityException { return Mailbox.claim(key, id); }
     private byte[] inboxOf(String id) throws GeneralSecurityException { return Mailbox.inbox(claimOf(id)); }
+    private byte[] passB() throws GeneralSecurityException { return Mailbox.postPass(key, idB); }
+
+    /** Phone B has been connected once (so the relay knows its inbox and who may post to it), and is gone now. */
+    private void registerB() throws Exception {
+        Heard h = new Heard();
+        RelayLine b = line(idB, idA, h);
+        waitFor(() -> relay.knownInboxes() >= 1);
+        b.close();
+        open.remove(b);
+    }
+
     private String hexInbox(String id) throws GeneralSecurityException { return RelayLine.hex(inboxOf(id), 0, 32); }
 
     /** A phone's line: its own inbox, watching the partner's. Waits until it's connected. */
     private RelayLine line(String me, String partner, Heard h) throws Exception {
         RelayLine l = new RelayLine("test", () -> Collections.singletonList(new InetSocketAddress(InetAddress.getLoopbackAddress(), port)), 8, h);
-        l.setInterest(Collections.singletonList(claimOf(me)), Collections.singletonList(inboxOf(partner)));
+        l.setInterest(Collections.singletonList(Mailbox.interest(key, me)), Collections.singletonList(inboxOf(partner)));
         open.add(l);
         l.start();
         assertEquals(Boolean.TRUE, h.states.poll(5, TimeUnit.SECONDS));
@@ -117,7 +128,7 @@ public class RelayLineTest {
         assertEquals(hexInbox(idA) + "+", hb.presence.poll(5, TimeUnit.SECONDS));
         assertTrue(a.isPresent(hexInbox(idB)));
 
-        int st = a.post(inboxOf(idB), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "{\"hello\":1}"), 5000);
+        int st = a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "{\"hello\":1}"), 5000);
         assertEquals(RelayLine.NOW | RelayLine.KEPT, st);
         Object[] got = hb.letters.poll(5, TimeUnit.SECONDS);
         assertNotNull(got);
@@ -133,13 +144,14 @@ public class RelayLineTest {
     }
 
     @Test public void aLetterWaitsForAnOfflinePhoneAndOnlyTheNewestIsKept() throws Exception {
+        registerB();
         Heard ha = new Heard(), hb = new Heard();
         RelayLine a = line(idA, idB, ha);
-        assertEquals(RelayLine.KEPT, a.post(inboxOf(idB), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "old"), 5000));
-        assertEquals(RelayLine.KEPT, a.post(inboxOf(idB), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 2, "new"), 5000));
-        assertEquals(RelayLine.KEPT, a.post(inboxOf(idB), true, Mailbox.SLOT_REPLY, letter(Mailbox.SLOT_REPLY, Mailbox.REPLY, 3, "reply"), 5000));
+        assertEquals(RelayLine.KEPT, a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "old"), 5000));
+        assertEquals(RelayLine.KEPT, a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 2, "new"), 5000));
+        assertEquals(RelayLine.KEPT, a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_REPLY, letter(Mailbox.SLOT_REPLY, Mailbox.REPLY, 3, "reply"), 5000));
         // A "now" letter for a phone that isn't there is dropped.
-        assertEquals(0, a.post(inboxOf(idB), false, Mailbox.SLOT_NOW, letter(Mailbox.SLOT_NOW, Mailbox.MEET, 4, ""), 5000));
+        assertEquals(0, a.post(inboxOf(idB), passB(), false, Mailbox.SLOT_NOW, letter(Mailbox.SLOT_NOW, Mailbox.MEET, 4, ""), 5000));
         assertEquals(2, relay.keptMessages());
 
         RelayLine b = line(idB, idA, hb);
@@ -156,9 +168,10 @@ public class RelayLineTest {
     }
 
     @Test public void onlyTheInboxOwnerCanMakeTheRelayForgetALetter() throws Exception {
+        registerB();
         Heard ha = new Heard(), hb = new Heard();
         RelayLine a = line(idA, idB, ha);
-        a.post(inboxOf(idB), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "x"), 5000);
+        a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "x"), 5000);
         RelayLine b = line(idB, idA, hb);
         Object[] got = hb.letters.poll(5, TimeUnit.SECONDS);
         assertNotNull(got);
@@ -170,13 +183,14 @@ public class RelayLineTest {
     }
 
     @Test public void aStrangerWithoutTheClaimGetsNothing() throws Exception {
+        registerB();
         Heard ha = new Heard(), hs = new Heard();
         RelayLine a = line(idA, idB, ha);
-        a.post(inboxOf(idB), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "secret"), 5000);
+        a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "secret"), 5000);
         // Knowing the inbox (say from watching it) isn't enough: claiming takes what only the pair can make.
         RelayLine s = new RelayLine("x", () -> Collections.singletonList(new InetSocketAddress(InetAddress.getLoopbackAddress(), port)), 8, hs);
         open.add(s);
-        s.setInterest(Collections.singletonList(inboxOf(idB)), Collections.<byte[]>emptyList());
+        s.setInterest(Collections.singletonList(SyncProtocol.concat(inboxOf(idB), new byte[32])), Collections.<byte[]>emptyList());
         s.start();
         assertEquals(Boolean.TRUE, hs.states.poll(5, TimeUnit.SECONDS));
         assertNull(hs.letters.poll(500, TimeUnit.MILLISECONDS));
@@ -187,9 +201,10 @@ public class RelayLineTest {
         relay.close();
         File dir = tmp.newFolder("mailbox");
         startRelay(0, dir);
+        registerB();
         Heard ha = new Heard(), hb = new Heard();
         RelayLine a = line(idA, idB, ha);
-        assertEquals(RelayLine.KEPT, a.post(inboxOf(idB), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "kept"), 5000));
+        assertEquals(RelayLine.KEPT, a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "kept"), 5000));
         a.close();
         int was = port;
         relay.close();
@@ -238,7 +253,90 @@ public class RelayLineTest {
         RelayLine l = new RelayLine("none", Collections::emptyList, 8, new Heard());
         open.add(l);
         l.start();
-        try { l.post(new byte[32], true, 1, new byte[10], 1000); fail(); } catch (IOException expected) { }
+        try { l.post(new byte[32], new byte[32], true, 1, new byte[10], 1000); fail(); } catch (IOException expected) { }
+    }
+
+    @Test public void lettersNeedThePairsPostPass() throws Exception {
+        registerB();
+        Heard ha = new Heard();
+        RelayLine a = line(idA, idB, ha);
+        // A wrong pass: refused, nothing kept, and the line is closed (it comes back by itself).
+        assertEquals(0, a.post(inboxOf(idB), new byte[32], true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "junk"), 5000));
+        assertEquals(0, relay.keptMessages());
+        assertEquals(Boolean.FALSE, ha.states.poll(5, TimeUnit.SECONDS));
+        assertEquals(Boolean.TRUE, ha.states.poll(10, TimeUnit.SECONDS));
+        // An inbox nobody ever claimed takes nothing either.
+        assertEquals(0, a.post(inboxOf("nobody_9"), Mailbox.postPass(key, "nobody_9"), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 2, "x"), 5000));
+        assertEquals(Boolean.FALSE, ha.states.poll(5, TimeUnit.SECONDS));
+        assertEquals(Boolean.TRUE, ha.states.poll(10, TimeUnit.SECONDS));
+        // The right pass works.
+        assertEquals(RelayLine.KEPT, a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 3, "ok"), 5000));
+    }
+
+    @Test public void knownInboxesSurviveARelayRestart() throws Exception {
+        relay.close();
+        File dir = tmp.newFolder("mailbox2");
+        startRelay(0, dir);
+        registerB();
+        int was = port;
+        relay.close();
+        startRelay(was, dir);
+        assertEquals(1, relay.knownInboxes());
+        RelayLine a = line(idA, idB, new Heard());
+        assertEquals(RelayLine.KEPT, a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "after restart"), 5000));
+    }
+
+    @Test public void aConnectionThatNeverSaysWhoseItIsIsClosed() throws Exception {
+        relay.claimWithinMs = 500;
+        try (Socket s = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            s.setSoTimeout(5000);
+            s.getOutputStream().write(SyncProtocol.concat(RelayLine.MAGIC, new byte[]{8}));
+            InputStream in = s.getInputStream();
+            byte[] hello = new byte[6];
+            int got = 0;
+            while (got < 6) { int n = in.read(hello, got, 6 - got); assertTrue(n > 0); got += n; }
+            assertEquals('H', hello[0]);
+            long t = System.currentTimeMillis();
+            assertEquals(-1, in.read()); // closed by the relay
+            assertTrue(System.currentTimeMillis() - t < 4000);
+        }
+    }
+
+    @Test public void aStrangerCantMakeTheRelayReadABigLetter() throws Exception {
+        try (Socket s = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            s.setSoTimeout(5000);
+            java.io.DataOutputStream o = new java.io.DataOutputStream(s.getOutputStream());
+            o.write(SyncProtocol.concat(RelayLine.MAGIC, new byte[]{8}));
+            o.write('S'); o.writeInt(64); o.write(new byte[64]);            // claims some made-up inbox
+            o.write('M'); o.writeInt(8 << 20); o.write(new byte[66]);       // "8 MB coming", with a wrong pass
+            o.flush();
+            InputStream in = s.getInputStream();
+            byte[] k = new byte[12];                                       // H, then K
+            int got = 0;
+            while (got < 12) { int n = in.read(k, got, 12 - got); if (n < 0) break; got += n; }
+            assertEquals(12, got);
+            k = java.util.Arrays.copyOfRange(k, 6, 12);
+            assertEquals('K', k[0]);
+            assertEquals(0, k[5]);
+            assertEquals(-1, in.read()); // and closed before reading the rest
+        }
+    }
+
+    @Test public void theWebPageDoesntSayWhatItIs() throws Exception {
+        try (Socket s = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            s.getOutputStream().write("GET / HTTP/1.1\r\nHost: x\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            String page = new String(readAll(s.getInputStream()), java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(page.contains("Relay is running"));
+            assertFalse(page.toLowerCase(java.util.Locale.ROOT).contains("pup"));
+        }
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+        return b.toByteArray();
     }
 
     private interface Cond { boolean ok() throws Exception; }

@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.5.1 (`versionCode 24`)
+**Project snapshot:** v2.5.2 (`versionCode 25`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1455,3 +1455,37 @@ address and save it by itself ("Just one less step for ppl to do"), whichever si
 Emulators (fresh data each time, relay 10.0.2.2:48401, host port 47400 redirected to the hosting emulator): typed code,
 host has relay → joiner saved it + toast; typed code, joiner has relay → host saved it; far-away invite, inviter has
 relay → joiner saved it; cleared on purpose, then the partner's connection code → stays empty, partner's relay known.
+
+## 34. v2.5.2 relay hardening, faster letters, pairing cards fix (2026-12-07)
+
+User asked whether the relay port is "fully secure or is it just open to the internet", for anything to maximise
+security of the relay and the app (incoming and outgoing), speed-ups, and reported that "We're together" / "We're
+apart" needed several taps.
+
+- **Tap fix (`app.js`):** the id-based click handlers (pairing, remote settings, far view) used `e.target.id`; a tap on
+  the emoji/`strong`/`small` inside `.pair-way` buttons had no id. Now `closest("button")`. Device test
+  `WebUiTest.pairingCardsWorkWhenTheTapLandsOnTheirText`.
+- **Relay, line protocol 2 (`PUPLINE2`; 2.5.0/2.5.1 phones fall back to meetings until updated):** `S` entries are
+  `claim | postCheck` (64 B); postCheck = SHA-256("PUPPOSTH" | pass), pass = HMAC(key, "PUPPOST1" | recipientId)
+  (`Mailbox.postPass/postCheck/interest`). `M` = `inbox | pass | keep | slot | blob`; the 66-byte head is read and the
+  pass checked against the inbox's registered check before the body is allocated; wrong pass or unknown inbox → `K` 0,
+  drained, line closed. Registered inboxes persist in `mailbox/inboxes.txt` (`inbox check lastSeen`, saved by the
+  pinger, 90-day TTL, ≤20000, least-recently-seen evicted, ≤64 new per address per hour). `S` must come first and within
+  `claimWithinMs` 30 s; `W` before `S` closes the line (the app now sends `S` then `W`). Non-`M` frames ≤1 KB. Global
+  `maxInFlightBytes` 96 MB, ≤10 lines and ≤60 new connections/min per address. Kept letters: unique file names
+  `<inbox>-<slot>-<id>.msg` (old names still load; duplicates keep the newer), written after live delivery and outside
+  the lock. Web page neutral ("Relay is running.", no app name) with nosniff/CSP/no-referrer headers. `Line.drain`
+  makes a refusal reach the phone before the close.
+- **Speed:** LAN try uses a 1.5 s connect timeout (was 6 s) when letters reach the partner; auto-sync debounce 2 s
+  (was 4 s); a sync queued for a meeting goes as a letter as soon as the partner is covered (`sendWaitingByLetter`,
+  on presence, on line connect via `sendAllWaiting`, and in covered slots) instead of waiting for a meeting.
+- **Not changed (explained to the user):** phone↔relay transport isn't encrypted beyond the sealed letters (content is
+  end-to-end; observers on the path see claims/inboxes/sizes and could only disrupt). The PC's firewall rule for Java
+  allows any Java program on any port (Public profile): a tighter rule is in relay/README, needs the owner's OK and an
+  admin shell. The debug APK has WebView debugging on.
+
+**Tests run:** JVM 77 (`RelayLineTest` 15: + post pass required and line closed, registry survives restart, silent
+connection closed, a stranger can't make the relay read a big letter, neutral page); Node 91; lint 0 errors; device 46.
+Emulators + test relay: paired from far away, task as a letter (~2 s incl. debounce), B stopped → kept, relay killed
+and restarted (registry from disk) → B opened → delivered and acked. Owner's relay restarted on 2.5.2: line hello and
+neutral page answered on the public IPv4.
