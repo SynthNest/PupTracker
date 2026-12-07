@@ -44,6 +44,13 @@ public class MailboxDeviceTest {
         assertNull(LanSync.contentHash("not json"));
     }
 
+    @Test public void relaysAreReadFromPairingInfo() {
+        assertEquals(java.util.Arrays.asList("[2001:db8::5]:48400", "203.0.113.5:48400"),
+                LanSync.relaysIn("{\"deviceId\":\"d1\",\"relays\":[\"[2001:db8::5]:48400\",\"203.0.113.5\",\"not an address!\"]}"));
+        assertEquals(0, LanSync.relaysIn("{\"deviceId\":\"d1\"}").size());
+        assertEquals(0, LanSync.relaysIn("junk").size());
+    }
+
     @Test public void fromIsReadFromThePayload() {
         assertEquals("dev_1-x", LanSync.fromOf(payload("dev_1-x", 1, 1, "a")));
         assertNull(LanSync.fromOf("{\"format\":\"x\"}"));
