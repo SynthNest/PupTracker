@@ -2370,7 +2370,8 @@
   }
 
   document.addEventListener("click", async (e) => {
-    const t = e.target, id = t.id;
+    // The button itself, even when the tap lands on the emoji or text inside it.
+    const t = e.target, id = (t.closest && t.closest("button") || t).id;
     if (id === "nearby-start") {
       startNearby();
     } else if (id === "far-start" || id === "code-start" || id === "code-from-nearby") {
@@ -2521,7 +2522,8 @@
   });
 
   document.addEventListener("click", (e) => {
-    const t = e.target, id = t.id;
+    // The button itself, even when the tap lands on the emoji or text inside it.
+    const t = e.target, id = (t.closest && t.closest("button") || t).id;
     if (id === "remote-share" || (t.closest && t.closest("[data-remote-share]"))) {
       if (!state.partner) return;
       const code = callNative("remoteCode", state.partner.deviceId);
@@ -2696,7 +2698,7 @@
   }
 
   document.addEventListener("click", (e) => {
-    const id = e.target.id;
+    const id = (e.target.closest && e.target.closest("button") || e.target).id;
     if ((id === "invite-create" || id === "invite-join") && $("#far-relay")) {
       const err = saveRelays($("#far-relay").value);
       if (err) { $("#far-error").textContent = err; return; }
@@ -2746,7 +2748,7 @@
     if (all) linkedIds().forEach((id) => dirty.add(id));
     if (!dirty.size) return;
     clearTimeout(autoSyncTimer);
-    autoSyncTimer = setTimeout(() => startSync(true), 4000);
+    autoSyncTimer = setTimeout(() => startSync(true), 2000); // a burst of changes still goes as one sync
   }
 
   /** Send what you share with each of these partners (default: those with changes) to their phone. */

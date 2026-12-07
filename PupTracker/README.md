@@ -1,4 +1,4 @@
-# Pup Tracker — Android (v2.5.1)
+# Pup Tracker — Android (v2.5.2)
 
 A puppy-themed routine tracker for one person, two partners, or several. It is a native Android app that wraps a local
 web UI in a locked-down `WebView`. Everything is stored on the phone. Paired phones sync directly
@@ -296,6 +296,12 @@ your own computer and it can't read anything:
 - Both phones need 2.5 and **Live notifications** on (and, on phones that are strict about batteries, Pup Tracker's
   battery use set to "Unrestricted"). The relay computer must run the 2.5 relay; an older one is reported as "the relay
   computer runs an older relay: update it to 2.5".
+
+Protections on the relay (2.5.2): only the two phones of a pair can leave letters in each other's inboxes (each
+letter carries a pass made from the pairing key, checked before the relay reads the rest), so strangers who find the
+relay can't fill its disk or memory. Connections are rate limited per address, a connection that doesn't say whose it
+is within 30 seconds is closed, and its browser page just says "Relay is running." (nothing about the app). Phones on
+2.5.0 or 2.5.1 need 2.5.2 to use a 2.5.2 relay's always-on connection (meetings still work meanwhile).
 
 What's new for the relay: it learns which inboxes are connected (an inbox is a hash that only the two phones can work
 out, never a name or a device id) and it keeps undelivered letters, still sealed, in `relay/mailbox/` (one per inbox
