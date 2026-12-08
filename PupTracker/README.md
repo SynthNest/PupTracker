@@ -193,6 +193,9 @@ For when you're not together. Both phones need version 1.11 or newer and the app
    processor slept through the half-minute meetings, so the phones met at the relay but one never answered.
    **Details (what each try did)** under the pairing status lists the last few tries on each phone, for when it
    doesn't get anywhere.
+   With a relay computer, phone A waits at the relay nearly all the time and phone B goes there the moment it joins,
+   so the number usually shows within a few seconds (2.5.7). While you compare the number the phones keep the
+   connection busy, so a long call doesn't make the relay or a mobile network drop it (both phones on 2.5.7).
    **Taking more than a minute?** Phone B also offers **Send a reply too** (2.5.6). Send it back the same way; on
    phone A tap its link (or copy it and open Pup Tracker). From then on both phones also try to reach each other
    directly at the same moments, not only through the relay: the way pairing from afar worked in 1.11, before

@@ -281,6 +281,56 @@ public final class RemoteLink {
 
     static void closeQuietly(Socket s) { try { s.close(); } catch (IOException ignored) { } }
 
+    /** What a connection that opened must pass before it's used (say, the invite knock answered). */
+    public interface Check { boolean ok(Socket s); }
+
+    /**
+     * Connect to every address at once and use the first connection that opens and passes {@code check} (2.5.7).
+     * One after another, a network that silently drops the attempts (many mobile networks do) cost the whole timeout
+     * per address, so a phone with four addresses took 20 s and missed the meeting slot that follows. Every other
+     * connection is closed. Returns null when none works within about {@code timeoutMs}.
+     */
+    public static Socket connectFirst(List<InetSocketAddress> targets, int timeoutMs, Check check) {
+        if (targets.isEmpty()) return null;
+        final java.util.concurrent.LinkedBlockingQueue<Object> opened = new java.util.concurrent.LinkedBlockingQueue<>();
+        final AtomicBoolean done = new AtomicBoolean();
+        final Object none = new Object();
+        for (final InetSocketAddress t : targets) {
+            Thread th = new Thread(() -> {
+                Socket s = new Socket();
+                try { s.connect(t, timeoutMs); } catch (IOException e) { closeQuietly(s); s = null; }
+                synchronized (opened) {
+                    if (s != null && done.get()) { closeQuietly(s); s = null; }
+                    opened.add(s != null ? s : none);
+                }
+            }, "pup-sync-connect");
+            th.setDaemon(true);
+            th.start();
+        }
+        Socket winner = null;
+        try {
+            long until = System.currentTimeMillis() + timeoutMs + 1000;
+            for (int left = targets.size(); left > 0 && winner == null; left--) {
+                long wait = until - System.currentTimeMillis();
+                if (wait <= 0) break;
+                Object o = opened.poll(wait, java.util.concurrent.TimeUnit.MILLISECONDS);
+                if (o == null) break;
+                if (o == none) continue;
+                Socket s = (Socket) o;
+                if (check.ok(s)) winner = s; else closeQuietly(s);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            synchronized (opened) {
+                done.set(true);
+                Object o;
+                while ((o = opened.poll()) != null) if (o instanceof Socket && o != winner) closeQuietly((Socket) o);
+            }
+        }
+        return winner;
+    }
+
     // ----------------------------------------------------------------- addresses
 
     /** Where a phone can be reached from the internet. */
