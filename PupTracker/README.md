@@ -193,6 +193,10 @@ For when you're not together. Both phones need version 1.11 or newer and the app
    processor slept through the half-minute meetings, so the phones met at the relay but one never answered.
    **Details (what each try did)** under the pairing status lists the last few tries on each phone, for when it
    doesn't get anywhere.
+   **Taking more than a minute?** Phone B also offers **Send a reply too** (2.5.6). Send it back the same way; on
+   phone A tap its link (or copy it and open Pup Tracker). From then on both phones also try to reach each other
+   directly at the same moments, not only through the relay: the way pairing from afar worked in 1.11, before
+   relays. The reply is signed with the invite, so phone A uses it without asking.
 2. Phone B: **tap the link** in the message (2.5.3). It opens Pup Tracker at **Join Sam's invite?**, with the role
    that matches Sam's already picked: tap **Join**. Other ways that end at the same screen: copy the whole message
    and open Pup Tracker (it notices the copied invite), or long-press the message → Share → Pup Tracker, or paste it

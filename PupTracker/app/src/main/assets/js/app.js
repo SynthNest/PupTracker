@@ -2606,9 +2606,9 @@
       if (!paired()) { toast("Pair with your partner first."); return; }
       useConnectionCode(text, toast);
     } else if (/PUPR1\./.test(text) && syncStatus.remoteInvite) {
-      const err = callNative("useInviteReply", text);
-      if (err) { toast(String(err)); return; }
-      remotePairMsg = REMOTE_STAGE.meeting; refreshSyncStatus(); selectTab("settings", false, true);
+      if (useReply(text)) selectTab("settings", false, true);
+    } else if (/PUPR1\./.test(text)) {
+      toast("That's your partner's reply, but this phone has no invite waiting any more. Make a new one.");
     } else if (/PUPI1\./.test(text)) {
       offerJoin(text, /^puptracker:/.test(text) ? "link" : "shared");
     } else {
@@ -2658,7 +2658,9 @@
     if (join) {
       return `<p><strong>🌐 Joining your partner's invite</strong></p>
         <p class="muted tiny" role="status">${esc(remotePairMsg || REMOTE_STAGE.connecting)}</p>
-        ${join.reply ? `<p>Your partner's phone couldn't be reached directly. Send them this reply. Then keep Pup Tracker open: the phones try to reach each other every half minute.</p>
+        ${join.reply && join.relays ? `<p class="muted tiny">Taking more than a minute? Also send your partner this reply. With it their phone tries to reach yours directly too, not only through the relay computer.</p>
+        <button class="secondary" id="join-reply-share">💌 Send a reply too</button>`
+        : join.reply ? `<p>Your partner's phone couldn't be reached directly. Send them this reply. Then keep Pup Tracker open: the phones try to reach each other every half minute.</p>
         <button class="primary" id="join-reply-share">💌 Send the reply</button>` : ""}
         ${pairTraceHtml(join.trace)}
         <button class="secondary" id="join-remote-cancel">Cancel</button>`;
@@ -2735,7 +2737,13 @@
       remotePairMsg = REMOTE_STAGE.meeting; refreshSyncStatus();
     } else if (id === "join-reply-share") {
       const j = syncStatus.remoteJoin;
-      if (j && j.reply) callNative("shareText", `Pup Tracker pairing reply 🐾 Paste it under "Reply from your partner" on your phone:\n${j.reply}`);
+      if (j && j.reply) {
+        // Tappable through the inviting phone's relay, like the invite (its page only hands the link to the app).
+        const relay = (j.relays || []).find((r) => r && !r.startsWith("[")) || relayForLinks();
+        callNative("shareText", relay
+          ? `Pup Tracker reply. Tap it on the phone that sent the invite: http://${relay}/open#puptracker://join?p=${j.reply}\nIf the link doesn't open the app, copy this message and open Pup Tracker.`
+          : `Pup Tracker reply. On the phone that sent the invite, copy this whole message and open Pup Tracker: it uses it by itself.\n${j.reply}`);
+      }
     } else if (id === "invite-cancel" || id === "join-remote-cancel") {
       callNative("cancelInvite"); remotePairMsg = ""; joinRole = ""; closeSas(); refreshSyncStatus();
     }
@@ -2813,10 +2821,26 @@
   function checkCopiedInvite() {
     if (!native || document.hidden) return;
     if ($("#join-dialog").open || $("#sas-dialog").open) return;
+    if (syncStatus.remoteInvite) {
+      // Waiting for a partner: a reply they sent back and you copied gets used right away (it's signed by the invite).
+      if (syncStatus.remoteInvite.hasReply || syncStatus.remoteVerify) return;
+      const t = callNative("clipInvite");
+      if (typeof t === "string" && /PUPR1\./.test(t)) useReply(t);
+      return;
+    }
     if (syncStatus.remoteJoin || syncStatus.remoteInvite || syncStatus.remoteVerify || book.order.length >= C.MAX_PARTNERS) return;
     if (paired() && !$("#invite-text")) return; // paired already: only on the "We're apart" screen
     const t = callNative("clipInvite");
     if (typeof t === "string" && t) offerJoin(t, "copied");
+  }
+
+  /** Your partner's reply to your invite (pasted, shared, tapped or copied): both phones then also try directly. */
+  function useReply(text) {
+    const err = callNative("useInviteReply", text);
+    if (err) { toast(String(err)); return false; }
+    remotePairMsg = REMOTE_STAGE.meeting; refreshSyncStatus();
+    toast("Got your partner's reply.");
+    return true;
   }
 
   function inviteLink(code) {

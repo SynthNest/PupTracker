@@ -222,6 +222,8 @@ public class MainActivity extends Activity {
         CharSequence t = clip.getItemAt(0).getText();
         if (t == null || t.length() > 8000) return "";
         String text = t.toString();
+        // A reply to this phone's open invite (2.5.6): signed with the invite's secret, so it's safe to use as is.
+        if (text.contains(com.puptracker.app.sync.RemotePair.REPLY_PREFIX)) return lanSync.isReplyToMyInvite(text) ? text : "";
         if (!text.contains(com.puptracker.app.sync.RemotePair.INVITE_PREFIX)) return "";
         com.puptracker.app.sync.RemotePair.Invite inv = com.puptracker.app.sync.RemotePair.decodeInvite(text);
         if (inv == null || inv.expired(System.currentTimeMillis()) || lanSync.isOwnInvite(text)) return "";

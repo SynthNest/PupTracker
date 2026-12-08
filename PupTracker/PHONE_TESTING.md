@@ -245,6 +245,9 @@ Update the relay computer first (restart it, or run the new PupRelay.exe), so it
 - [ ] Cancel an invite (or let it run out): the notification goes away within about 15 seconds.
 - [ ] If phone B says "Reached the meeting point, but your partner's phone didn't answer", phone A's app isn't
       running or is older than 2.5.5.
+- [ ] 2.5.6: if nothing happens within a minute, phone B taps **Send a reply too** and sends it; phone A taps the
+      link in it (or copies it and opens Pup Tracker). Phone A says "Got your partner's reply"; Details shows
+      "Got their reply: trying their phone directly too", then hopefully "Met their phone (direct, …)".
 - [ ] 2.5.5: the same with phone A **locked** (screen off) the whole time, and again with B on a different Wi-Fi or
       on mobile data too. Both phones: open **Details (what each try did)** under the pairing status; if it fails,
       note what each phone lists there.
