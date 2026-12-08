@@ -22,3 +22,6 @@ node_modules/
 
 # App updates the relay hands out (publish-update.ps1)
 relay/updates/
+
+# Private notes for Claude on this PC (home addresses etc.): never commit
+CLAUDE.local.md
