@@ -66,6 +66,7 @@
         <provider android:name=".CaptureProvider" android:authorities="${applicationId}.capture"
             android:exported="false" android:grantUriPermissions="true"/>
         <service android:name=".LiveService" android:exported="false" android:foregroundServiceType="connectedDevice"/>
+        <service android:name=".MailCheckJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <receiver android:name=".ReminderReceiver" android:exported="false"/>
         <receiver android:name=".PunchWakeReceiver" android:exported="false"/>
         <receiver android:name=".ReminderActionReceiver" android:exported="false"/>

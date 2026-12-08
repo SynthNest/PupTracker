@@ -65,13 +65,20 @@ final class LiveAlerts {
 
     static boolean isOn(Context c) { return prefs(c).getBoolean("on", false); }
 
-    /** From the web app: { on, privacy, sound, quietEnabled, quietStart, quietEnd, partnerName }. */
+    /** Background checks while Live notifications are off (MailCheckJob, 2.5.9). */
+    static boolean checksOn(Context c) { return prefs(c).getBoolean("check", false); }
+
+    /** Whether partners' syncs can be taken while the app is closed (Live notifications, or background checks). */
+    static boolean takesInBackground(Context c) { return isOn(c) || checksOn(c); }
+
+    /** From the web app: { on, check, privacy, sound, quietEnabled, quietStart, quietEnd, partnerName }. */
     static void configure(Context c, String json) {
         try {
             JSONObject o = new JSONObject(json);
             String qs = o.optString("quietStart", "22:00"), qe = o.optString("quietEnd", "07:00");
             prefs(c).edit()
                     .putBoolean("on", o.optBoolean("on", false))
+                    .putBoolean("check", o.optBoolean("check", false))
                     .putBoolean("detailed", "detailed".equals(o.optString("privacy")))
                     .putBoolean("soundOff", "off".equals(o.optString("sound")))
                     .putBoolean("quietEnabled", o.optBoolean("quietEnabled", false))
@@ -79,7 +86,7 @@ final class LiveAlerts {
                     .putString("quietEnd", HHMM.matcher(qe).matches() ? qe : "07:00")
                     .putString("partnerName", ReminderScheduler.trim(o.optString("partnerName", ""), 32))
                     .apply();
-            if (!o.optBoolean("on", false)) dropSnapshots(c, null);
+            if (!o.optBoolean("on", false) && !o.optBoolean("check", false)) dropSnapshots(c, null);
         } catch (JSONException ignored) { }
     }
 
@@ -88,7 +95,7 @@ final class LiveAlerts {
 
     /** Our last saved copy of what we share with one partner, handed back when they sync while the app is closed. */
     static void setSnapshot(Context c, String peer, String json) {
-        if (!isOn(c) || peer == null || !PEER.matcher(peer).matches()) return;
+        if (!takesInBackground(c) || peer == null || !PEER.matcher(peer).matches()) return;
         synchronized (FILES) { writeFile(c, snapshotName(peer), json); }
     }
 
@@ -136,7 +143,7 @@ final class LiveAlerts {
     }
 
     static String receiveInBackground(Context c, String peer, String payloadJson) throws IOException {
-        if (!isOn(c)) throw new IOException("not listening");
+        if (!takesInBackground(c)) throw new IOException("not listening");
         if (peer == null || !PEER.matcher(peer).matches()) throw new IOException("bad partner");
         String snapshot;
         synchronized (FILES) { snapshot = readFile(new File(c.getFilesDir(), snapshotName(peer))); }

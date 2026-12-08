@@ -291,7 +291,7 @@
       notificationPrivacy: "generic",
       paused: false, pausedAt: 0,
       roleNames: "organizer", checkinReminder: false, checkinTime: "20:00",
-      live: false, activityKeep: "forever"
+      live: false, bgCheck: true, activityKeep: "forever"
     };
   }
 

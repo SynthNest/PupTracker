@@ -56,6 +56,19 @@ public final class RelayLine {
      */
     private volatile int pingNow;
     public static final int MIN_PING_MINUTES = 2;
+    /**
+     * The steps pings move along (2.5.9). A line that heard the relay's pings growAfter times in a row asks for the next
+     * longer step (fewer wake-ups for the phone's radio, which is most of what an open line costs), up to
+     * MAX_PING_MINUTES or, after a silent drop, the step below the one that failed on this network. Most home routers
+     * and mobile networks keep a quiet connection for 15 to 30 minutes; some forget it after 5.
+     */
+    static final int[] PING_STEPS = {2, 4, 6, 8, 12, 18, 25};
+    public static final int MAX_PING_MINUTES = 25;
+    private volatile int pingCeiling = MAX_PING_MINUTES;
+    private volatile int pingsHeard; // relay pings heard on this connection since the last step
+    private volatile boolean renewing; // the line is being reconnected only to ask for the next step
+    /** Relay pings to hear before asking for longer ones (0: never). */
+    public int growAfter = 3;
     private final Handler handler;
     private final ExecutorService writer = Executors.newSingleThreadExecutor();
     private final Object lock = new Object();
@@ -105,10 +118,35 @@ public final class RelayLine {
     public int pingMinutes() { return pingNow; }
 
     /** Another network: its connections may live longer, so go back to the usual pings (from the next connection). */
-    public void resetPing() { pingNow = pingMinutes; }
+    public void resetPing() { pingNow = pingMinutes; pingCeiling = MAX_PING_MINUTES; pingsHeard = 0; }
 
-    /** The line died without a word: ask for pings twice as often from the next connection on. */
-    void diedInSilence() { pingNow = Math.max(MIN_PING_MINUTES, pingNow / 2); } // 8 → 4 → 2 minutes
+    /**
+     * The line died without a word: ask for pings twice as often from the next connection on (8 → 4 → 2 minutes), and
+     * never again for as long as the step that failed, on this network.
+     */
+    void diedInSilence() {
+        int was = pingNow;
+        int below = MIN_PING_MINUTES;
+        for (int st : PING_STEPS) if (st < was) below = st;
+        pingCeiling = Math.min(pingCeiling, below);
+        pingNow = Math.max(MIN_PING_MINUTES, was / 2);
+        pingsHeard = 0;
+    }
+
+    /** The longest pings this line may still try on this network. */
+    public int pingCeiling() { return pingCeiling; }
+
+    /** A relay ping came: after enough of them, the next longer step (true: reconnect to ask for it). */
+    private boolean heardPing() {
+        if (growAfter <= 0 || ++pingsHeard < growAfter) return false;
+        pingsHeard = 0;
+        int next = pingNow;
+        for (int st : PING_STEPS) if (st > pingNow) { next = st; break; }
+        next = Math.min(next, Math.min(pingCeiling, MAX_PING_MINUTES));
+        if (next <= pingNow) return false;
+        pingNow = next;
+        return true;
+    }
 
     /**
      * Ask the relay again for every letter it keeps for this line's inboxes: one that couldn't be taken a moment ago
@@ -251,6 +289,8 @@ public final class RelayLine {
             }
             boolean was;
             long wait;
+            boolean renew = renewing;
+            renewing = false;
             synchronized (lock) {
                 was = connected;
                 connected = false;
@@ -259,6 +299,11 @@ public final class RelayLine {
                 present.clear();
                 failWaiting();
                 if (closed) return;
+                if (renew) {
+                    // Only reconnecting to ask for longer pings: straight back, and nobody is told it was down.
+                    failures = 0;
+                    continue;
+                }
                 problem = why.isEmpty() ? "unreachable" : why;
                 wait = BACKOFF_MS[Math.min(failures, BACKOFF_MS.length - 1)];
                 failures++;
@@ -303,6 +348,7 @@ public final class RelayLine {
             socket = s;
         }
         final int ping = pingNow;
+        pingsHeard = 0;
         o.write(SyncProtocol.concat(MAGIC, new byte[]{(byte) ping}));
         o.flush();
         InputStream raw = s.getInputStream();
@@ -343,7 +389,12 @@ public final class RelayLine {
             lastHeard = System.currentTimeMillis();
             framesHeard++;
             switch (type) {
-                case 'p': write('q', new byte[0]); break;
+                case 'p':
+                    write('q', new byte[0]);
+                    // Pings this far apart get through here: ask for longer ones. The relay only hears the interval in
+                    // the hello, so the line reconnects, right after a ping, when nothing else is on the way.
+                    if (heardPing()) { renewing = true; return ""; }
+                    break;
                 case 'q': break;
                 case 'K': {
                     int[] r;

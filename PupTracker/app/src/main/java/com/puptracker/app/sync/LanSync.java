@@ -217,6 +217,16 @@ public final class LanSync {
     private final Map<String, NsdManager.RegistrationListener> registrations = new HashMap<>();
     private NsdManager.DiscoveryListener discovery;
     private WifiManager.MulticastLock multicastLock;
+    private Map<String, String> nsdNames = new HashMap<>(); // service name -> partner, guarded by this
+    private long discoveryAt;                               // guarded by this
+    /**
+     * In the background, looking for the partner on the Wi-Fi only runs this long after it starts (listening began, the
+     * app went to the background, or the network changed), when relay letters reach every partner anyway (2.5.9).
+     * Looking needs a "multicast lock", which wakes the phone for every broadcast on the Wi-Fi (TVs, printers, smart
+     * speakers): kept on all day, that was the biggest battery cost of Live notifications. This phone still announces
+     * itself, and the partner's last address is still tried first.
+     */
+    static final long DISCOVERY_BURST_MS = 60_000;
 
     public LanSync(Context context, Listener listener, boolean allowLoopback) {
         this.ctx = context.getApplicationContext();
@@ -354,7 +364,7 @@ public final class LanSync {
         foreground = false;
         lastActiveAt = System.currentTimeMillis();
         pairingCode = null;
-        if (background && isPaired()) return; // the Live notifications service keeps listening
+        if (background && isPaired()) { trimDiscoveryLater(); return; } // the Live notifications service keeps listening
         if (activeInvite() != null || joining != null) return; // a remote pairing survives a trip to the messenger
         stopNsd();
         stopServer();
@@ -791,10 +801,12 @@ public final class LanSync {
     }
 
     private synchronized void startNsd() {
-        if (!registrations.isEmpty() || server == null) return;
+        if (server == null) return;
+        if (!registrations.isEmpty()) { startDiscovery(); return; }
         final Map<String, String> names = new HashMap<>(); // service name -> partner
         for (String id : peers()) { String n = serviceName(id); if (n != null) names.put(n, id); }
         if (names.isEmpty()) return;
+        nsdNames = names;
         try {
             nsd = (NsdManager) ctx.getSystemService(Context.NSD_SERVICE);
             if (nsd == null) return;
@@ -812,7 +824,15 @@ public final class LanSync {
                 registrations.put(en.getValue(), reg);
                 nsd.registerService(info, NsdManager.PROTOCOL_DNS_SD, reg);
             }
+        } catch (Exception ignored) { }
+        startDiscovery();
+    }
 
+    /** Look for the partner's phone on the Wi-Fi (see DISCOVERY_BURST_MS for how long, in the background). */
+    private synchronized void startDiscovery() {
+        if (discovery != null || nsd == null || registrations.isEmpty()) return;
+        final Map<String, String> names = nsdNames;
+        try {
             WifiManager wm = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) { multicastLock = wm.createMulticastLock("pup-sync"); multicastLock.setReferenceCounted(false); multicastLock.acquire(); }
             discovery = new NsdManager.DiscoveryListener() {
@@ -828,7 +848,41 @@ public final class LanSync {
                 }
             };
             nsd.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discovery);
+            discoveryAt = System.currentTimeMillis();
         } catch (Exception ignored) { }
+        if (!foreground) trimDiscoveryLater();
+    }
+
+    private synchronized void stopDiscovery() {
+        try { if (nsd != null && discovery != null) nsd.stopServiceDiscovery(discovery); } catch (Exception ignored) { }
+        try { if (multicastLock != null && multicastLock.isHeld()) multicastLock.release(); } catch (Exception ignored) { }
+        discovery = null; multicastLock = null;
+    }
+
+    /**
+     * In the background, stop looking once the burst is over if relay letters reach every partner (they don't need the
+     * Wi-Fi to find each other then). Without a relay, Live notifications keep looking, as before.
+     */
+    private synchronized void trimDiscovery() {
+        if (discovery == null || foreground) return;
+        if (System.currentTimeMillis() - discoveryAt < DISCOVERY_BURST_MS - 1000) return;
+        if (allCovered()) stopDiscovery();
+    }
+
+    private void trimDiscoveryLater() {
+        Thread t = new Thread(() -> {
+            try { Thread.sleep(DISCOVERY_BURST_MS); } catch (InterruptedException e) { return; }
+            trimDiscovery();
+        }, "pup-sync-look");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Moved networks: look around the new one for a while (the partner may be on it). */
+    private synchronized void lookAgain() {
+        if (!(foreground || background) || registrations.isEmpty()) return;
+        if (discovery != null) { if (!foreground) { discoveryAt = System.currentTimeMillis(); trimDiscoveryLater(); } return; }
+        startDiscovery();
     }
 
     @SuppressWarnings("deprecation")
@@ -855,9 +909,7 @@ public final class LanSync {
             try { if (nsd != null) nsd.unregisterService(reg); } catch (Exception ignored) { }
         }
         registrations.clear();
-        try { if (nsd != null && discovery != null) nsd.stopServiceDiscovery(discovery); } catch (Exception ignored) { }
-        try { if (multicastLock != null && multicastLock.isHeld()) multicastLock.release(); } catch (Exception ignored) { }
-        discovery = null; multicastLock = null;
+        stopDiscovery();
     }
 
     // ----------------------------------------------------------------- internet sync
@@ -1371,12 +1423,26 @@ public final class LanSync {
         long now = System.currentTimeMillis();
         if (now > slot + 2000) return 0;
         notifyAll(); // the punch thread checks the clock now
+        // Letters reach everyone and nothing waits: the slot only looks after the lines. Stay awake a few seconds
+        // instead of the whole meeting, unless a line needs a check (which waits up to 15 s for the relay) (2.5.9).
+        boolean waiting;
+        synchronized (remoteLock) { waiting = !pending.isEmpty(); }
+        if (!waiting && allCovered() && !linesNeedKick(now)) return Math.max(1000, slot + 4000 - now);
         return Math.min(75_000, slot + WINDOW_OPEN_MS + 3000 - now);
+    }
+
+    /** Whether kickLines(false) would check a line now (down, or quiet for longer than its pings allow). */
+    private synchronized boolean linesNeedKick(long now) {
+        for (RelayLine l : lines.values()) {
+            if (!l.isConnected() || now - l.lastHeard() > l.pingMinutes() * 60_000L + 60_000) return true;
+        }
+        return false;
     }
 
     /** Every partner gets the slot at once (each phone punches from the same port to different partners). */
     private void runWindow(long deadline) {
         kickLines(false);
+        trimDiscovery();
         List<String> ids = peers();
         if (ids.size() == 1) { runWindow(ids.get(0), deadline, false); return; }
         List<Thread> ts = new ArrayList<>();
@@ -1879,7 +1945,7 @@ public final class LanSync {
         Network def = defaultNetwork();
         boolean moved = def != null && !def.equals(lastNetwork);
         if (def != null) lastNetwork = def;
-        if (moved) kickLines(true); // connections on the old network are gone
+        if (moved) { kickLines(true); lookAgain(); } // connections on the old network are gone
         if (now.equals(lastSeenInfo)) return;
         lastSeenInfo = now;
         if (!moved) kickLines(true);
@@ -1977,7 +2043,7 @@ public final class LanSync {
         Map<String, String> mine = new HashMap<>(), theirs = new HashMap<>();
         Map<String, List<String>> covering = new HashMap<>();
         Map<String, Interest> want = new java.util.LinkedHashMap<>();
-        boolean on = remoteOn() && punchThread != null && punchThread.isAlive();
+        boolean on = remoteOn() && (checking || punchThread != null && punchThread.isAlive());
         if (on) for (String peer : peers()) {
             String me = myIdFor(peer);
             if (me.isEmpty()) continue;
@@ -2034,6 +2100,72 @@ public final class LanSync {
             }
         }
         if (!want.isEmpty() || !covering.isEmpty()) emit("lineChanged", "lines", String.valueOf(want.size()));
+    }
+
+    // ----------------------------------------------------------------- checking the mailbox now and then (2.5.9)
+    //
+    // With Live notifications off, nothing listens while the app is closed. Background checks (MailCheckJob) open the
+    // lines for a few seconds about every half hour, when Android lets the app run: the relay hands over whatever
+    // letters wait for this phone, they're merged in the background as with Live notifications (notifications
+    // included), the answers go back, and the lines close again. No permanent notification, but nothing is instant.
+
+    private volatile boolean checking;
+    static final long CHECK_QUIET_MS = 3000;
+
+    /** Whether a background check could fetch anything: paired, internet sync on, and a relay for some partner. */
+    public boolean canCheckMail() {
+        if (!isPaired() || !remoteOn()) return false;
+        for (String peer : peers()) if (!relaysFor(peerInfo(peer)).isEmpty()) return true;
+        return false;
+    }
+
+    /**
+     * Open the lines, take the letters waiting at the relay, answer them, and close the lines again (unless the app
+     * was opened or Live notifications started meanwhile). At most maxMs; never on the UI thread. Returns how many
+     * lines were reached.
+     */
+    public int checkMail(long maxMs) {
+        long end = System.currentTimeMillis() + maxMs;
+        List<RelayLine> ls;
+        synchronized (this) {
+            if (foreground || background || checking || !canCheckMail()) return 0;
+            checking = true;
+            updateLines();
+            ls = new ArrayList<>(lines.values());
+        }
+        int reached = 0;
+        try {
+            if (ls.isEmpty()) return 0;
+            // Connected (or given up on), then quiet for a moment: the relay hands kept letters over at once.
+            while (System.currentTimeMillis() < end) {
+                boolean all = true;
+                for (RelayLine l : ls) if (!l.isConnected()) all = false;
+                if (all) break;
+                Thread.sleep(250);
+            }
+            for (RelayLine l : ls) if (l.isConnected()) reached++;
+            if (reached == 0) return 0;
+            while (System.currentTimeMillis() < end) {
+                long last = 0;
+                for (RelayLine l : ls) last = Math.max(last, l.lastHeard());
+                if (System.currentTimeMillis() - last >= CHECK_QUIET_MS) break;
+                Thread.sleep(250);
+            }
+            // The letters are merged and answered on the letter thread: wait for it to finish them.
+            java.util.concurrent.Future<?> f = letterWork.submit(() -> { });
+            f.get(Math.max(1, end - System.currentTimeMillis()), TimeUnit.MILLISECONDS);
+            Thread.sleep(1000); // acknowledgements and answers on their way out
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException | RuntimeException e) {
+            Log.w(TAG, "mail check: " + e.getClass().getSimpleName());
+        } finally {
+            synchronized (this) {
+                checking = false;
+                if (!foreground && !background && (punchThread == null || !punchThread.isAlive())) closeLines();
+            }
+        }
+        return reached;
     }
 
     private synchronized void closeLines() {

@@ -271,6 +271,16 @@ Both phones on 2.5.8, paired, internet sync and **Live notifications** on, the r
 - [ ] Phone A walks out of Wi-Fi range onto mobile data (or turns Wi-Fi off): within about 10 seconds the status says
       "Always connected to … ✓" again, and a change from A reaches B.
 
+## 4e. Background checks and battery (2.5.9)
+Both phones on 2.5.9, paired, internet sync on, the relay computer set on both.
+- [ ] Phone B: Live notifications **off**. Settings → Live notifications shows "Check in the background while Live
+      notifications are off" ticked, with "On. About every half hour…". Swipe Pup Tracker away on B.
+- [ ] Phone A makes a change (a check-in, a note). Within about 30–45 minutes, B shows a notification without being
+      opened (B unlocked or charging makes it faster). Opening B shows the change at once either way.
+- [ ] Untick the background check on B, make another change on A: nothing on B until B is opened.
+- [ ] Phone B: Live notifications **on**. Changes from A still arrive within seconds. After a day, Settings → Battery →
+      Battery usage → Pup Tracker: note the percentage (compare with 2.5.8 if you noted it).
+
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).
 - [ ] Unzip `PupRelay-2.5.3-windows.zip` into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).

@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.5.8 (`versionCode 31`)
+**Project snapshot:** v2.5.9 (`versionCode 32`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1744,3 +1744,31 @@ battery restrictions; the relay's public IPv4 can change (both phones need the n
 unacknowledged letter comes again on `redeliver()`), Node 91, device 46, lint 0 errors (4 old warnings). Emulators via
 the real relay: both online → check-in at B in ~1 s; B closed + A's `mailInSeq` removed → letter kept → delivered on
 open; A Wi-Fi off → line back in ~4 s, sync in 1 s.
+
+## 42. v2.5.9 background push investigation, background checks, cheaper Live (2026-12-08)
+
+**Owner's question:** can the relay be its own push service so Live notifications (and its permanent notification and
+battery use) aren't needed? The owner supplied a brief asking to investigate UnifiedPush/ntfy first. Full write-up:
+`BACKGROUND_SYNC_INVESTIGATION.md`.
+
+**Finding:** without FCM, every UnifiedPush distributor (ntfy F-Droid/self-hosted, Sunup, …) keeps its own connection
+in its own foreground service with a permanent notification. For one app with its own relay that is no gain (same
+notification, same radio wake-ups, plus a second app, server and port), so it wasn't built.
+
+**Built instead:**
+- `MailCheckJob` (JobScheduler, 30 min ± 10, any network, persisted) → `LanSync.checkMail(30 s)`: opens the lines
+  (`checking` makes `updateLines` run without the punch thread), waits for connect + 3 s quiet + the letter thread,
+  closes them. Scheduled from `LiveService.sync` only when `LiveAlerts.checksOn && !isOn && canCheckMail()`.
+  `receiveInBackground`/`setSnapshot` accept Live **or** checks (`takesInBackground`); `SyncHub` fetches proof media
+  only with Live on. Web setting `bgCheck` (default true) → `setLive {check}`; `#check-box` in the Live panel.
+- Discovery bursts: `startNsd` split into registration + `startDiscovery`; in the background `trimDiscovery` stops
+  discovery and releases the multicast lock after `DISCOVERY_BURST_MS` (60 s) when `allCovered()`; `lookAgain` on a
+  network move; every slot trims too. Without relays nothing changes.
+- `RelayLine` ping steps `PING_STEPS` up to `MAX_PING_MINUTES` 25: after `growAfter` (3) relay pings, reconnect
+  quietly (`renewing`: no onState(false), no back-off) asking for the next step; `diedInSilence` also lowers
+  `pingCeiling` below the failed step; `resetPing` clears it. Relay: `pingMinuteMs` test knob only.
+- `wakeHoldFor`: ~5 s instead of ~16 s for slots that only look after healthy lines (`linesNeedKick`).
+
+**Verified:** emulators through the real relay (test mode): Live off + B closed → forced job took A's letter, answered,
+inbox merged on open; Live on → job cancelled, multicast lock released ~60 s after closing, closed B got A's check-in
+with a notification within the minute. JVM 94, Node 91, lint 0 errors / 4 old warnings.
