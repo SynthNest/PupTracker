@@ -2492,6 +2492,8 @@
     const err = callNative("setRelays", v);
     if (err) return String(err);
     refreshSyncStatus();
+    const list = v.split(/[\s,]+/).filter(Boolean);
+    if (list.length && list.every(homeOnlyRelay)) toast("Saved. That address only works on the relay computer's own Wi-Fi: for away from home, add the \"Address for the app\" that PupRelay shows too.");
     return "";
   }
 
@@ -2739,7 +2741,7 @@
       const j = syncStatus.remoteJoin;
       if (j && j.reply) {
         // Tappable through the inviting phone's relay, like the invite (its page only hands the link to the app).
-        const relay = (j.relays || []).find((r) => r && !r.startsWith("[")) || relayForLinks();
+        const relay = relayForLinks(j.relays || []) || relayForLinks();
         callNative("shareText", relay
           ? `Pup Tracker reply. Tap it on the phone that sent the invite: http://${relay}/open#puptracker://join?p=${j.reply}\nIf the link doesn't open the app, copy this message and open Pup Tracker.`
           : `Pup Tracker reply. On the phone that sent the invite, copy this whole message and open Pup Tracker: it uses it by itself.\n${j.reply}`);
@@ -2849,7 +2851,18 @@
   }
 
   /** A relay the other phone's browser can open: an IPv4 address or a name (messengers don't link [IPv6] addresses). */
-  function relayForLinks() { return relayList().find((r) => r && !r.startsWith("[")) || ""; }
+  function relayForLinks(list) { return (list || relayList()).find((r) => r && !r.startsWith("[") && !homeOnlyRelay(r)) || ""; }
+
+  /**
+   * A relay address that only works on the relay's own home network (10.x, 192.168.x, 172.16–31.x, …): no use in a
+   * link for a partner who's somewhere else, and no use to this phone away from home (2.5.7).
+   */
+  function homeOnlyRelay(r) {
+    const m = /^(\d+)\.(\d+)\.\d+\.\d+(:\d+)?$/.exec(String(r || ""));
+    if (!m) return /^\[(f[cd]|fe[89ab])/i.test(String(r || ""));
+    const a = +m[1], b = +m[2];
+    return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
+  }
 
   function shareInvite(code) {
     if (!code) return;

@@ -312,4 +312,30 @@ public class RemoteLinkTest {
         assertEquals("hi", new String(got, StandardCharsets.US_ASCII));
         for (Socket s : both) s.close();
     }
+
+    @Test public void connectFirstTriesEveryAddressAtOnceAndKeepsOnlyTheOneThatAnswers() throws Exception {
+        try (ServerSocket good = new ServerSocket(0, 5, InetAddress.getLoopbackAddress());
+             ServerSocket wrong = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) {
+            int closedPort;
+            try (ServerSocket gone = new ServerSocket(0, 5, InetAddress.getLoopbackAddress())) { closedPort = gone.getLocalPort(); }
+            java.util.List<InetSocketAddress> targets = java.util.Arrays.asList(
+                    new InetSocketAddress("192.0.2.1", 47391),                       // nowhere: never answers
+                    new InetSocketAddress(InetAddress.getLoopbackAddress(), closedPort), // refused
+                    new InetSocketAddress(InetAddress.getLoopbackAddress(), wrong.getLocalPort()),
+                    new InetSocketAddress(InetAddress.getLoopbackAddress(), good.getLocalPort()));
+            long t0 = System.currentTimeMillis();
+            Socket s = RemoteLink.connectFirst(targets, 3000, c -> c.getPort() == good.getLocalPort());
+            long took = System.currentTimeMillis() - t0;
+            assertNotNull(s);
+            assertEquals(good.getLocalPort(), s.getPort());
+            assertTrue("didn't wait for the address that never answers: " + took + " ms", took < 2500);
+            wrong.setSoTimeout(3000);
+            try (Socket other = wrong.accept()) {
+                other.setSoTimeout(3000);
+                assertEquals("the one that failed the check was hung up", -1, other.getInputStream().read());
+            }
+            s.close();
+        }
+        assertNull(RemoteLink.connectFirst(java.util.Collections.emptyList(), 1000, c -> true));
+    }
 }

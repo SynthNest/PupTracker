@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.5.6 (`versionCode 29`)
+**Project snapshot:** v2.5.7 (`versionCode 30`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1651,3 +1651,42 @@ direct, no TCP, no relay), B's invite carrying a relay: A joined → "Send a rep
 as `puptracker://join?p=…` (VIEW) → hasReply, trace line → next slot both "met over udp", both 249 223, confirmed
 → paired (Sam organizer / Pup participant).
 
+## 40. v2.5.7 audit of pairing from afar (cellular / different Wi-Fis) (2026-12-07)
+
+**Owner's question:** what else can make pairing apart fail, and why did 1.11.0 pair "instantly" with no reply?
+**1.11:** the joiner connected straight to the inviting phone (`tryJoinDirect`), which was on a home Wi-Fi with a
+reachable IPv6 address: no slot, no reply. That path is unchanged, but a phone on mobile data is almost never
+reachable that way (carrier firewalls/CGNAT), so with Wi-Fi off the relay is the route that has to work.
+
+**Found and fixed:**
+- *Slow meeting.* Both phones went to the relay only at :00/:30 and stayed 12 s (`WINDOW_OPEN_MS`), so the
+  number took up to half a minute, and a few seconds' clock difference (or a slow direct try first) could make
+  them miss each other. Now `pairLoop`: an inviter with no reply yet stays at the relay `WINDOW_MS - 2500` of every 30 s, and both
+  the joiner (invite has relays) and the inviter (has relays) go right away on their first pass (`now1`, joiner
+  skips the direct try it just made). Emulators through the real relay (public IPv4, hairpin): number in about
+  2.3 s on all 4 runs of the final build (15 s on a run before the inviter's first-pass change).
+- *Relay idle cut during the number check.* PupRelay closes a joined pair after `idleMs` 120 s with no bytes;
+  the number can show for `CONFIRM_TIMEOUT_MS` 3 min and nothing was sent meanwhile (mobile NATs drop idle TCP
+  too). Now `RemotePair.decide` sends an encrypted `STILL_HERE` (2) frame every `keepaliveMs` 20 s until this
+  person answers, and the reader skips them. Only when both pair infos carry `"pairKeepalive":1`
+  (`KEEPALIVE_FLAG`, set in `myPairInfo`), so an older phone never sees a byte it doesn't understand. Emulators:
+  number left 150 s through the real relay → paired.
+- *Direct tries in a row.* `tryJoinDirect` tried each address with a 5 s connect, one after another (phones list
+  several IPv6 addresses), eating the slot. Now `RemoteLink.connectFirst` opens all at once; the first that
+  connects and passes the invite knock wins, the rest are closed.
+- *A stalled exchange held pairing for minutes.* The pipe's read timeout before the number shows is now
+  `PAIR_EXCHANGE_TIMEOUT_MS` 20 s (`runJoin`/`runHostPairing`); `Confirm.beforeNumber()` raises it to
+  `CONFIRM_TIMEOUT_MS + 60 s` once the number is about to show.
+- *Home-only relay address in links.* `relayForLinks` skips 10/8, 127/8, 192.168/16, 172.16/12, 169.254/16,
+  100.64/10 and fc/fd/fe80 IPv6, so a link never points at an address that only works on the relay's own Wi-Fi;
+  saving relays that are all home-only shows a toast naming PupRelay's "Address for the app".
+
+**Known limits (not fixable in the app):** a network that blocks outgoing port 48400 (some guest/hotel/school/work
+Wi-Fi or VPNs) can't reach the relay: the reply route or another network is the way then. Battery restrictions
+("deep sleeping" apps on Samsung, etc.) can still stop the foreground service. The relay's public IPv4 can change
+(home internet); invites then point at the old one until the address is updated. The relay refuses a second meeting
+for the same token within `DUPLICATE_MS` 8 s (the loop's timing keeps well clear of it).
+
+**Tests run:** JVM 91 (+3: keepalive with both on 2.5.7, an older joiner gets no still-here frames,
+`connectFirst` all-at-once/winner/losers closed), Node 91, device 46, lint 0 errors (4 old warnings). Emulators:
+relay route (punch mode both) ×4, 150 s number wait, reply route over UDP (no relays), same-Wi-Fi code pairing + sync.

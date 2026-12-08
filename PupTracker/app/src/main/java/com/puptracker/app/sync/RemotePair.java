@@ -54,6 +54,14 @@ public final class RemotePair {
     public static final String REPLY_PREFIX = "PUPR1.";
     public static final long INVITE_TTL_MS = 15 * 60 * 1000L;
     public static final int CONFIRM_TIMEOUT_MS = 3 * 60 * 1000;
+    /**
+     * In a phone's pairing info when it sends "still here" while its person compares the number (2.5.7). Only sent to
+     * a phone whose info says it understands them: an older one would take one for an answer.
+     */
+    public static final String KEEPALIVE_FLAG = "\"pairKeepalive\":1";
+    /** How often "still here" goes out while the number is showing: a relay closes a pair that's quiet for 2 minutes. */
+    static volatile long keepaliveMs = 20_000;
+    private static final byte ANSWER_NO = 0, ANSWER_YES = 1, STILL_HERE = 2;
     public static final int MAX_ATTEMPTS = 3;
     public static final int MAX_WRONG_KNOCKS = 5;
 
@@ -176,6 +184,8 @@ public final class RemotePair {
         boolean confirm(String number, String peerInfo) throws Exception;
         /** The other phone said no or hung up while the number was showing: stop waiting for an answer here. */
         default void peerStopped() { }
+        /** The keys are agreed and the number is about to show: from here on the wait is a person's, not a network's. */
+        default void beforeNumber() { }
     }
 
     public static final class Result {
@@ -245,7 +255,7 @@ public final class RemotePair {
         try {
             SyncProtocol.writeFrame(out, SyncCrypto.encrypt(k.msg, myInfo.getBytes(StandardCharsets.UTF_8), AAD_JOINER, random));
             String peer = new String(SyncCrypto.decrypt(k.msg, RemoteLink.readSmall(in, MAX_INFO_BYTES), AAD_HOST), StandardCharsets.UTF_8);
-            decide(in, out, k, peer, confirm, AAD_JOINER_OK, AAD_HOST_OK, random);
+            decide(in, out, k, peer, confirm, AAD_JOINER_OK, AAD_HOST_OK, random, myInfo.contains(KEEPALIVE_FLAG) && peer.contains(KEEPALIVE_FLAG));
             return new Result(k.pair, peer);
         } finally {
             SyncCrypto.wipe(k.msg);
@@ -264,7 +274,7 @@ public final class RemotePair {
         try {
             String peer = new String(SyncCrypto.decrypt(k.msg, RemoteLink.readSmall(in, MAX_INFO_BYTES), AAD_JOINER), StandardCharsets.UTF_8);
             SyncProtocol.writeFrame(out, SyncCrypto.encrypt(k.msg, myInfo.getBytes(StandardCharsets.UTF_8), AAD_HOST, random));
-            decide(in, out, k, peer, confirm, AAD_HOST_OK, AAD_JOINER_OK, random);
+            decide(in, out, k, peer, confirm, AAD_HOST_OK, AAD_JOINER_OK, random, myInfo.contains(KEEPALIVE_FLAG) && peer.contains(KEEPALIVE_FLAG));
             return new Result(k.pair, peer);
         } finally {
             SyncCrypto.wipe(k.msg);
@@ -277,16 +287,21 @@ public final class RemotePair {
      * Returns only when both said yes. The answers are encrypted with the new message key, so a yes also proves the
      * other phone ended up with the same keys.
      */
-    private static void decide(InputStream in, OutputStream out, Keys k, String peer, Confirm confirm, byte[] myAad, byte[] theirAad, SecureRandom random) throws Exception {
+    private static void decide(InputStream in, OutputStream out, Keys k, String peer, Confirm confirm, byte[] myAad, byte[] theirAad, SecureRandom random, boolean keepalive) throws Exception {
+        confirm.beforeNumber();
         final byte[] msgKey = k.msg.clone();
         final AtomicReference<Object> theirs = new AtomicReference<>(); // Boolean, or the Exception that ended reading
         final CountDownLatch got = new CountDownLatch(1);
         Thread reader = new Thread(() -> {
             boolean yes = false;
             try {
-                byte[] b = SyncCrypto.decrypt(msgKey, RemoteLink.readSmall(in, 64), theirAad);
-                yes = b.length == 1 && b[0] == 1;
-                theirs.set(yes);
+                while (true) {
+                    byte[] b = SyncCrypto.decrypt(msgKey, RemoteLink.readSmall(in, 64), theirAad);
+                    if (keepalive && b.length == 1 && b[0] == STILL_HERE) continue; // their person is still looking
+                    yes = b.length == 1 && b[0] == ANSWER_YES;
+                    theirs.set(yes);
+                    break;
+                }
             } catch (Exception e) {
                 theirs.set(e);
             } finally {
@@ -298,11 +313,44 @@ public final class RemotePair {
         reader.setDaemon(true);
         reader.start();
 
-        boolean yes = confirm.confirm(k.number, peer);
-        byte[] mine = SyncCrypto.encrypt(k.msg, new byte[]{(byte) (yes ? 1 : 0)}, myAad, random);
+        // While this person looks and compares, keep the connection busy, or a relay or a mobile network closes it.
+        final Object sending = new Object();
+        final boolean[] answered = {false};
+        Thread pinger = null;
+        if (keepalive) {
+            final byte[] pingKey = k.msg.clone();
+            pinger = new Thread(() -> {
+                try {
+                    while (true) {
+                        Thread.sleep(keepaliveMs);
+                        synchronized (sending) {
+                            if (answered[0]) return;
+                            SyncProtocol.writeFrame(out, SyncCrypto.encrypt(pingKey, new byte[]{STILL_HERE}, myAad, random));
+                        }
+                    }
+                } catch (Exception e) {
+                    // stopped, or the connection is gone: the answer (or its failure) tells the rest
+                } finally {
+                    SyncCrypto.wipe(pingKey);
+                }
+            }, "pup-pair-still-here");
+            pinger.setDaemon(true);
+            pinger.start();
+        }
+
+        boolean yes;
+        try {
+            yes = confirm.confirm(k.number, peer);
+        } finally {
+            synchronized (sending) { answered[0] = true; }
+            if (pinger != null) pinger.interrupt();
+        }
+        byte[] mine = SyncCrypto.encrypt(k.msg, new byte[]{yes ? ANSWER_YES : ANSWER_NO}, myAad, random);
         // The other phone may already have hung up after its own "no", so a failed send is judged by its answer.
         IOException sendFailed = null;
-        try { SyncProtocol.writeFrame(out, mine); } catch (IOException e) { sendFailed = e; }
+        synchronized (sending) {
+            try { SyncProtocol.writeFrame(out, mine); } catch (IOException e) { sendFailed = e; }
+        }
         if (!yes) {
             Object t = theirs.get();
             throw new NotConfirmed("not confirmed", Boolean.FALSE.equals(t) || t instanceof Exception);

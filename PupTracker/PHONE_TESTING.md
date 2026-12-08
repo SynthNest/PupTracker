@@ -251,6 +251,12 @@ Update the relay computer first (restart it, or run the new PupRelay.exe), so it
 - [ ] 2.5.5: the same with phone A **locked** (screen off) the whole time, and again with B on a different Wi-Fi or
       on mobile data too. Both phones: open **Details (what each try did)** under the pairing status; if it fails,
       note what each phone lists there.
+- [ ] 2.5.7 (both phones on 2.5.7, phone A on mobile data, phone B on another Wi-Fi or mobile data): phone B taps
+      Join right after the invite arrives. The number should show within about 5 seconds, without a reply.
+- [ ] 2.5.7: leave the number showing for 2½ minutes before tapping **The numbers match** on both. It still pairs
+      (before, the relay hung up after 2 minutes of quiet).
+- [ ] 2.5.7: in the relay settings, saving only the relay computer's home address (like 10.0.0.x or 192.168.x.x)
+      warns that it only works on that Wi-Fi; invite links use the "Address for the app" instead.
 
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).

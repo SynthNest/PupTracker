@@ -111,6 +111,10 @@ public final class LanSync {
 
     // Internet sync (see RemoteLink). Off unless the user turns it on; the local network is always tried first.
     private static final int REMOTE_CONNECT_MS = 5000;
+    /** Pairing, before the number shows: each step is a quick exchange of keys. */
+    private static final int PAIR_EXCHANGE_TIMEOUT_MS = 20_000;
+    /** The connection the pairing exchange runs on right now (its read timeout grows once the number shows). */
+    private volatile Pipe pairPipe;
     private static final long WINDOW_MS = 30_000;        // both phones try a firewall punch at the start of every half minute
     private static final long WINDOW_OPEN_MS = 12_000;
     private static final long PENDING_MS = 15 * 60_000;    // keep trying a waiting sync this long
@@ -2485,20 +2489,17 @@ public final class LanSync {
         if (forcedPunch()) return false; // debug: meet in a slot only
         List<InetSocketAddress> targets = directTargets(RemoteLink.parse(inv.info, remoteTestMode));
         if (!targets.isEmpty()) trace("Trying their phone directly (" + targets.size() + (targets.size() == 1 ? " address)" : " addresses)"));
-        for (InetSocketAddress t : targets) {
-            if (joining != inv) return true;
-            Socket s = new Socket();
+        if (targets.isEmpty() || joining != inv) return joining != inv;
+        // All addresses at once (2.5.7): one after another took up to 5 s each on networks that drop the attempts.
+        Socket s = RemoteLink.connectFirst(targets, REMOTE_CONNECT_MS, c -> {
             try {
-                s.connect(t, REMOTE_CONNECT_MS);
-                s.setSoTimeout(15_000);
-                RemoteLink.openInvite(s.getInputStream(), s.getOutputStream(), inv.secret, random);
-            } catch (Exception e) {
-                closeQuietly(s);
-                continue;
-            }
-            try { return runJoin(Pipe.of(s), inv); } finally { closeQuietly(s); }
-        }
-        return false;
+                c.setSoTimeout(15_000);
+                RemoteLink.openInvite(c.getInputStream(), c.getOutputStream(), inv.secret, random);
+                return true;
+            } catch (Exception e) { return false; }
+        });
+        if (s == null) return joining != inv;
+        try { return runJoin(Pipe.of(s), inv); } finally { closeQuietly(s); }
     }
 
     /** Joining phone's side of the exchange. True when finished (paired or stopped for good), false to keep trying. */
@@ -2509,7 +2510,10 @@ public final class LanSync {
         final Nearby nj = nearbyJoin;
         sasNearby = nearby;
         try {
-            s.setReadTimeout(RemotePair.CONFIRM_TIMEOUT_MS + 60_000);
+            // Short until the number shows (a stalled connection mustn't hold up the next try for minutes), then long
+            // enough for the people to compare it (sasConfirm.beforeNumber).
+            s.setReadTimeout(PAIR_EXCHANGE_TIMEOUT_MS);
+            pairPipe = s;
             emit("remotePairState", "stage", "connected");
             RemotePair.Result res = RemotePair.join(s.in(), s.out(), inv, myPairInfo(), sasConfirm, random);
             if (nj != null && nj.invite == inv) finishRemotePairing(res, true, nj.host.getHostAddress(), nj.port, nearby);
@@ -2559,7 +2563,10 @@ public final class LanSync {
         final boolean nearby = RemotePair.isNearby(inv);
         sasNearby = nearby;
         try {
-            s.setReadTimeout(RemotePair.CONFIRM_TIMEOUT_MS + 60_000);
+            // Short until the number shows (a stalled connection mustn't hold up the next try for minutes), then long
+            // enough for the people to compare it (sasConfirm.beforeNumber).
+            s.setReadTimeout(PAIR_EXCHANGE_TIMEOUT_MS);
+            pairPipe = s;
             emit("remotePairState", "stage", "connected");
             RemotePair.Result res = RemotePair.host(s.in(), s.out(), inv, myPairInfo(), sasConfirm, random);
             finishRemotePairing(res, false, lanHost, DEFAULT_PORT, nearby);
@@ -2572,6 +2579,7 @@ public final class LanSync {
     private String myPairInfo() throws JSONException {
         JSONObject o = new JSONObject(myInfoJson);
         o.put("net", RemoteLink.format(myInfo()));
+        o.put("pairKeepalive", 1); // understands "still here" while the number shows (RemotePair.KEEPALIVE_FLAG)
         return o.toString();
     }
 
@@ -2796,6 +2804,10 @@ public final class LanSync {
     private final RemotePair.Confirm sasConfirm = new RemotePair.Confirm() {
         @Override public boolean confirm(String number, String peerInfo) throws Exception { return askSas(number, peerInfo); }
         @Override public void peerStopped() { sasAnswer.offer(false); } // closes the question here right away
+        @Override public void beforeNumber() {
+            Pipe p = pairPipe;
+            if (p != null) try { p.setReadTimeout(RemotePair.CONFIRM_TIMEOUT_MS + 60_000); } catch (IOException ignored) { }
+        }
     };
 
     /** The person's answer to "do both phones show this number?". */
@@ -2873,11 +2885,20 @@ public final class LanSync {
     /** While an invite waits for a reply, or this phone is joining one: try to meet every half minute. */
     private void pairLoop() {
         Thread me = Thread.currentThread();
+        boolean first = true;
         try {
             while (!me.isInterrupted()) {
                 long now = System.currentTimeMillis();
                 long start = now - now % WINDOW_MS;
                 if (now - start > 1500) start += WINDOW_MS;
+                // Joining an invite with a relay: the inviting phone waits there nearly all the time (see below), so go
+                // right away instead of at the next half minute. It was just tried directly (joinFirstTry). And a phone
+                // that just made an invite goes to its relay right away too, so a partner who taps the invite within
+                // seconds finds it there instead of waiting up to half a minute for the clock (2.5.7).
+                RemotePair.Invite j0 = joining;
+                boolean now1 = first && (j0 != null ? hasRelays(j0) : activeInvite() != null && !myRelays().isEmpty());
+                if (now1) start = now;
+                first = false;
                 try { if (start > now) Thread.sleep(start - now); } catch (InterruptedException e) { return; }
                 synchronized (this) { if (pairThread != me) return; }
                 RemotePair.Invite hosting = activeInvite(), join = joining;
@@ -2887,7 +2908,11 @@ public final class LanSync {
                     emit("pairResult", "ok", false, "error", "The invite expired before the phones could reach each other. Ask your partner for a new one.");
                     return;
                 }
-                try { pairWindow(hosting, join, start + WINDOW_OPEN_MS); }
+                // Inviting, with no reply yet: only the relay can work, so wait there for (almost) the whole half minute
+                // instead of 12 s (2.5.7). The partner then meets this phone the moment they join, and a few seconds'
+                // difference between the phones' clocks, or a slow first try, no longer makes them miss each other.
+                long open = hosting != null && join == null && inviteReplyInfo == null ? WINDOW_MS - 2500 : WINDOW_OPEN_MS;
+                try { pairWindow(hosting, join, start + open, now1); }
                 catch (RuntimeException e) { Log.w(TAG, "pairing window failed: " + e.getClass().getSimpleName()); }
                 long after = System.currentTimeMillis();
                 try { if (after < start + WINDOW_OPEN_MS) Thread.sleep(start + WINDOW_OPEN_MS - after); } catch (InterruptedException e) { return; }
@@ -2900,10 +2925,15 @@ public final class LanSync {
         }
     }
 
-    private void pairWindow(RemotePair.Invite hosting, RemotePair.Invite join, long deadline) {
+    private boolean hasRelays(RemotePair.Invite inv) {
+        RemoteLink.Info i = RemoteLink.parse(inv.info, remoteTestMode);
+        return i != null && !i.relays.isEmpty();
+    }
+
+    private void pairWindow(RemotePair.Invite hosting, RemotePair.Invite join, long deadline, boolean skipDirect) {
         RemoteLink.Info peer;
         if (join != null) {
-            if (tryJoinDirect(join)) return;
+            if (!skipDirect && tryJoinDirect(join)) return;
             peer = RemoteLink.parse(join.info, remoteTestMode);
         } else {
             String reply = inviteReplyInfo;

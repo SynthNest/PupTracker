@@ -202,4 +202,66 @@ public class RemotePairTest {
         assertNull(RemoteLink.verifyInviteKnock(key, RemoteLink.knock(key, (byte) 1, random)));
         assertNull(RemoteLink.verifyKnock(inv.secret, k));
     }
+
+    /** Counts what one side writes, to see the "still here" frames go out. */
+    private static final class Counting extends java.io.FilterOutputStream {
+        final java.util.concurrent.atomic.AtomicInteger flushes = new java.util.concurrent.atomic.AtomicInteger();
+        Counting(java.io.OutputStream o) { super(o); }
+        @Override public void write(byte[] b, int off, int len) throws java.io.IOException { out.write(b, off, len); }
+        @Override public void flush() throws java.io.IOException { flushes.incrementAndGet(); out.flush(); }
+    }
+
+    private Run[] slowPair(String hostInfo, String joinInfo, long hostLooksMs, Counting[] hostOut) throws Exception {
+        RemotePair.Invite inv = RemotePair.Invite.create(HOST_NET, System.currentTimeMillis(), random);
+        Pipe p = new Pipe();
+        Counting out = new Counting(p.aOut);
+        hostOut[0] = out;
+        Run host = new Run(), join = new Run();
+        final java.util.concurrent.atomic.AtomicInteger atNumber = new java.util.concurrent.atomic.AtomicInteger(-1);
+        Thread h = new Thread(() -> {
+            try {
+                host.result.set(RemotePair.host(p.aIn, out, inv, hostInfo, (n, peer) -> {
+                    host.number.set(n);
+                    atNumber.set(out.flushes.get());
+                    Thread.sleep(hostLooksMs);
+                    host.peer.set(String.valueOf(out.flushes.get() - atNumber.get()));
+                    return true;
+                }, random));
+            } catch (Throwable e) { host.error.set(e); }
+        });
+        h.start();
+        Thread j = start(c -> RemotePair.join(p.bIn, p.bOut, inv, joinInfo, c, random), join, true);
+        h.join(10_000);
+        j.join(10_000);
+        return new Run[]{host, join};
+    }
+
+    @Test public void stillHereFramesKeepTheLineBusyWhileTheNumberShows() throws Exception {
+        long was = RemotePair.keepaliveMs;
+        RemotePair.keepaliveMs = 40;
+        try {
+            String hostInfo = "{\"deviceId\":\"d-host\",\"name\":\"Alex\"," + RemotePair.KEEPALIVE_FLAG + "}";
+            String joinInfo = "{\"deviceId\":\"d-join\",\"name\":\"Nebula\"," + RemotePair.KEEPALIVE_FLAG + "}";
+            Counting[] out = new Counting[1];
+            Run[] r = slowPair(hostInfo, joinInfo, 400, out);
+            assertNull(r[0].error.get());
+            assertNull(r[1].error.get());
+            assertArrayEquals(r[0].result.get().key, r[1].result.get().key);
+            assertTrue("the host sent still-here frames while its person looked: " + r[0].peer.get(), Integer.parseInt(r[0].peer.get()) >= 3);
+        } finally { RemotePair.keepaliveMs = was; }
+    }
+
+    @Test public void anOlderPhoneWithoutStillHereStillPairs() throws Exception {
+        long was = RemotePair.keepaliveMs;
+        RemotePair.keepaliveMs = 40;
+        try {
+            String hostInfo = "{\"deviceId\":\"d-host\",\"name\":\"Alex\"," + RemotePair.KEEPALIVE_FLAG + "}";
+            Counting[] out = new Counting[1];
+            Run[] r = slowPair(hostInfo, JOIN_INFO, 300, out); // the joiner is an older version
+            assertNull(r[0].error.get());
+            assertNull(r[1].error.get());
+            assertArrayEquals(r[0].result.get().key, r[1].result.get().key);
+            assertEquals("nothing an older phone wouldn't understand", "0", r[0].peer.get());
+        } finally { RemotePair.keepaliveMs = was; }
+    }
 }
