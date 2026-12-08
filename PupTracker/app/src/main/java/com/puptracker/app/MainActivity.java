@@ -745,8 +745,14 @@ public class MainActivity extends Activity {
         // --- remote pairing (see RemotePair: invite + both people confirm the same number) ---
 
         @JavascriptInterface public String createInvite(String infoJson, String endpoint) {
-            return trusted() ? lanSync.createInvite(infoJson, endpoint) : "{\"error\":\"blocked\"}";
+            if (!trusted()) return "{\"error\":\"blocked\"}";
+            String r = lanSync.createInvite(infoJson, endpoint);
+            stayAwakeForPairing();
+            return r;
         }
+
+        /** While pairing from far away, keep the app from being frozen once the person switches to their messenger. */
+        private void stayAwakeForPairing() { runOnUiThread(() -> LiveService.sync(MainActivity.this)); }
 
         @JavascriptInterface public String takeSharedText() {
             if (!trusted()) return "";
@@ -761,11 +767,16 @@ public class MainActivity extends Activity {
             try { return copiedInvite(); } catch (RuntimeException e) { return ""; }
         }
 
-        @JavascriptInterface public void cancelInvite() { if (trusted()) lanSync.cancelInvite(); }
+        @JavascriptInterface public void cancelInvite() { if (trusted()) { lanSync.cancelInvite(); stayAwakeForPairing(); } }
 
         @JavascriptInterface public String useInviteReply(String text) { return trusted() ? lanSync.useInviteReply(text) : "blocked"; }
 
-        @JavascriptInterface public String joinInvite(String text, String infoJson) { return trusted() ? lanSync.joinInvite(text, infoJson) : "blocked"; }
+        @JavascriptInterface public String joinInvite(String text, String infoJson) {
+            if (!trusted()) return "blocked";
+            String err = lanSync.joinInvite(text, infoJson);
+            stayAwakeForPairing();
+            return err;
+        }
 
         @JavascriptInterface public void confirmRemotePair(boolean yes) { if (trusted()) lanSync.confirmRemotePair(yes); }
 

@@ -2637,6 +2637,7 @@
     relay: "Meeting your partner's phone at their relay computer. This takes up to half a minute…",
     waiting: "The connection dropped. Still waiting for your partner…",
     retrying: "The connection dropped. Trying again every half minute…",
+    noAnswer: "Reached the meeting point, but your partner's phone didn't answer. Ask them to open Pup Tracker (or update it). Still trying every half minute…",
   };
 
   function remotePairingHtml() {
@@ -2646,7 +2647,7 @@
       return `<p><strong>🌐 Pairing from far away</strong></p>
         <p>Send this invite to your partner by any messenger. It works once and expires in about ${mins} min.</p>
         <button class="primary" id="invite-share">💌 Send the invite</button>
-        <p class="muted tiny" role="status">${esc(remotePairMsg || (inv.hasReply ? REMOTE_STAGE.meeting : "Waiting for your partner to open it. Keep Pup Tracker open, or come back to it."))}</p>
+        <p class="muted tiny" role="status">${esc(remotePairMsg || (inv.hasReply ? REMOTE_STAGE.meeting : "Waiting for your partner to open it. You can switch to your messenger: Pup Tracker keeps waiting (you'll see its notification)."))}</p>
         <p class="muted tiny">When they join, both phones show the same 6-digit number. Compare it on a call or video chat before you confirm, so you know it's really them.</p>
         <label for="invite-reply">Reply from your partner (only if their phone asks them to send one)</label>
         <div class="row"><input id="invite-reply" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="PUPR1.…"><button class="secondary small" id="invite-reply-use">Use</button></div>

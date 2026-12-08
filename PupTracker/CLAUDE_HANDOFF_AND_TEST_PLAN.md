@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.5.3 (`versionCode 26`)
+**Project snapshot:** v2.5.4 (`versionCode 27`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1562,3 +1562,37 @@ stopped at its first-run terms screen (not accepted), so the browser→app hop w
 page fires: A showed "Join Pup's invite?", Join → both showed 080 190 → confirmed → paired. Share → Pup Tracker with
 `r=organizer` → "Participant: they lead" preselected. A copied invite on B → offered after switching back, not offered
 again the next time. Owner's relay restarted on 2.5.3: `/open` and `/` answer on the public IPv4.
+
+## 37. v2.5.4 far-away pairing works while the inviting app is closed (2026-12-07)
+
+**Bug (owner's phones):** A on mobile data made an invite and sent it by SMS; B tapped the link → Join → "Meeting
+your partner's phone at their relay computer…", then nothing. The relay log showed "joined two phones" every half
+minute, so both reached it.
+
+**Cause:** Android's cached-app freezer. The inviting person leaves Pup Tracker to send the invite; with no
+foreground service the process is cached and frozen within seconds (Android 13 emulator with
+`freeze_debounce_timeout` 10 s reproduces it: `isFrozen=true`). Its relay connection stays open in the kernel, so
+the relay joins it to B, but the frozen app never sends its knock: B's `negotiate` times out after 15 s
+("pairing punch failed: SocketTimeoutException"). On the same Wi-Fi the joiner connects straight to A's server
+socket, which is why "together"/same-Wi-Fi pairing still worked. Emulator relay tests passed before because both
+apps stayed in the foreground.
+
+**Fix:**
+- `LanSync.farPairingActive()`: an invite from afar is open (not "We're together"), or joining one.
+- `LiveService` also runs for that (mode PAIRING; Live notifications are mode LIVE, unchanged): notification
+  "Pairing with your partner" (`pair_wait_title`/`pair_wait_text`, channel `live`, type connectedDevice as before).
+  Started from the bridge's `createInvite`/`joinInvite` while the app is in front (`stayAwakeForPairing`), checked
+  again every 15 s and on every `pairResult` (`SyncHub` → `LiveService.refreshIfRunning`): stops when the pairing
+  ends, switches to LIVE when the pairing finished and Live is on. `START_NOT_STICKY` for a pairing.
+  `setBackgroundListening(false)` on destroy only if it had been set (LIVE).
+- Joiner: met but no answer (timeout/EOF in `negotiate`) → stage `noAnswer`: "Reached the meeting point, but your
+  partner's phone didn't answer. Ask them to open Pup Tracker (or update it)…".
+- Host text: "You can switch to your messenger: Pup Tracker keeps waiting (you'll see its notification)."
+
+**Tests run:** JVM 88, Node 91, device 46, lint 0 errors (4 old warnings). Emulators against the owner's relay at its public
+IPv4 (hairpin through the router), `setPunchMode("both")` (no direct connection; UDP, TCP punch and relay race):
+2.5.3 with B in the background (frozen) → A "met over relay", then SocketTimeoutException, no number (the bug).
+2.5.4: B in the background stays `curProcState=4` (foreground service), not frozen → met over relay, both showed
+085 926, confirmed, paired (Sam organizer / Pup participant); B's service stopped by itself. Live notifications on →
+service in the foreground, background listening on; off → service gone.
+

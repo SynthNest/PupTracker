@@ -2347,6 +2347,17 @@ public final class LanSync {
         if (!isPaired() && activePairingCode() == null) stopServer();
     }
 
+    /**
+     * A pairing from far away is open on this phone: its invite waits for the partner, or it's joining theirs. Android
+     * freezes an app soon after the person switches to their messenger, and a frozen phone can't answer its partner
+     * (2.5.4), so the app keeps itself awake with a notification while this is true (see LiveService).
+     */
+    public synchronized boolean farPairingActive() {
+        if (activeInvite() != null && !inviteNearby) return true;
+        RemotePair.Invite j = joining;
+        return j != null && nearbyJoin == null && !j.expired(System.currentTimeMillis());
+    }
+
     private RemotePair.Invite activeInvite() {
         RemotePair.Invite i = invite;
         if (i == null) return null;
@@ -2865,6 +2876,8 @@ public final class LanSync {
             }
         } catch (Exception e) {
             Log.w(TAG, "pairing punch failed: " + e.getClass().getSimpleName());
+            // We met (at the relay, say) but the other phone never spoke: most often its app was closed or asleep.
+            if (join != null && joining == join && (e instanceof java.net.SocketTimeoutException || e instanceof java.io.EOFException || "connection closed".equals(e.getMessage()))) emit("remotePairState", "stage", "noAnswer");
         } finally {
             s.close();
         }

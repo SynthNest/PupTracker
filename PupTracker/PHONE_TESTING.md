@@ -237,6 +237,15 @@ Update the relay computer first (restart it, or run the new PupRelay.exe), so it
 - [ ] Without a relay: the message says to copy it. Copy it on phone B, open Pup Tracker: it asks "Join?" by itself.
 - [ ] Opening a link from someone you don't know only shows the question: nothing joins until you tap Join.
 
+## 4c. Pairing from afar while the inviting app is closed (2.5.4)
+- [ ] Phone A on mobile data (Wi-Fi off): Make an invite, send it, and stay in the messenger (or lock the phone).
+      A "Pairing with your partner" notification shows.
+- [ ] Phone B taps the link → Join. Within half a minute both phones show the number (phone A also gets "Finish
+      pairing in Pup Tracker"). Confirm on both. The "Pairing with your partner" notification goes away by itself.
+- [ ] Cancel an invite (or let it run out): the notification goes away within about 15 seconds.
+- [ ] If phone B says "Reached the meeting point, but your partner's phone didn't answer", phone A's app isn't
+      running or is older than 2.5.4.
+
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).
 - [ ] Unzip `PupRelay-2.5.3-windows.zip` into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).
