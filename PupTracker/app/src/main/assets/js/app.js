@@ -3605,9 +3605,107 @@
     if (typeof id === "string" && id) setTimeout(() => openHandIn(id), 350);
   }
 
+  // ------------------------------------------------------------ app updates (2.5.12)
+  // The relay computer hands out new versions. The phone checks about once a day when the app is opened, says so
+  // once per version, and Settings can check and install any time. Android asks before it installs anything.
+  const UPDATE_EVERY = 24 * 3600 * 1000;
+  const UPDATE_ERRORS = {
+    norelay: "There's no relay computer set up, so there's nowhere to get updates from. Add one under Sync.",
+    unreachable: "Couldn't reach the relay computer. Try again when it's on.",
+    nothing: "You already have the newest version.",
+    corrupt: "The download didn't come through right, so it wasn't installed. Try again.",
+    notours: "That download isn't a real Pup Tracker update (it isn't signed like this app), so it wasn't installed.",
+    older: "That download isn't newer than what you have, so it wasn't installed.",
+    install: "Android couldn't install the update. Try again.",
+    declined: "The update wasn't installed. You can install it from here any time.",
+    permission: "Allow Pup Tracker to install updates, then come back. It carries on by itself.",
+    space: "There isn't enough room on the phone for the update.",
+  };
+  let updateMsg = "", updateManual = false, updateAfterPermission = false;
+  function updateState() {
+    const s = callNative("updateStatus");
+    try { return s ? JSON.parse(s) : null; } catch (e) { return null; }
+  }
+  function renderUpdates(info) {
+    if (!native || headless) return;
+    info = info || updateState();
+    if (!info || info.current === undefined) return;
+    $("#update-panel").hidden = false;
+    const l = info.newer ? info.latest : null;
+    if (!info.busy && /^Downloading/.test(updateMsg)) updateMsg = "";
+    const when = info.checkedAt ? new Date(info.checkedAt).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }) : "";
+    $("#update-version").textContent = `This phone has version ${info.currentName}.`;
+    $("#update-status").textContent = updateMsg || (l ? `Version ${l.versionName} is ready to install.`
+      : when ? `That's the newest one (checked ${when}).` : "");
+    $("#update-notes").textContent = l && l.notes ? l.notes : "";
+    $("#update-notes").hidden = !(l && l.notes);
+    const inst = $("#update-install");
+    inst.hidden = !l;
+    if (l) inst.textContent = `Install ${l.versionName}`;
+    inst.disabled = $("#update-check").disabled = !!info.busy;
+  }
+  /** About once a day, on opening the app: ask the relay. */
+  function autoCheckUpdates() {
+    if (!native || headless) return;
+    const info = updateState();
+    if (!info || info.current === undefined) return;
+    if (Date.now() - (info.checkedAt || 0) > UPDATE_EVERY) { updateManual = false; callNative("updateCheck"); } else announceUpdate(info);
+  }
+  /** Say once per version that there's an update. */
+  async function announceUpdate(info) {
+    if (!info.newer || !info.latest || $("#confirm-dialog").open) return;
+    const v = String(info.latest.versionCode);
+    if (storageGet("pup_update_told") === v) return;
+    storageSet("pup_update_told", v);
+    const n = String(info.latest.notes || "").trim();
+    const notes = n ? ` What's new: ${n}${/[.!?]$/.test(n) ? "" : "."}` : "";
+    if (await ask("Update ready 🐾", `Version ${info.latest.versionName} of Pup Tracker is ready.${notes} Install it now? Android asks you to confirm. You can also do it later in Settings.`, "Install", { cancelLabel: "Later" })) {
+      updateManual = true; callNative("updateInstall");
+    }
+  }
+  function onUpdate(data) {
+    const manual = updateManual;
+    switch (data.stage) {
+      case "checked":
+        updateMsg = "";
+        if (manual && !data.newer) toast("You have the newest version 🐾");
+        if (manual && data.newer) storageSet("pup_update_told", String(data.latest.versionCode));
+        else announceUpdate(data);
+        break;
+      case "progress": updateMsg = `Downloading… ${data.percent || 0}%`; break;
+      case "installing": updateMsg = "Android asks you to confirm the update."; break;
+      case "permission": updateMsg = UPDATE_ERRORS.permission; updateAfterPermission = true; break;
+      case "failed":
+        updateMsg = UPDATE_ERRORS[data.message] || UPDATE_ERRORS.install;
+        if (manual || !["unreachable", "norelay"].includes(data.message)) { if (data.message !== "declined") toast(updateMsg); } else updateMsg = "";
+        break;
+      default: break;
+    }
+    if (data.stage !== "progress") updateManual = data.stage === "installing" || data.stage === "permission" ? manual : false;
+    renderUpdates(data);
+  }
+  /** Back from Android's settings or its install screen. */
+  function resumeUpdates() {
+    const info = updateState();
+    if (updateAfterPermission && info && info.canInstall && info.newer) { updateAfterPermission = false; updateManual = true; updateMsg = ""; callNative("updateInstall"); }
+    renderUpdates(info);
+  }
+  /** The first start after an update says so. */
+  function sayIfUpdated() {
+    if (!native || headless) return;
+    const info = updateState();
+    if (!info || !info.currentName) return;
+    const before = storageGet("pup_version");
+    storageSet("pup_version", info.currentName);
+    if (before && before !== info.currentName) setTimeout(() => toast(`Updated to ${info.currentName} 🐾`), 900);
+  }
+
   function onNative(type, data) {
     data = data || {};
     switch (type) {
+      case "update":
+        onUpdate(data);
+        break;
       case "widget":
         applyWidgetActions();
         break;
@@ -3617,6 +3715,7 @@
       case "resume":
         takeInbox(); setTimeout(takeShared, 300);
         applyPendingActions(); applyWidgetActions(); takeOpenRequest(); checkMissed(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync(true); fetchProofMedia(false);
+        resumeUpdates(); setTimeout(autoCheckUpdates, 3000);
         break;
       case "notificationPermission":
         renderNotifStatus(); pushReminders();
@@ -3769,6 +3868,11 @@
     callNative("requestNotifications");
   }
   if (startupNotice) setTimeout(() => toast(startupNotice), 400);
+  sayIfUpdated();
+  renderUpdates();
+  setTimeout(autoCheckUpdates, 4000);
+  $("#update-check").addEventListener("click", () => { updateManual = true; updateMsg = "Checking…"; renderUpdates(); callNative("updateCheck"); });
+  $("#update-install").addEventListener("click", () => { updateManual = true; updateMsg = "Getting ready…"; renderUpdates(); callNative("updateInstall"); });
   // Things that change with the clock alone: today's counts, letters becoming ready to open, a review falling due.
   setInterval(() => { renderHeader(); renderLetters(); renderReviewPlan(); }, 60000);
   setInterval(checkMissed, 15000);

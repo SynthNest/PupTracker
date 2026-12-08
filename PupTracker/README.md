@@ -42,6 +42,14 @@ server and no third-party service**.
   - Taps go through the app's own rules (points, proof, pauses, agreements) even while it's closed: the app runs
     briefly without a screen, saves and syncs, then stops. Through a relay computer the click reaches your partner
     within seconds. The tap receiver isn't exported, so other apps can't click or check in for you.
+- **App updates from your relay computer (2.5.12):** no store and no cloud. About once a day, when the app is opened,
+  it asks the relay whether there's a newer version and says so once; Settings → **App updates** can check and install
+  any time. The app only installs an update that matches the size and SHA-256 the relay lists, is newer, and is
+  signed with the same key as the installed app, and Android always asks before installing. To publish a version,
+  bump `versionCode`/`versionName` in `app/build.gradle`, then run
+  `powershell -ExecutionPolicy Bypass -File publish-update.ps1 -Notes "What's new"`: it builds the signed release,
+  puts it in `relay\updates` and a copy in `dist\`. Releases are signed with the key named in `keystore.properties`
+  (never committed). **Keep a backup of that key**: without it no phone can be updated again.
 - **Live notifications** (optional, in Settings): your partner's clicks, notes, requests, answers, consequences, deductions, new tasks, hand-ins and their answers, proposed agreements and yellow/red check-ins arrive as phone notifications, even with the app closed.
   - The phone keeps listening for the partner on the local Wi-Fi, so Android shows a small permanent "Live notifications are on" notification and it uses a little battery.
   - Works only on the same Wi-Fi. The notification text follows your privacy setting, and quiet hours make them silent (except yellow and red).

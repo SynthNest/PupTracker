@@ -1832,3 +1832,38 @@ partners. 📷 opens MainActivity with extra `widgetHandIn` → bridge `takeOpen
 stopped; they don't touch the changed code), lint 0 errors; emulators (API 33, paired, real relay): app killed → 5 quick paw taps = one ×5 click on
 the partner; ✓✓ finished a task with the app closed and the points synced; 📷 opened the hand-in; 🟡 reached the
 partner; the picker lists who can be clicked.
+
+## 45. v2.5.12 app updates from the relay computer; release builds (2026-12-08)
+**Signing.** Every APK since 2.4.0 was signed by `F:\Android\.android\debug.keystore` (cert SHA-256 `9b05ad2f…ad7f`,
+valid to 2056). That key is now the release key: a copy at `F:\PupTracker-keys\pup-release.keystore`, named by
+`keystore.properties` (gitignored; alias `androiddebugkey`, still the default password until the owner changes it).
+When that file exists, **debug builds are signed with it too**, so debug and release install over each other. The
+owner must keep a backup of the key file. Release builds: R8 + resource shrinking, not debuggable (so `js.sh`/`run-as`
+don't work on them; test with debug builds or the UI). `proguard-rules.pro` keeps every `@JavascriptInterface` method
+(the widgets' `HeadlessBridge` too, not just `MainActivity$Bridge`).
+
+**Relay.** `PupRelay.serveUpdatesFrom(dir)` (`--updates`, default `updates`; start-relay.ps1 passes `relay\updates`;
+RelayApp uses `data\updates`). `GET /pup-update/latest.json` and `/pup-update/PupTracker-*.apk` only (regex, no
+slashes), 404 for anything else, 150 MB cap. The relay running before 2.5.12 answers those paths with its plain page
+(200 HTML): the app treats that as "no update".
+
+**App.** `Updater` (Java): `check` asks `LanSync.updateRelays()` (this phone's relays, then partners') over a plain
+socket (HTTP/1.0, size-capped), keeps the highest valid `latest.json` in prefs `pup_update`. `install`: no
+`canRequestPackageInstalls` → opens `ACTION_MANAGE_UNKNOWN_APP_SOURCES` (event `permission`; the page re-runs install on
+resume once allowed). Else downloads to `cache/update/update.apk` with progress events, checks size + SHA-256, then
+`getPackageArchiveInfo`: same package, versionCode == manifest and > installed, same current signer set as the
+installed app. Then a `PackageInstaller` session with `USER_ACTION_REQUIRED` (API 31+), result to the non-exported
+`UpdateResultReceiver` (explicit mutable PendingIntent) which launches Android's confirm screen. Errors: norelay,
+unreachable, corrupt, notours, older, install, declined, permission, space. Events `update` {stage: checked | progress
+| installing | permission | failed} carry the status; every stage but progress says busy=false (it was stale before).
+**Page:** `autoCheckUpdates` on boot (+4 s) and resume: checks when the last check is over 24 h old, else
+`announceUpdate` (the "Update ready 🐾" ask, once per versionCode via localStorage `pup_update_told`). Settings → App
+updates panel (native only). `sayIfUpdated` toasts "Updated to X" when `pup_version` changes. `publish-update.ps1`
+builds, checks the signer against `updates\signing-cert.txt` and that versionCode went up, writes the APK, then
+latest.json atomically, removes older APKs, copies to `dist\`.
+
+**Verified:** Node 94, JVM 95 (new `theRelayHandsOutUpdatesButNothingElseFromThatFolder`), lint 0 errors. Emulator
+(API 33, test relay on 48401): 2.5.12 release installed over 2.5.11 debug with data kept; the old real relay → "newest";
+a 2.5.13 re-signed with another key → "isn't a real Pup Tracker update"; wrong SHA-256 → "didn't come through right";
+the real one → Install unknown apps → back → carried on → Android's "update this app?" → Cancel ("wasn't installed")
+→ Install → 2.5.13, data kept, "Updated to 2.5.13 🐾". Clock +25 h → "Update ready 🐾" once; Later → not again.

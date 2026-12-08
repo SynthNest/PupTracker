@@ -19,3 +19,6 @@ keystore.properties
 
 # Node
 node_modules/
+
+# App updates the relay hands out (publish-update.ps1)
+relay/updates/
