@@ -281,6 +281,15 @@ Both phones on 2.5.9, paired, internet sync on, the relay computer set on both.
 - [ ] Phone B: Live notifications **on**. Changes from A still arrive within seconds. After a day, Settings → Battery →
       Battery usage → Pup Tracker: note the percentage (compare with 2.5.8 if you noted it).
 
+## 4f. Stay in sync when apart card, kind notes (2.5.10)
+- [ ] Settings → Stay in sync when apart: no switch, no connection code or Test buttons. It says "Connected to
+      <relay> ✓" and, per partner, "connected through the relay now ✓" (or that changes wait at the relay).
+- [ ] Tap **🖥️ Set up or test a relay computer**: the steps show, with the address box. **Check relay** says
+      "✓ … answered". Turn Wi-Fi off and tap it again: it should still answer (that's the away-from-home test).
+- [ ] Check-in tab → Kind notes: every note has a ×, also those your partner sent. Remove one your partner sent: it's
+      gone on your phone, still there on theirs, and doesn't come back after the next sync.
+- [ ] Kind notes → **Keep for** 1 day: notes older than a day disappear from your phone only.
+
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).
 - [ ] Unzip `PupRelay-2.5.3-windows.zip` into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).

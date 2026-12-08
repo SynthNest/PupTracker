@@ -1769,3 +1769,52 @@ test("a partner's older activity merged back in is hidden again by the keep time
   assert.equal(a.activity.length, 0);
   assert.equal(b.activity.length, 1); // the partner keeps theirs
 });
+
+test("each phone removes kind notes on its own, whoever sent them, and they don't come back (2.5.10)", () => {
+  const { a, b } = linked();
+  const n1 = C.sendNote(a, { text: "Good pup", points: 5 }, as("d-a", "2026-03-01T10:00")).note;
+  const n2 = C.sendNote(b, { text: "Thank you" }, as("d-b", "2026-03-01T10:05")).note;
+  syncBoth(a, b, at("2026-03-01T10:10"));
+  const now = at("2026-03-01T10:20");
+  assert.deepEqual(C.visibleNotes(b, now).map((n) => n.id), [n2.id, n1.id]);
+  // B removes the note A sent: gone on B only.
+  assert.ok(C.hideNote(b, n1.id).ok);
+  assert.deepEqual(C.visibleNotes(b, now).map((n) => n.id), [n2.id]);
+  syncBoth(a, b, at("2026-03-01T10:30"));
+  assert.ok(C.visibleNotes(a, now).some((n) => n.id === n1.id), "A keeps the note it sent");
+  assert.ok(!C.visibleNotes(b, now).some((n) => n.id === n1.id), "and it doesn't come back to B");
+  C.pruneNotes(b, now);
+  assert.ok(!b.notes.some((n) => n.id === n1.id));
+  assert.equal(C.foldLedger(b.ledger).balance, 5, "bonus points stay");
+  // A removes the note B sent it: B keeps its own copy.
+  assert.ok(C.hideNote(a, n2.id).ok);
+  syncBoth(a, b, at("2026-03-01T10:40"));
+  assert.ok(C.visibleNotes(b, now).some((n) => n.id === n2.id), "B keeps the note A removed");
+  // The removal is remembered across a restart.
+  const back = C.loadState(C.serializeState(b), null, { now }).state;
+  assert.deepEqual(back.hiddenNotes, [n1.id]);
+  assert.equal(C.hideNote(b, "nope").ok, false);
+});
+
+test("kind notes are kept for the chosen time on this phone (2.5.10)", () => {
+  const { a, b } = linked();
+  const old = C.sendNote(a, { text: "Last week" }, as("d-a", "2026-03-01T10:00")).note;
+  const fresh = C.sendNote(a, { text: "Today" }, as("d-a", "2026-03-08T09:00")).note;
+  syncBoth(a, b, at("2026-03-08T09:30"));
+  const now = at("2026-03-08T10:00");
+  assert.equal(b.settings.notesKeep, "forever");
+  assert.equal(C.visibleNotes(b, now).length, 2);
+  b.settings.notesKeep = "1d";
+  assert.deepEqual(C.visibleNotes(b, now).map((n) => n.id), [fresh.id]);
+  assert.equal(C.pruneNotes(b, now), 1);
+  syncBoth(a, b, at("2026-03-08T10:05"));
+  assert.equal(C.visibleNotes(a, now).length, 2, "the partner keeps theirs");
+  assert.deepEqual(C.visibleNotes(b, now).map((n) => n.id), [fresh.id], "merged back in, still hidden");
+  assert.ok(old);
+  // Saved settings survive a restart (and the background-check switch from 2.5.9 does too).
+  b.settings.bgCheck = false;
+  const back = C.loadState(C.serializeState(b), null, { now }).state;
+  assert.equal(back.settings.notesKeep, "1d");
+  assert.equal(back.settings.bgCheck, false);
+  assert.ok(!C.validateData({ profile: b.profile, tasks: [], ledger: [], rewards: [], activity: [], settings: { ...b.settings, notesKeep: "2y" } }).ok);
+});

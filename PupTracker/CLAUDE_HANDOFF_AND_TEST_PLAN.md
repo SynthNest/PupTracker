@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.5.9 (`versionCode 32`)
+**Project snapshot:** v2.5.10 (`versionCode 33`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1772,3 +1772,26 @@ notification, same radio wake-ups, plus a second app, server and port), so it wa
 **Verified:** emulators through the real relay (test mode): Live off + B closed → forced job took A's letter, answered,
 inbox merged on open; Live on → job cancelled, multicast lock released ~60 s after closing, closed B got A's check-in
 with a notification within the minute. JVM 94, Node 91, lint 0 errors / 4 old warnings.
+
+## 43. v2.5.10 relay-only "Stay in sync when apart" card; kind notes per phone (2026-12-08)
+
+**Owner's requests:** the sync-apart card doesn't need the connection code and test parts any more; it should be
+about the relay (a button explaining how to set one up and test it) and show which relays this phone is connected
+to. Kind notes need a keep time like Recent activity, and either partner may delete any note, on their own phone only.
+
+**Card (`index.html` #remote-card, `app.js` renderRemote):** removed the `remote-toggle` switch, `remote-share`,
+`remote-test`, `remote-code`/`remote-use`, `remote-endpoint`, the "How it works" list and per-partner Send/Test
+buttons. Shows lines ("Connected to X ✓" / home-only hint / connecting), per partner online/mailbox/not seen, the
+Live and alarms warnings. `#relay-guide-toggle` opens `#relay-guide` (PupRelay steps, address box, Save, Check
+relay). `saveRelays` → `setRemote(!!value)` (`setRemoteSync`); `adoptRelays` (LanSync) now also sets `remoteOn`.
+Phones with internet sync on and no relay get "Only sync on the same Wi-Fi"; a saved relay with sync off gets "Sync
+through it". `useConnectionCode` (codes shared in from a messenger) and `onRemoteTest` stay.
+
+**Notes (`core.js`):** `settings.notesKeep` (ACTIVITY_KEEP keys; UI offers 1d…forever) and `state.hiddenNotes`
+(ids removed on this phone, saved with the state via `loadState`, capped at 1000). `visibleNotes` filters hidden and
+old notes; `hideNote` (any note, local only; ledger untouched); `pruneNotes` in `persist()` like `pruneActivity`
+(a partner's sync merges them back, the next save drops them again). `deleteNote` (sender tombstone) is kept for old
+data but unused by the UI. Also fixed: `cleanSettings` now keeps `bgCheck` (2.5.9 lost an "off" on reload).
+
+**Verified:** Node 93 (2 new), JVM 94, lint 0 errors; emulators: card shows "Connected to … ✓" and partner online,
+Check relay answered; A's note removed on B stayed removed after two syncs while A kept it.
