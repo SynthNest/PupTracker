@@ -291,7 +291,7 @@
       notificationPrivacy: "generic",
       paused: false, pausedAt: 0,
       roleNames: "organizer", checkinReminder: false, checkinTime: "20:00",
-      live: false, bgCheck: true, activityKeep: "forever", notesKeep: "forever"
+      live: false, bgCheck: true, activityKeep: "forever", notesKeep: "forever", widgetNames: true
     };
   }
 
@@ -2600,7 +2600,7 @@
     const out = { ...d };
     const bool = (k) => { if (s[k] !== undefined) { if (typeof s[k] !== "boolean") fail(errors, `${path}.${k}`, "must be true/false"); else out[k] = s[k]; } };
     const pick = (k, list) => { if (s[k] !== undefined) { if (!list.includes(s[k])) fail(errors, `${path}.${k}`, "unsupported value"); else out[k] = s[k]; } };
-    bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder"); bool("live"); bool("countdown"); bool("bgCheck");
+    bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder"); bool("live"); bool("countdown"); bool("bgCheck"); bool("widgetNames");
     pick("sound", SOUNDS); pick("notificationPrivacy", PRIVACY); pick("roleNames", Object.keys(ROLE_NAMES));
     pick("activityKeep", Object.keys(ACTIVITY_KEEP));
     pick("notesKeep", Object.keys(ACTIVITY_KEEP));

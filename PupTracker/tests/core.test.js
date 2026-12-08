@@ -1818,3 +1818,13 @@ test("kind notes are kept for the chosen time on this phone (2.5.10)", () => {
   assert.equal(back.settings.bgCheck, false);
   assert.ok(!C.validateData({ profile: b.profile, tasks: [], ledger: [], rewards: [], activity: [], settings: { ...b.settings, notesKeep: "2y" } }).ok);
 });
+
+test("2.5.11: the widgets' task-name switch is kept, on unless turned off", () => {
+  const now = at("2026-03-08T10:00");
+  const s = C.createState({ now });
+  assert.equal(s.settings.widgetNames, true);
+  s.settings.widgetNames = false;
+  const back = C.loadState(C.serializeState(s), null, { now }).state;
+  assert.equal(back.settings.widgetNames, false);
+  assert.ok(!C.validateData({ profile: s.profile, tasks: [], ledger: [], rewards: [], activity: [], settings: { ...s.settings, widgetNames: "yes" } }).ok);
+});

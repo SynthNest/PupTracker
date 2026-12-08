@@ -30,6 +30,18 @@ server and no third-party service**.
   - The pup's phone plays the clicker, buzzes and shows who clicked. With Live notifications on, this works even while the app is closed or the phone is locked.
   - The pup can **click themselves** for a price both agreed in Agreements ("Self-click price", 0–50 points per click). On your own, self-clicks are free.
   - Nobody can be clicked while they're paused.
+  - Where clicks aren't free (the pup, or anyone with a self-click price), Settings → Sounds → **Test** plays the clicker
+    only as a self-click at the agreed price, and the "task done" sound is the chime instead of the clicker (2.5.11).
+- **Home-screen widgets (2.5.11):** touch and hold the home screen → Widgets → Pup Tracker.
+  - **🐾 Pup clicker:** one tap clicks your pup, as fast as you like (quick taps go as one "×3" click). Tap the name
+    under the paw to pick who; each clicker widget keeps its pick. Only people you may click are offered.
+  - **Up next:** your next tasks and today's routine steps with due time and points. ✓ twice finishes one; 📷 opens
+    the task's hand-in in the app; ⏳ is waiting to be checked. Settings → Home-screen widgets → **Show task names**
+    off shows "Task" instead.
+  - **Check-in:** green, yellow or red in one tap (red pauses everything, as in the app).
+  - Taps go through the app's own rules (points, proof, pauses, agreements) even while it's closed: the app runs
+    briefly without a screen, saves and syncs, then stops. Through a relay computer the click reaches your partner
+    within seconds. The tap receiver isn't exported, so other apps can't click or check in for you.
 - **Live notifications** (optional, in Settings): your partner's clicks, notes, requests, answers, consequences, deductions, new tasks, hand-ins and their answers, proposed agreements and yellow/red check-ins arrive as phone notifications, even with the app closed.
   - The phone keeps listening for the partner on the local Wi-Fi, so Android shows a small permanent "Live notifications are on" notification and it uses a little battery.
   - Works only on the same Wi-Fi. The notification text follows your privacy setting, and quiet hours make them silent (except yellow and red).

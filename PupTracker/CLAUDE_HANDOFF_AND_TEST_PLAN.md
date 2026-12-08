@@ -1795,3 +1795,40 @@ data but unused by the UI. Also fixed: `cleanSettings` now keeps `bgCheck` (2.5.
 
 **Verified:** Node 93 (2 new), JVM 94, lint 0 errors; emulators: card shows "Connected to … ✓" and partner online,
 Check relay answered; A's note removed on B stayed removed after two syncs while A kept it.
+
+## 44. v2.5.11 home-screen widgets; no free clicks from the sound test (2026-12-08)
+
+**Owner's requests:** a paw clicker widget for Doms/switches, set to one sub at a time (a menu picks who, and it
+stays), for rapid clicks; a widget with upcoming tasks/routine that subs can complete from, proof included; and the
+Settings sound test gave pups free clicks: it should cost what the agreed self-click costs.
+
+**Sound loophole (`app.js`):** `paidClickRel()` = a relationship where I'm the pup (owner/pup) or a self-click price
+> 0 is agreed. There `previewSound(kind, viaTest)` never previews the clicker (sound picker, volume); **Test** runs
+`selfClick` in that relationship (agreed price, or its "agree a price first" reason). `playSound()` without a kind
+(the "done" sound) uses the chime instead of the clicker there, so ticking a task off and on isn't a free click.
+
+**Widgets (native):** `Widgets` (prefs `pup_widgets`: `data` from the page, `queue` of taps, `result_*`, per-widget
+`target_<id>`, `arm_<id>`), `WidgetTapReceiver` (NOT exported; all widget buttons broadcast to it), providers
+`ClickerWidget`, `TasksWidget`, `CheckinWidget` (exported for the launcher; only draw), `WidgetPickActivity` (dialog
+list, not exported), layouts `widget_*.xml`, `xml/widget_*.xml`. A tap is queued, the widget answers at once (SoundPool
+clicker at the app's volume unless sounds are off, 35 ms buzz, "🔔 ×n" / "Finishing…" / "Sending …"), then
+`WidgetRunner.tapped` gathers taps for 0.9 s and hands them over: to `MainActivity` if it exists (event `widget`),
+else to a **headless WebView** (same lockdown as MainActivity, `HeadlessBridge`: getInfo, setReminders,
+takePendingActions, setSnapshot, takeInbox, getSyncStatus, syncNow, setWidgetData, takeWidgetActions, widgetResult,
+isHeadless) that is destroyed 20 s after the last tap or when MainActivity is created. `SyncHub.onSyncEvent` sends
+events to it when there's no activity. `LanSync.holdLines(ms)` opens the relay lines with the app closed (like
+`checkMail`, extended by each tap) so the letter goes at once. Don't `goAsync()` in the tap receiver: Android delivers
+a receiver's broadcasts one at a time, so holding one delays the next tap (seen: taps 9 s apart).
+
+**Page (`app.js`):** `widgetData()` (pushed from `persist`, debounced): `targets` = partners with `C.canClick` "",
+`tasks` = open tasks + today's undone routine steps that this person does (owner/pup: only the pup's), with
+due/points/proof (needs a hand-in and I can't skip proof)/waiting, sorted by due, 8 max; `settings.widgetNames`
+(core default true) hides titles. `applyWidgetActions()` (boot, resume, `widget` event): clicks per partner →
+`sendNote({clicks})` after `canClick`; completes → `completeTask` at the tap time (proof tasks refuse: "tap 📷");
+check-in → `addCheckinTo(allRels())` + `afterCheckin` (red wins in a burst); then save and `startSync` those
+partners. 📷 opens MainActivity with extra `widgetHandIn` → bridge `takeOpenRequest` → `openHandIn`.
+
+**Verified:** Node 94, JVM 94 (two loopback timing tests flaked while two emulators loaded the PC; all pass with them
+stopped; they don't touch the changed code), lint 0 errors; emulators (API 33, paired, real relay): app killed → 5 quick paw taps = one ×5 click on
+the partner; ✓✓ finished a task with the app closed and the points synced; 📷 opened the hand-in; 🟡 reached the
+partner; the picker lists who can be clicked.

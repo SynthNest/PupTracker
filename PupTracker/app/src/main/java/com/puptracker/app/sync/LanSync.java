@@ -2044,7 +2044,7 @@ public final class LanSync {
         Map<String, String> mine = new HashMap<>(), theirs = new HashMap<>();
         Map<String, List<String>> covering = new HashMap<>();
         Map<String, Interest> want = new java.util.LinkedHashMap<>();
-        boolean on = remoteOn() && (checking || punchThread != null && punchThread.isAlive());
+        boolean on = remoteOn() && (checking || holdUntil > System.currentTimeMillis() || punchThread != null && punchThread.isAlive());
         if (on) for (String peer : peers()) {
             String me = myIdFor(peer);
             if (me.isEmpty()) continue;
@@ -2163,10 +2163,42 @@ public final class LanSync {
         } finally {
             synchronized (this) {
                 checking = false;
-                if (!foreground && !background && (punchThread == null || !punchThread.isAlive())) closeLines();
+                if (!foreground && !background && holdUntil <= System.currentTimeMillis() && (punchThread == null || !punchThread.isAlive())) closeLines();
             }
         }
         return reached;
+    }
+
+    private volatile long holdUntil;
+
+    /**
+     * Home-screen widgets (2.5.11): with the app closed, open the lines to the relay computer for ms (longer if asked
+     * again meanwhile), so a click or a finished task goes out as a letter at once. Blocks until then: call it on a
+     * thread of its own. Nothing to do while the app is open or Live notifications listen (the lines are open).
+     */
+    public void holdLines(long ms) {
+        synchronized (this) {
+            long now = System.currentTimeMillis();
+            if (foreground || background || !canCheckMail()) return;
+            boolean held = holdUntil > now;
+            holdUntil = Math.max(holdUntil, now + ms);
+            if (held) return; // the thread that opened them keeps them open until the new time
+            updateLines();
+        }
+        try {
+            while (true) {
+                long left = holdUntil - System.currentTimeMillis();
+                if (left <= 0) break;
+                Thread.sleep(Math.min(left, 1000));
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            synchronized (this) {
+                // (Unless a new tap just asked for more time: its own thread holds them then.)
+                if (holdUntil <= System.currentTimeMillis() && !foreground && !background && !checking && (punchThread == null || !punchThread.isAlive())) closeLines();
+            }
+        }
     }
 
     private synchronized void closeLines() {

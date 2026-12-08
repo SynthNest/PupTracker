@@ -70,6 +70,24 @@
         <receiver android:name=".ReminderReceiver" android:exported="false"/>
         <receiver android:name=".PunchWakeReceiver" android:exported="false"/>
         <receiver android:name=".ReminderActionReceiver" android:exported="false"/>
+        <!-- Home-screen widgets (2.5.11). The providers are exported for the launcher, but only re-draw; taps go to
+             WidgetTapReceiver, which isn't exported, so other apps can't click, finish tasks or check in for you. -->
+        <receiver android:name=".ClickerWidget" android:label="@string/widget_clicker" android:exported="true">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_clicker"/>
+        </receiver>
+        <receiver android:name=".TasksWidget" android:label="@string/widget_tasks" android:exported="true">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_tasks"/>
+        </receiver>
+        <receiver android:name=".CheckinWidget" android:label="@string/widget_checkin" android:exported="true">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_checkin"/>
+        </receiver>
+        <receiver android:name=".WidgetTapReceiver" android:exported="false"/>
+        <activity android:name=".WidgetPickActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true" android:taskAffinity="" android:noHistory="true"/>
         <receiver android:name=".BootReceiver" android:enabled="true" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>

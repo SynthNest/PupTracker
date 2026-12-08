@@ -290,6 +290,18 @@ Both phones on 2.5.9, paired, internet sync on, the relay computer set on both.
       gone on your phone, still there on theirs, and doesn't come back after the next sync.
 - [ ] Kind notes → **Keep for** 1 day: notes older than a day disappear from your phone only.
 
+## 4g. Home-screen widgets, sound test (2.5.11)
+- [ ] Touch and hold the home screen → Widgets → Pup Tracker: **Pup clicker**, **Up next** and **Check-in** are listed.
+- [ ] Owner phone: add Pup clicker. It shows your pup's name. Close the app (swipe it away), tap the paw 3 times
+      quickly: it buzzes and clicks each time, shows "🔔 ×3", then "Clicked <name> ×3". The pup gets one ×3 click.
+- [ ] With two pups: tap the name, pick the other one; the next taps click them. The pick stays after a restart.
+- [ ] Pup phone: Up next shows your tasks and today's routine steps. Tap ✓ once: "Sure? ✓"; again: the task goes,
+      "✓ <task> +N pts". The owner sees it done. A proof task shows 📷: it opens the hand-in in the app.
+- [ ] Check-in widget: tap 🟡: "Yellow sent", the partner sees it. 🔴 pauses you, as in the app.
+- [ ] Settings → Home-screen widgets → Show task names off: Up next says "Task".
+- [ ] Pup phone without a self-click price: Settings → Sounds → **Test** with Clicker says you need a price agreed,
+      and plays nothing. With a price: it takes the points, like 🔔 Click myself. Finishing a task plays the chime.
+
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).
 - [ ] Unzip `PupRelay-2.5.3-windows.zip` into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).

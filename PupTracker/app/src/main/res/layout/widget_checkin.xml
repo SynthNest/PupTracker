@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:gravity="center"
+    android:background="@drawable/widget_bg" android:padding="8dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+        <TextView android:id="@+id/w_green"
+            android:layout_width="0dp" android:layout_weight="1" android:layout_height="44dp"
+            android:layout_marginStart="3dp" android:layout_marginEnd="3dp"
+            android:gravity="center" android:background="@drawable/widget_green"
+            android:text="🟢 Green" android:maxLines="1" android:ellipsize="end"
+            android:textColor="#F7EFFF" android:textSize="14sp" android:textStyle="bold"/>
+        <TextView android:id="@+id/w_yellow"
+            android:layout_width="0dp" android:layout_weight="1" android:layout_height="44dp"
+            android:layout_marginStart="3dp" android:layout_marginEnd="3dp"
+            android:gravity="center" android:background="@drawable/widget_yellow"
+            android:text="🟡 Yellow" android:maxLines="1" android:ellipsize="end"
+            android:textColor="#F7EFFF" android:textSize="14sp" android:textStyle="bold"/>
+        <TextView android:id="@+id/w_red"
+            android:layout_width="0dp" android:layout_weight="1" android:layout_height="44dp"
+            android:layout_marginStart="3dp" android:layout_marginEnd="3dp"
+            android:gravity="center" android:background="@drawable/widget_red"
+            android:text="🔴 Red" android:maxLines="1" android:ellipsize="end"
+            android:textColor="#F7EFFF" android:textSize="14sp" android:textStyle="bold"/>
+    </LinearLayout>
+    <TextView android:id="@+id/w_status"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="4dp" android:gravity="center" android:maxLines="1" android:ellipsize="end"
+        android:textColor="#C4B4D1" android:textSize="11sp"/>
+</LinearLayout>
