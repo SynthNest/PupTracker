@@ -317,6 +317,8 @@ public final class LanSync {
                 JSONObject i = new JSONObject();
                 i.put("expiresAt", j.expiresAt);
                 if (joinReply != null) i.put("reply", joinReply);
+                RemoteLink.Info hostInfo = RemoteLink.parse(j.info, remoteTestMode);
+                if (hostInfo != null && !hostInfo.relays.isEmpty()) i.put("relays", new JSONArray(hostInfo.relays));
                 i.put("trace", traceJson());
                 o.put("remoteJoin", i);
             }
@@ -2395,6 +2397,12 @@ public final class LanSync {
     }
 
     /** The partner's phone couldn't reach this one directly and sent its addresses back: both now try to meet. */
+    /** Whether {@code text} holds a reply to this phone's open invite (signed with its secret), so it can be used as is. */
+    public boolean isReplyToMyInvite(String text) {
+        RemotePair.Invite inv = activeInvite();
+        return inv != null && inviteReplyInfo == null && RemotePair.decodeReply(inv, text) != null;
+    }
+
     public String useInviteReply(String text) {
         RemotePair.Invite inv = activeInvite();
         if (inv == null) return "There's no invite waiting. Make a new one.";
@@ -2403,6 +2411,7 @@ public final class LanSync {
         RemoteLink.Info i = RemoteLink.parse(info, remoteTestMode);
         if (i == null || i.isEmpty()) return "That reply has no address in it. Ask your partner to try again.";
         inviteReplyInfo = info;
+        trace("Got their reply: trying their phone directly too");
         startPairThread();
         emit("remotePairState", "stage", "meeting");
         return "";
@@ -2442,7 +2451,13 @@ public final class LanSync {
         if (tryJoinDirect(inv) || joining != inv) return;
         RemoteLink.Info host = RemoteLink.parse(inv.info, remoteTestMode);
         if (host != null && !host.relays.isEmpty()) {
-            // The inviting phone goes to its relay every half minute: meet it there, no reply needed.
+            // The inviting phone goes to its relay every half minute: meet it there, no reply needed. A reply is
+            // still offered as a second way (2.5.6): once the inviting phone has it, both phones also try to reach
+            // each other directly at the same moments, the way pairing from afar worked before relays (1.11).
+            try {
+                RemoteLink.Info me = myInfo();
+                joinReply = me.addrs.isEmpty() && me.endpoint.isEmpty() ? null : RemotePair.encodeReply(inv, RemoteLink.format(me)); // no address: nothing to try
+            } catch (Exception e) { joinReply = null; }
             emit("remotePairState", "stage", "relay");
             startPairThread();
             return;

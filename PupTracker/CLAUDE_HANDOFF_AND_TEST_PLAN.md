@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.5.5 (`versionCode 28`)
+**Project snapshot:** v2.5.6 (`versionCode 29`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1621,3 +1621,33 @@ didn't come, couldn't reach the relay, connected, didn't answer (exception class
 Doze → `PupTracker:pairing` held; A joined → both met over relay at the next slot, both showed 493 354, traces as
 expected on both, confirmed → paired; afterwards the wake lock and the service were gone. Emulators can't truly
 suspend the CPU, so the locked-phone case still needs the real phones (PHONE_TESTING 4c).
+
+## 39. v2.5.6 the 1.11 way back as a second route: a reply alongside the relay (2026-12-07)
+
+**Owner's note:** pairing from afar worked once on 1.11.0 (Kennewick ↔ Spokane, one on a VPN Wi-Fi, one on the
+home Wi-Fi), before relays existed.
+
+**What changed since 1.11:** 1.11 joined directly, else the joiner showed a reply (`PUPR1.`); once the inviter
+pasted it, both phones punched toward each other every half minute (TCP, later also UDP). Since 2.4, when the
+invite carries a relay, `joinFirstTry` skipped the reply: the inviter never learned the joiner's addresses, so
+`pairWindow` on the inviter ran `punchBoth(null, …)` = relay only. The relay became the only way, with no
+fallback. (Direct joining is unchanged: `tryJoinDirect` still runs first every slot, and the server still admits
+public connections while an invite is open.)
+
+**Change:**
+- `joinFirstTry` with a relay also prepares `joinReply` when this phone has an address to offer
+  (`addrs` or `endpoint`); status `remoteJoin.relays` (the inviter's relays) for the link.
+- Joiner UI: with a relay, a quiet "Taking more than a minute? Also send your partner this reply…" +
+  **Send a reply too**; without a relay the old wording. The reply is shared as
+  `http://<relay>/open#puptracker://join?p=PUPR1.…` (the relay's page pattern already allows it; no relay change),
+  else as plain text with the code.
+- Inviter takes it from the link/share (`takeShared` PUPR1 branch → `useReply`), from the clipboard
+  (`copiedInvite` returns a PUPR1 text only if `LanSync.isReplyToMyInvite` — HMAC with the invite secret — and no
+  reply yet; `checkCopiedInvite` while an invite waits), or pasted as before. A reply with no open invite → toast.
+- Trace: "Got their reply: trying their phone directly too".
+
+**Tests run:** JVM 88, Node 91, device 46, lint 0 errors (4 old warnings). Emulators, test mode, `setPunchMode("udp")` (no
+direct, no TCP, no relay), B's invite carrying a relay: A joined → "Send a reply too" shown; A's reply opened on B
+as `puptracker://join?p=…` (VIEW) → hasReply, trace line → next slot both "met over udp", both 249 223, confirmed
+→ paired (Sam organizer / Pup participant).
+
