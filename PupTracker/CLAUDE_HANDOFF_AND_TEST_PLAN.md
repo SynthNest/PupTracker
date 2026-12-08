@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.5.7 (`versionCode 30`)
+**Project snapshot:** v2.5.8 (`versionCode 31`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1690,3 +1690,57 @@ for the same token within `DUPLICATE_MS` 8 s (the loop's timing keeps well clear
 **Tests run:** JVM 91 (+3: keepalive with both on 2.5.7, an older joiner gets no still-here frames,
 `connectFirst` all-at-once/winner/losers closed), Node 91, device 46, lint 0 errors (4 old warnings). Emulators:
 relay route (punch mode both) ×4, 150 s number wait, reply route over UDP (no relays), same-Wi-Fi code pairing + sync.
+
+## 41. v2.5.8 audit of syncing apart (cellular / different Wi-Fis) (2026-12-07)
+
+**Owner's question:** after the pairing audit (§40), what else can stop syncing while apart?
+
+**Paths reviewed:** `syncNow` (LAN → letter → `openDirect` → `queueForWindow`), `runWindowOnce` (slots, `punchBoth`
+UDP/TCP/relay), the relay lines and mailbox (`RelayLine`, `updateLines`, `covered`, `syncByLetter`, `takeLetter`,
+`ring`/`meetNow`), background merging (`SyncHub.mergeFromPartner` → `mergeInPage` / `LiveAlerts.receiveInBackground`),
+`LiveService`/boot, wake alarms, network callbacks, and the relay's line/mailbox code (`PupRelay` pinger, claim,
+post, keep).
+
+**Found and fixed:**
+- *Quiet line dropped by the network.* The relay pings every 8 min; mobile carriers' NATs, VPNs and some Wi-Fis drop
+  idle TCP sooner, silently. The phone then looked connected (and the relay delivered "now" into a dead connection;
+  kept letters waited) until the next 15-minute check. Now `RelayLine.kick(quiet)` — a check because nothing came for
+  longer than `pingMinutes()+1 min` — that gets no answer calls `diedInSilence()`: the next connection asks for pings
+  every 4, then 2 min (`MIN_PING_MINUTES`); a SocketTimeout on the line does the same. `resetPing()` on every change
+  of network (`kickLines(true)`). The relay already honours the phone's ping minutes from the hello: no relay change.
+- *Answer within the same millisecond counted as none.* `kick()` compared `lastHeard` timestamps, so a fast relay
+  (same Wi-Fi, loopback in tests) answering within 1 ms made a healthy line look dead and dropped it. Now it counts
+  frames (`framesHeard`). Found by the new test; present since 2.5.
+- *No line check when the network changes but the addresses don't.* `networkChanged` returned early when
+  `placesKey(myInfo())` was unchanged, which is the normal case on IPv4-only networks (no global addresses to list).
+  Now it also compares the default `Network` and kicks all lines on any switch (emulator: Wi-Fi off → line back in
+  ~4 s, next check-in at B in 1 s).
+- *A sync to a closed app went nowhere.* `covered()` needed the partner online or `mailInSeq > 0` (a letter received
+  from them). After pairing, if the partner's state already matched, it never replied, so the first phone kept using
+  meeting slots, which can't reach a closed app, and gave up after 15 min. Now a partner whose inbox was ever seen on
+  one of these relays (`onPresence` → `markSeen`, pref `lineSeen`) counts: the relay knows that inbox and the phone
+  reads letters. Emulator: A's `mailInSeq` deleted, B force-stopped → A "mailbox", check-in → "Sent. … as soon as
+  it's online"; B opened → B's `mailInSeq` = A's `mailOutSeq`.
+- *A letter that couldn't be merged waited for the next reconnection.* `takeLetter` leaves it unacknowledged (page
+  not ready, merge timeout); the relay only re-sends kept letters on a claim. Now `RelayLine.redeliver()` re-sends the
+  claim 45, 90 and 135 s later at most (`redeliverLater`, `redeliverTries`, so a letter that can't be taken until
+  the app opens isn't fetched over and over on mobile data), and `onForeground` does it after 4 s if one was missed.
+- *Direct tries in a row.* `openDirect` (syncs and media when letters don't cover the partner) tried up to 6
+  addresses × 5 s; now `RemoteLink.connectFirst` (all at once, §40).
+- *Home-only relay addresses.* The settings status says when a line can't reach a 10.x/192.168.x/… relay address from
+  here, and the "Saved Sam's relay computer" toast says so when the adopted address only works on its own Wi-Fi.
+  The remote warning without Live notifications now says changes wait at the relay computer when there is one.
+
+**Checked and fine:** Doze (the foreground service keeps network access), boot (`BootReceiver` restarts
+`LiveService`), Android 14 foreground-service type (connectedDevice with CHANGE_NETWORK_STATE), relay session limits
+for photos (30 min / 512 MB), kept letters surviving a relay restart (`keepIn`), duplicate lines to the same relay
+under two addresses (the newest claim owns the inbox; duplicates dropped by `mailInSeq`).
+
+**Known limits:** without Live notifications a closed app doesn't listen (letters wait at the relay); photos and
+recordings need both phones listening at once (a letter starts the meeting); networks blocking outgoing port 48400;
+battery restrictions; the relay's public IPv4 can change (both phones need the new address).
+
+**Tests run:** JVM 93 (+2: a silently dropped line asks for pings 8 → 4 → 2 and resets on a new network, an
+unacknowledged letter comes again on `redeliver()`), Node 91, device 46, lint 0 errors (4 old warnings). Emulators via
+the real relay: both online → check-in at B in ~1 s; B closed + A's `mailInSeq` removed → letter kept → delivered on
+open; A Wi-Fi off → line back in ~4 s, sync in 1 s.

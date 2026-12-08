@@ -306,12 +306,18 @@ your own computer and it can't read anything:
 
 - While a phone is listening (the app open, or **Live notifications** on), it keeps one quiet connection open to the
   relay. The relay pings it every 8 minutes and it answers; nothing else is sent until there's something to sync, so it
-  costs very little battery or data.
+  costs very little battery or data. Some mobile networks and Wi-Fis forget a quiet connection sooner than that,
+  without telling either end; when a phone finds its connection was dropped that way, it asks for pings every 4, then
+  every 2 minutes, until it moves to another network (2.5.8). Moving between Wi-Fi and mobile data reconnects within
+  seconds.
 - A change goes to the partner's phone as a sealed letter (encrypted with your pairing key, and compressed). If their
   phone is connected, it arrives within seconds, even while the app is closed and the phone is locked; their phone
   merges it in the background (notifications as usual) and answers with its own changes. If their phone is off or
   out of signal, the letter waits at the relay (only the newest one) and arrives as soon as the phone reconnects.
   The message says "Sent to Sam's phone ✓" or "Sent. Sam's phone gets it as soon as it's online."
+  A phone that has once seen its partner's phone at the relay leaves letters there for it from then on (2.5.8; before,
+  that waited until a letter had come from the partner, so a sync to a closed app could go nowhere). A letter the
+  phone couldn't take at that moment (the app was still starting, say) is asked for again a minute later.
 - Wi-Fi sync still comes first when you're together. Photos and recordings still go through a meeting, but a short
   letter now starts it on both phones at once, instead of waiting for the next slot on the clock.
 - While letters reach every partner, the background meeting slots drop to one every 15 minutes (just to check the

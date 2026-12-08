@@ -346,6 +346,8 @@ public final class LanSync {
         lastActiveAt = System.currentTimeMillis();
         notifyAll(); // the punch thread switches to half-minute slots at once
         if (isPaired()) { ensureServer(); startNsd(); startRemote(); }
+        // A letter that came while the app couldn't take it waits at the relay: the open app takes it now (2.5.8).
+        if (letterMissed) { redeliverTries.clear(); for (RelayLine l : lines.values()) redeliverLater(l, 4000); }
     }
 
     public synchronized void onBackground() {
@@ -1118,18 +1120,17 @@ public final class LanSync {
 
     private Route openDirect(String peer, byte[] key, int readTimeoutMs, int connectMs, int maxTargets) {
         List<InetSocketAddress> targets = directTargets(peerInfo(peer));
-        for (InetSocketAddress t : targets.subList(0, Math.min(maxTargets, targets.size()))) {
-            Socket s = new Socket();
+        targets = targets.subList(0, Math.min(maxTargets, targets.size()));
+        // All addresses at once (2.5.8): one after another took up to 5 s each where a network drops the attempts, so a
+        // sync could hang for half a minute before trying another way.
+        Socket s = RemoteLink.connectFirst(targets, connectMs, c -> {
             try {
-                s.connect(t, connectMs);
-                s.setSoTimeout(readTimeoutMs);
-                RemoteLink.openSession(s.getInputStream(), s.getOutputStream(), key, random);
-                return new Route(s, true, t.getAddress() instanceof Inet6Address ? "ipv6" : "internet");
-            } catch (Exception e) {
-                closeQuietly(s);
-            }
-        }
-        return null;
+                c.setSoTimeout(readTimeoutMs);
+                RemoteLink.openSession(c.getInputStream(), c.getOutputStream(), key, random);
+                return true;
+            } catch (Exception e) { return false; }
+        });
+        return s == null ? null : new Route(s, true, s.getInetAddress() instanceof Inet6Address ? "ipv6" : "internet");
     }
 
     private List<InetSocketAddress> directTargets(RemoteLink.Info peer) {
@@ -1867,13 +1868,31 @@ public final class LanSync {
         netCallback = null;
     }
 
-    /** The phone moved to another network: the page syncs soon, which also tells the partner the new addresses. */
+    /**
+     * The phone moved to another network: the page syncs soon, which also tells the partner the new addresses. The
+     * relay lines are checked on every change of network (2.5.8), even when this phone's addresses look the same: on
+     * networks without IPv6 (most mobile data and many Wi-Fis share one IPv4 address) there are none to compare, and a
+     * line left on the old network would stay quiet until the next check, minutes later.
+     */
     private void networkChanged() {
         String now = placesKey(myInfo());
+        Network def = defaultNetwork();
+        boolean moved = def != null && !def.equals(lastNetwork);
+        if (def != null) lastNetwork = def;
+        if (moved) kickLines(true); // connections on the old network are gone
         if (now.equals(lastSeenInfo)) return;
         lastSeenInfo = now;
-        kickLines(true); // connections on the old network are gone
+        if (!moved) kickLines(true);
         emit("networkChanged", "changed", "1");
+    }
+
+    private volatile Network lastNetwork;
+
+    private Network defaultNetwork() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            return cm == null ? null : cm.getActiveNetwork();
+        } catch (RuntimeException e) { return null; }
     }
 
     // ----------------------------------------------------------------- always-on relay lines (2.5, see RelayLine, Mailbox)
@@ -2018,6 +2037,7 @@ public final class LanSync {
     }
 
     private synchronized void closeLines() {
+        redeliverTries.clear();
         for (RelayLine l : lines.values()) l.close();
         lines.clear();
         lineSigs.clear();
@@ -2056,8 +2076,28 @@ public final class LanSync {
      * waits at the relay for their phone). Meeting slots on the clock aren't needed for them then.
      */
     private boolean covered(String peer) {
-        if (linesFor(peer, false).isEmpty()) return false;
-        return partnerOnLine(peer) || peerPrefs(peer).getLong("mailInSeq", 0) > 0;
+        List<RelayLine> ls = linesFor(peer, false);
+        if (ls.isEmpty()) return false;
+        if (partnerOnLine(peer) || peerPrefs(peer).getLong("mailInSeq", 0) > 0) return true;
+        // Their phone was on one of these relays before (2.5.8): it reads letters, and the relay knows its inbox, so a
+        // letter waits there for it. Before, that took a letter from them first, which never came when both phones
+        // already held the same: a sync to their closed app then went nowhere.
+        String seen = peerPrefs(peer).getString("lineSeen", "");
+        for (RelayLine l : ls) if (seenOn(seen, l.name)) return true;
+        return false;
+    }
+
+    private static boolean seenOn(String seen, String relay) { return ("\n" + seen + "\n").contains("\n" + relay + "\n"); }
+
+    /** The partner's phone is on this relay now: remember it (see covered). */
+    private void markSeen(String peer, String relay) {
+        SharedPreferences p = peerPrefs(peer);
+        String seen = p.getString("lineSeen", "");
+        if (seenOn(seen, relay) || !isPeer(peer)) return;
+        List<String> keep = new ArrayList<>();
+        for (String r : seen.split("\n")) if (!r.isEmpty() && keep.size() < 2 * RemoteLink.MAX_RELAYS) keep.add(r);
+        keep.add(relay);
+        p.edit().putString("lineSeen", android.text.TextUtils.join("\n", keep)).apply();
     }
 
     private boolean allCovered() {
@@ -2158,6 +2198,7 @@ public final class LanSync {
             if (peer == null) return;
             emit("lineChanged", "peer", peer, "online", present ? "1" : "0");
             if (present) {
+                markSeen(peer, line.name);
                 try { letterWork.execute(() -> ringIfWaiting(peer)); } catch (RuntimeException ignored) { }
             }
         }
@@ -2207,12 +2248,20 @@ public final class LanSync {
         try {
             synchronized (mergeLock) { reply = listener.mergeFromPartner(peer, l.payload); }
         } catch (Exception e) {
-            // Not taken (say the app is closed and Live notifications are off): the relay keeps it for next time.
+            // Not taken (the app was still starting, say): the relay keeps it. Ask for it again in a little while instead
+            // of at the next reconnection, which could be hours away (2.5.8).
             Log.w(TAG, "letter not merged: " + e.getClass().getSimpleName());
+            letterMissed = true;
+            // A few times only, further apart each time: a letter that can't be taken for good (until the app is
+            // opened) mustn't be fetched again and again over mobile data. Opening the app starts over (onForeground).
+            int n;
+            synchronized (redeliverTries) { Integer was = redeliverTries.get(line); n = was == null ? 1 : was + 1; redeliverTries.put(line, n); }
+            if (n <= 3) redeliverLater(line, REDELIVER_MS * n);
             return;
         }
         p.edit().putLong("mailInSeq", l.seq).putLong("lastSync", System.currentTimeMillis()).apply();
         line.ack(id);
+        redeliverTries.remove(line);
         lastRoutes.put(peer, "relay");
         String theirs = contentHash(l.payload);
         if (theirs != null) heardHash.put(peer, theirs);
@@ -2222,6 +2271,23 @@ public final class LanSync {
         String ours = contentHash(reply);
         if (ours != null && ours.equals(theirs)) return; // nothing new on this side
         if (postLetter(peer, Mailbox.REPLY, Mailbox.SLOT_REPLY, reply) > 0 && ours != null) { sentHash.put(peer, ours); sentHashAt.put(peer, System.currentTimeMillis()); }
+    }
+
+    private static final long REDELIVER_MS = 45_000;
+    private volatile boolean letterMissed; // a letter couldn't be taken: the relay still keeps it
+    private final Map<RelayLine, Integer> redeliverTries = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Set<RelayLine> redelivering = Collections.synchronizedSet(new java.util.HashSet<RelayLine>());
+
+    /** Ask the relay for the letters it keeps for this line once more, after ms (once at a time per line). */
+    private void redeliverLater(final RelayLine line, final long ms) {
+        if (!redelivering.add(line)) return;
+        Thread t = new Thread(() -> {
+            try { Thread.sleep(ms); letterMissed = false; line.redeliver(); }
+            catch (InterruptedException ignored) { }
+            finally { redelivering.remove(line); }
+        }, "pup-relay-redeliver");
+        t.setDaemon(true);
+        t.start();
     }
 
     /** Work waits for a partner whose phone is on the line now: start a meeting on both phones. */
@@ -2277,12 +2343,20 @@ public final class LanSync {
         t.start();
     }
 
-    /** Check lines that have been quiet a while (after the phone slept, or moved networks). */
+    /**
+     * Check lines that have been quiet a while (after the phone slept), or all of them (moved networks). A line that
+     * missed the relay's ping and then doesn't answer was dropped in silence by the network: it asks for pings more
+     * often from then on (RelayLine.diedInSilence), until the next change of network.
+     */
     private void kickLines(boolean all) {
         List<RelayLine> ls;
         synchronized (this) { ls = new ArrayList<>(lines.values()); }
         long now = System.currentTimeMillis();
-        for (RelayLine l : ls) if (all || !l.isConnected() || now - l.lastHeard() > LINE_PING_MINUTES * 60_000L + 60_000) l.kick();
+        for (RelayLine l : ls) {
+            if (all) { l.resetPing(); l.kick(false); }
+            else if (!l.isConnected()) l.kick(false);
+            else if (now - l.lastHeard() > l.pingMinutes() * 60_000L + 60_000) l.kick(true);
+        }
     }
 
     /** Test through the relay: a letter there and back. Null when the partner isn't on a line now. */
