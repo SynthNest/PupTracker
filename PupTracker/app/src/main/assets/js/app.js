@@ -158,7 +158,7 @@
 
   function persist() {
     const now = Date.now();
-    for (const st of allRels()) C.pruneActivity(st, now); // forget what's older than "Keep for"
+    for (const st of allRels()) { C.pruneActivity(st, now); C.pruneNotes(st, now); } // forget what's older than "Keep for"
     // One relationship (or none) is saved as before 2.0, so older versions still read it.
     const text = book.order.length > 1 ? C.serializeBook(book) : C.serializeState(allRels()[0]);
     if (!storageSet(STORAGE_KEY, text)) toast("Couldn't save. Storage may be full.");
@@ -831,6 +831,12 @@
     list.scrollTop = 0;
   }
   window.addEventListener("resize", () => { if (currentTab === "history") fitActivityList(); });
+  $("#notes-keep").addEventListener("change", (e) => {
+    if (!(e.target.value in C.ACTIVITY_KEEP)) return;
+    // Every relationship on this phone keeps notes for the same time (it's a choice about this phone).
+    for (const st of allRels()) st.settings.notesKeep = e.target.value;
+    settingsChanged("Saved");
+  });
   $("#activity-keep").addEventListener("change", (e) => {
     if (!(e.target.value in C.ACTIVITY_KEEP)) return;
     state.settings.activityKeep = e.target.value;
@@ -1409,8 +1415,9 @@
     })).join("")
       : `<li class="muted">Check-ins show up here.</li>`;
     renderLetters();
-    const notes = eachRel(() => state.notes.filter((n) => !n.deleted).map((n) => ({ at: n.at,
-      html: tagRel(`<li><span>${n.clicks ? `<span class="click-chip">🔔${n.clicks > 1 ? ` ×${n.clicks}` : ""}</span>` : `<span aria-hidden="true">${esc(n.emoji)}</span>`} ${n.clicks && !n.text ? "Click!" : esc(n.text)}<br><small class="muted">From ${esc(personName(n.by))}${n.by === me && many() && state.partner ? ` to ${esc(partnerNameOf(state))}` : ""}${n.points ? ` · +${n.points} pts` : ""}</small></span><span class="muted">${esc(fmtWhen(n.at))}${n.by === me ? ` <button class="task-action delete" data-delete-note="${esc(n.id)}" aria-label="Remove this note">×</button>` : ""}</span></li>`) }))).flat()
+    $("#notes-keep").value = state.settings.notesKeep || "forever";
+    const notes = eachRel(() => C.visibleNotes(state, now).map((n) => ({ at: n.at,
+      html: tagRel(`<li><span>${n.clicks ? `<span class="click-chip">🔔${n.clicks > 1 ? ` ×${n.clicks}` : ""}</span>` : `<span aria-hidden="true">${esc(n.emoji)}</span>`} ${n.clicks && !n.text ? "Click!" : esc(n.text)}<br><small class="muted">From ${esc(personName(n.by))}${n.by === me && many() && state.partner ? ` to ${esc(partnerNameOf(state))}` : ""}${n.points ? ` · +${n.points} pts` : ""}</small></span><span class="muted">${esc(fmtWhen(n.at))} <button class="task-action delete" data-delete-note="${esc(n.id)}" aria-label="Remove this note from this phone">×</button></span></li>`) }))).flat()
       .sort((a, b) => b.at - a.at).slice(0, 30);
     $("#note-list").innerHTML = notes.length ? notes.map((x) => x.html).join("")
       : `<li class="muted">No notes yet. A little praise goes a long way.</li>`;
@@ -1489,7 +1496,10 @@
     }
     const dn = e.target.closest("[data-delete-note]");
     if (dn) {
-      if (await ask("Remove this note?", "It's removed from both phones at the next sync. Any bonus points it gave are kept.", "Remove", { danger: true }) && C.deleteNote(state, dn.dataset.deleteNote, ctx()).ok) { save(); renderAll(); }
+      if (!(await ask("Remove this note?", "It's removed from this phone only: your partner keeps their copy until they remove it. Any bonus points it gave are kept.", "Remove", { danger: true }))) return;
+      let gone = false;
+      for (const st of allRels()) if (C.hideNote(st, dn.dataset.deleteNote).ok) gone = true;
+      if (gone) { save({ noSync: true }); renderAll(); }
     }
   });
 
@@ -1840,7 +1850,7 @@
     $("#check-toggle").checked = s.bgCheck !== false;
     $("#check-status").textContent = s.bgCheck === false ? "Off. Changes wait at the relay computer until you open the app."
       : relayOn ? "On. About every half hour, when Android allows it (less often while the phone sleeps or the app goes unused for days), this phone picks up what waits for it at your relay computer and shows notifications for it. No permanent notification. For instant notifications, turn on Live notifications."
-      : "Needs Sync over the internet with a relay computer (Settings → Sync over the internet).";
+      : "Needs a relay computer (Settings → Stay in sync when apart).";
   }
   $("#check-toggle").addEventListener("change", (e) => {
     state.settings.bgCheck = e.target.checked;
@@ -2447,50 +2457,55 @@
     const show = !!(native && rels.length && r);
     card.hidden = !show;
     if (!show) return;
-    $("#remote-toggle").checked = !!r.on;
-    $("#remote-more").hidden = !r.on;
-    if (!r.on) return;
-    const several = rels.length > 1;
-    const mine = r.mine || [], v6 = mine.filter((a) => a.includes(":"));
-    const lines = [];
-    lines.push(`This phone: ${v6.length ? "has an IPv6 internet address ✓" : mine.length ? "has an internet address ✓" : "no IPv6 internet address on this network"}${r.endpoint ? `; public address ${esc(r.endpoint)}` : ""}.`);
-    const moved = [];
-    for (const st of rels) {
-      const ps = peerStatus(st.partner.deviceId), pr = ps.remote || {}, name = esc(partnerNameOf(st));
-      const known = (pr.peerAddrs || []).length > 0 || !!pr.peerEndpoint;
-      const relayOnly = !known && ((pr.peerRelays || []).length > 0 || (r.relays || []).length > 0);
-      let line = known ? `${name}'s phone: addresses known (updated ${esc(fmtWhen(pr.peerInfoAt || Date.now()))}).`
-        : relayOnly ? `${name}'s phone: meets this one at the relay computer.`
-        : `${name}'s phone: no internet address yet. Sync once on the same Wi-Fi with this on for both of you, or use their connection code.`;
-      if (pr.line === "online") line += ` Connected through the relay computer now ✓ Changes reach each other in seconds, even with the app closed.`;
-      else if (pr.line === "mailbox") line += ` Not connected right now: changes wait for ${name}'s phone at the relay computer.`;
-      if (pr.lastRoute && ps.lastSync) line += ` Last synced over ${esc(ROUTE_LABEL[pr.lastRoute] || pr.lastRoute)}.`;
-      if (pr.waiting || remoteTesting.has(ps.deviceId)) line += ` Trying to reach ${name} over the internet…`;
-      if (pr.addressChanged) moved.push(name);
-      lines.push(several ? `<span class="remote-peer" data-rel="${esc(ps.deviceId)}">${line} <span class="remote-peer-actions"><button class="secondary small" data-remote-share>💌 Send my code</button> <button class="secondary small" data-remote-test ${remoteTesting.has(ps.deviceId) ? "disabled" : ""}>Test</button></span></span>` : line);
+    const relays = r.relays || [], lineList = r.lines || [];
+    const lines = [], warn = [];
+    // Internet sync goes through a relay now (2.5.10): there's no switch of its own any more. A saved relay turns it
+    // on, clearing the relays turns it off; a phone left with it on and no relay (from before) gets a button to stop.
+    if (!r.on) {
+      if (relays.length) {
+        lines.push(`Relay computer saved: ${esc(relays.join(", "))}, but this phone doesn't use it yet.`);
+        warn.push(`<button class="primary small" id="remote-on">Sync through it</button>`);
+      } else lines.push("No relay computer yet: your phones sync when they're on the same Wi-Fi.");
+    } else {
+      for (const l of lineList) {
+        lines.push(l.connected ? `Connected to ${esc(l.relay)} ✓`
+          : homeOnlyRelay(l.relay) ? `Can't reach ${esc(l.relay)} from here: that address only works on the relay computer's own Wi-Fi. Add the "Address for the app" that PupRelay shows.`
+          : `Connecting to ${esc(l.relay)}…${LINE_PROBLEM[l.problem] ? ` (${LINE_PROBLEM[l.problem]})` : ""}`);
+      }
+      if (!lineList.length) {
+        if (relays.length) lines.push(`Relay computer: ${esc(relays.join(", "))}.`);
+        else {
+          lines.push("No relay computer yet. Without one, syncing while apart rarely gets through.");
+          warn.push(`<button class="secondary small" id="remote-off">Only sync on the same Wi-Fi</button>`);
+        }
+      }
+      for (const st of rels) {
+        const ps = peerStatus(st.partner.deviceId), pr = ps.remote || {}, name = esc(partnerNameOf(st));
+        let line = "";
+        if (pr.line === "online") line = `${name}: connected through the relay now ✓ Changes reach each other in seconds, even with the app closed.`;
+        else if (pr.line === "mailbox") line = `${name}: not connected right now. Changes wait for ${name}'s phone at the relay computer.`;
+        else if (lineList.some((l) => l.connected)) line = `${name}: not seen at the relay yet. Their phone needs this version and the same relay (it learns it at your next sync).`;
+        if (line && pr.lastRoute && ps.lastSync) line += ` Last synced over ${esc(ROUTE_LABEL[pr.lastRoute] || pr.lastRoute)}.`;
+        if (line) lines.push(line);
+      }
+      if (r.test) lines.push("Test mode: Wi-Fi is skipped.");
+      const who = partnerNames();
+      if (!state.settings.live) warn.push(`<p class="remote-warn">⚠️ While Pup Tracker isn't on screen, ${esc(who)} can't reach this phone, so changes wait ${relays.length || lineList.length ? (state.settings.bgCheck !== false ? "at the relay computer until this phone's next background check (about every half hour) or until you open it" : "at the relay computer until you open it") : "until you both have it open"}. To stay in sync when you switch apps or lock the phone, turn on Live notifications.</p><button class="primary small" id="remote-live">Turn on Live notifications</button>`);
+      else if (r.exactAlarms === false) warn.push(`<p class="remote-warn">⏰ Allow <strong>Alarms &amp; reminders</strong> for Pup Tracker, so a locked phone wakes up on time to check in with ${esc(who)}.</p><button class="secondary small" id="remote-alarms">Allow alarms</button>`);
     }
-    const relays = r.relays || [];
-    if (relays.length) lines.push(`Relay computer: ${esc(relays.join(", "))}${RELAY_STATE[r.relayState] ? ` (${RELAY_STATE[r.relayState]})` : ""}.`);
-    for (const l of r.lines || []) {
-      lines.push(l.connected ? `Always connected to ${esc(l.relay)} ✓`
-        : homeOnlyRelay(l.relay) ? `Can't reach ${esc(l.relay)} from here: that address only works on the relay computer's own Wi-Fi. Add the "Address for the app" that PupRelay shows.`
-        : `Connecting to ${esc(l.relay)}…${LINE_PROBLEM[l.problem] ? ` (${LINE_PROBLEM[l.problem]})` : ""}`);
-    }
-    if (r.test) lines.push("Test mode: Wi-Fi is skipped.");
     $("#remote-status").innerHTML = lines.join("<br>");
-    $("#remote-share").parentElement.hidden = several;
-    const who = partnerNames(), warn = [];
-    if (moved.length) warn.push(`<p class="remote-warn" role="status">📶 This phone is on a different network now, and ${andList(moved)} ${moved.length > 1 ? "don't" : "doesn't"} know where to find it yet. A sync from this phone usually fixes that. If it doesn't, send ${moved.length > 1 ? "them" : "them"} your connection code.</p>`);
-    if (!state.settings.live) warn.push(`<p class="remote-warn">⚠️ While Pup Tracker isn't on screen, ${esc(who)} can't reach this phone, so changes wait ${relays.length ? (state.settings.bgCheck !== false ? "at the relay computer until this phone's next background check (about every half hour) or until you open it" : "at the relay computer until you open it") : "until you both have it open"}. To stay in sync when you switch apps or lock the phone, turn on Live notifications.</p><button class="primary small" id="remote-live">Turn on Live notifications</button>`);
-    else if (r.exactAlarms === false) warn.push(`<p class="remote-warn">⏰ Allow <strong>Alarms &amp; reminders</strong> for Pup Tracker, so a locked phone wakes up on time to check in with ${esc(who)}.</p><button class="secondary small" id="remote-alarms">Allow alarms</button>`);
     $("#remote-warn").innerHTML = warn.join("");
-    if (moved.length) $("#remote-trouble").open = true;
-    const ep = $("#remote-endpoint");
-    if (document.activeElement !== ep) ep.value = r.endpoint || "";
     const rl = $("#remote-relay");
     if (rl && document.activeElement !== rl) rl.value = relays.join(", ");
-    $("#remote-port").textContent = String(syncStatus.port || 47391);
-    $("#remote-test").disabled = remoteTesting.size > 0;
+  }
+
+  /** Internet sync on (a relay was saved) or off. */
+  function setRemote(on) {
+    if (!!(remoteInfo() && remoteInfo().on) === on) return;
+    callNative("setRemoteSync", on);
+    $("#remote-error").textContent = "";
+    refreshSyncStatus();
+    if (on) { syncSoon(true); offerLive(); }
   }
 
   const LINE_PROBLEM = { unreachable: "no answer yet; trying again", "relay needs updating": "the relay computer runs an older relay: update it to 2.5", "relay is full": "the relay is busy", "not a Pup Tracker relay": "that address isn't a Pup Tracker relay", "no relay address": "couldn't look up the address" };
@@ -2504,6 +2519,7 @@
     if (v === now) return "";
     const err = callNative("setRelays", v);
     if (err) return String(err);
+    setRemote(!!v);
     refreshSyncStatus();
     const list = v.split(/[\s,]+/).filter(Boolean);
     if (list.length && list.every(homeOnlyRelay)) toast("Saved. That address only works on the relay computer's own Wi-Fi: for away from home, add the \"Address for the app\" that PupRelay shows too.");
@@ -2534,32 +2550,18 @@
     return res.peer;
   }
 
-  document.addEventListener("change", (e) => {
-    if (e.target.id !== "remote-toggle") return;
-    const on = e.target.checked;
-    callNative("setRemoteSync", on);
-    $("#remote-error").textContent = "";
-    refreshSyncStatus();
-    if (on) { toast(`Internet sync is on. Turn it on on ${many() ? "your partners' phones" : `${partnerNames() || "your partner"}'s phone`} too.`); syncSoon(true); offerLive(); }
-  });
-
   document.addEventListener("click", (e) => {
     // The button itself, even when the tap lands on the emoji or text inside it.
     const t = e.target, id = (t.closest && t.closest("button") || t).id;
-    if (id === "remote-share" || (t.closest && t.closest("[data-remote-share]"))) {
-      if (!state.partner) return;
-      const code = callNative("remoteCode", state.partner.deviceId);
-      if (!code) { toast("Couldn't make a code right now."); return; }
-      callNative("shareText", `Pup Tracker connection code 🐾 Paste it in Settings → Stay in sync when apart → Trouble syncing while apart?:\n${code}`);
-    } else if (id === "remote-use") {
-      const v = $("#remote-code").value.trim();
-      if (!v) { $("#remote-error").textContent = "Paste the message with your partner's connection code."; $("#remote-code").focus(); return; }
-      if (useConnectionCode(v, (msg) => { $("#remote-error").textContent = msg; })) { $("#remote-error").textContent = ""; $("#remote-code").value = ""; }
-    } else if (id === "remote-endpoint-save") {
-      const err = callNative("setMyEndpoint", $("#remote-endpoint").value);
-      if (err) { $("#remote-error").textContent = String(err); return; }
-      $("#remote-error").textContent = "";
-      toast(`Saved. ${many() ? "Your partners' phones learn" : "Your partner's phone learns"} it at the next sync.`); refreshSyncStatus(); syncSoon(true);
+    if (id === "relay-guide-toggle") {
+      const g = $("#relay-guide"), open = g.hidden;
+      g.hidden = !open;
+      $("#relay-guide-toggle").setAttribute("aria-expanded", String(open));
+      if (open) $("#remote-relay").focus();
+    } else if (id === "remote-on") {
+      setRemote(true);
+    } else if (id === "remote-off") {
+      setRemote(false);
     } else if (id === "remote-relay-save") {
       const err = saveRelays($("#remote-relay").value);
       if (err) { $("#remote-relay-msg").textContent = err; return; }
@@ -2578,11 +2580,6 @@
       turnOnLive();
     } else if (id === "remote-alarms") {
       callNative("openExactAlarmSettings");
-    } else if (id === "remote-test" || (t.closest && t.closest("[data-remote-test]"))) {
-      if (!state.partner) return;
-      $("#remote-error").textContent = "";
-      if (callNative("testRemote", state.partner.deviceId) === false) { $("#remote-error").textContent = "Turn internet sync on first."; return; }
-      remoteTesting.add(state.partner.deviceId); renderRemote();
     }
   });
 

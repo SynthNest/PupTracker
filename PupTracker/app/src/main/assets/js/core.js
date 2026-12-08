@@ -291,7 +291,7 @@
       notificationPrivacy: "generic",
       paused: false, pausedAt: 0,
       roleNames: "organizer", checkinReminder: false, checkinTime: "20:00",
-      live: false, bgCheck: true, activityKeep: "forever"
+      live: false, bgCheck: true, activityKeep: "forever", notesKeep: "forever"
     };
   }
 
@@ -353,6 +353,7 @@
       activity: [],
       checkins: [],
       notes: [],
+      hiddenNotes: [],
       agreements: [],
       consequences: [],
       requests: [],
@@ -1717,7 +1718,46 @@
     return out.sort((x, y) => y.at - x.at).slice(0, LIMITS.alerts);
   }
 
-  /** Only the sender can remove a note. Bonus points already given stay in the ledger. */
+  /**
+   * Kind notes on this phone (2.5.10): not removed here, and newer than its "Keep for" (settings.notesKeep, the same
+   * choices as Recent activity). Newest first.
+   */
+  function visibleNotes(state, now) {
+    const from = activityCutoff({ activityKeep: state.settings && state.settings.notesKeep }, now);
+    const hidden = new Set(state.hiddenNotes || []);
+    return (state.notes || []).filter((n) => !n.deleted && !hidden.has(n.id) && n.at >= from).sort((a, b) => b.at - a.at);
+  }
+
+  /**
+   * Remove a note from this phone only, whoever sent it (2.5.10). The partner keeps their copy, and it doesn't come
+   * back here when they sync (its id is remembered). Bonus points it gave stay in the ledger.
+   */
+  function hideNote(state, id) {
+    if (!(state.notes || []).some((n) => n.id === id)) return { ok: false };
+    state.hiddenNotes = (state.hiddenNotes || []).filter((x) => x !== id).concat(id).slice(-LIMITS.notes * 2);
+    state.notes = state.notes.filter((n) => n.id !== id);
+    return { ok: true };
+  }
+
+  /**
+   * Forget notes older than this phone's "Keep for", and those removed here (a partner's sync brings them back to the
+   * list, and this takes them out again). Only this phone's copy changes. Returns how many were removed.
+   */
+  function pruneNotes(state, now) {
+    if (!Array.isArray(state.notes)) return 0;
+    const from = activityCutoff({ activityKeep: state.settings && state.settings.notesKeep }, now);
+    const hidden = new Set(state.hiddenNotes || []);
+    const before = state.notes.length;
+    state.notes = state.notes.filter((n) => n.at >= from && !hidden.has(n.id));
+    return before - state.notes.length;
+  }
+
+  /** The ids of notes removed on this phone, as saved (anything else is dropped). */
+  function cleanHiddenNotes(list) {
+    return Array.isArray(list) ? list.filter((x) => typeof x === "string" && ID_RE.test(x)).slice(-LIMITS.notes * 2) : [];
+  }
+
+  /** Before 2.5.10: only the sender could remove a note, from both phones. Kept for older data and tests. */
   function deleteNote(state, id, ctx) {
     const n = state.notes.find((x) => x.id === id && !x.deleted);
     if (!n || n.by !== ctx.by) return { ok: false };
@@ -2560,9 +2600,10 @@
     const out = { ...d };
     const bool = (k) => { if (s[k] !== undefined) { if (typeof s[k] !== "boolean") fail(errors, `${path}.${k}`, "must be true/false"); else out[k] = s[k]; } };
     const pick = (k, list) => { if (s[k] !== undefined) { if (!list.includes(s[k])) fail(errors, `${path}.${k}`, "unsupported value"); else out[k] = s[k]; } };
-    bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder"); bool("live"); bool("countdown");
+    bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder"); bool("live"); bool("countdown"); bool("bgCheck");
     pick("sound", SOUNDS); pick("notificationPrivacy", PRIVACY); pick("roleNames", Object.keys(ROLE_NAMES));
     pick("activityKeep", Object.keys(ACTIVITY_KEEP));
+    pick("notesKeep", Object.keys(ACTIVITY_KEEP));
     if (s.checkinTime !== undefined) { if (parseHHMM(s.checkinTime) === null) fail(errors, `${path}.checkinTime`, "must be HH:mm"); else out.checkinTime = s.checkinTime; }
     if (s.volume !== undefined) { if (typeof s.volume !== "number" || !(s.volume >= 0 && s.volume <= 1)) fail(errors, `${path}.volume`, "must be 0–1"); else out.volume = s.volume; }
     if (s.leadMinutes !== undefined) { if (!Number.isInteger(s.leadMinutes) || s.leadMinutes < 0 || s.leadMinutes > 10080) fail(errors, `${path}.leadMinutes`, "invalid"); else out.leadMinutes = s.leadMinutes; }
@@ -2756,6 +2797,7 @@
             st.members = cleanMembers(obj.members, st.deviceId) || st.members;
             touchMember(st, now);
             st.partner = cleanPartner(obj.partner);
+            st.hiddenNotes = cleanHiddenNotes(obj.hiddenNotes);
             settleRoles(st, now);
             return { state: st, source: "v2" };
           }
@@ -3076,7 +3118,7 @@
     validateRewardInput, saveReward, deleteReward, redeemReward,
     computeReminders, activeNoticeIds, applyQuietHours, describeLead, checkinReminderId,
     validateCheckinInput, addCheckin, deleteCheckin, hasCheckinOn, latestCheckin, checkinHistory, partnerAlert,
-    sendNote, deleteNote,
+    sendNote, deleteNote, visibleNotes, hideNote, pruneNotes,
     canGiveConsequence, giveConsequence, respondConsequence, deleteConsequence,
     validateAgreementInput, saveAgreement, respondAgreement, deleteAgreement, agreementStatus, canEditAgreement, consentMembers,
     dailyCounts, streaks, summary, badges,

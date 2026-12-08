@@ -46,7 +46,9 @@ server and no third-party service**.
   - Green means all good, yellow means slow down, red means stop. Mood, needs (attention, reassurance, space, rest, structure, play, aftercare, to talk) and a short note are optional.
   - **Red is one tap from the home screen.** It pauses that person's reminders at once, with no questions asked, and shows the partner a banner after the next sync. Only that person can resume.
   - A check-in can be kept private, so it never leaves the phone. A 14-day colour strip shows how each of you has been, and an optional daily check-in reminder is available.
-- **Kind notes:** send praise or thanks, with an optional sticker and up to 50 bonus points.
+- **Kind notes:** send praise or thanks, with an optional sticker and up to 50 bonus points. Each phone keeps notes
+  for as long as its owner picks (**Keep for**: 1 day to Always), and either of you can remove any note (×), whoever
+  sent it, from your own phone only: your partner keeps their copy (2.5.10). Bonus points stay.
 - **Agreements:**
   - **Rules and protocols** count only when both partners agree to the current wording. Any change asks for fresh agreement, and either person can withdraw at any time.
   - **Hard limits**, **soft limits** and **aftercare needs** belong to the person who sets them. They apply straight away, only that person can change or remove them, and the partner can acknowledge them.
@@ -228,7 +230,16 @@ per try, and an invite allows three tries). The joining phone commits to its key
 nobody can steer the number. Nothing is saved until both people confirm, and a "Different" on either phone stops both.
 
 ## Syncing when you're apart
-Settings → **🌐 Stay in sync when apart** → **Sync over the internet too**. It's off until you turn it on, on both
+**Since 2.5.10** syncing apart is set up as a relay computer (below): a direct connection between two phones on
+mobile data or different Wi-Fis rarely gets through, and a relay always does. Settings → **🌐 Stay in sync when
+apart** says which relay computer this phone is connected to and whether each partner is on it, and **🖥️ Set up or
+test a relay computer** walks through installing PupRelay, entering its address and **Check relay** (also with Wi-Fi
+off, to test it from outside). Saving a relay turns syncing apart on; a relay learned from the partner does too, so
+only one of you enters it. The old switch, connection codes, Test connection and public-address fields are gone from
+Settings (a connection code shared to Pup Tracker from a messenger is still read). The direct ways below still run
+alongside the relay. The rest of this section describes how it worked before.
+
+Settings → **🌐 Stay in sync when apart** → **Sync over the internet too** (before 2.5.10). It's off until you turn it on, on both
 phones; after pairing side by side the app offers it (together with Live notifications) in one step. Wi-Fi is always
 tried first, so nothing changes at home. Connection codes, Test connection and the public address are under
 **Trouble syncing while apart?**.

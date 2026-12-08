@@ -142,6 +142,16 @@
           <div id="note-click-box" hidden><label class="check"><input type="checkbox" id="note-click" aria-describedby="note-click-why"> 🔔 Send a click with it (the note is optional then)</label><p class="muted tiny" id="note-click-why" hidden></p></div>
           <div class="row wrap"><button type="submit" class="primary" id="note-send">Send note</button></div>
         </form>
+        <div class="activity-head notes-head">
+          <h4>Notes</h4>
+          <label class="activity-keep">Keep for
+            <select id="notes-keep">
+              <option value="1d">1 day</option><option value="3d">3 days</option><option value="1w">1 week</option>
+              <option value="1m">1 month</option><option value="forever">Always</option>
+            </select>
+          </label>
+        </div>
+        <p class="muted tiny">Only on this phone. Each of you picks for your own, and removing a note (×) removes it from this phone only, whoever sent it.</p>
         <ul class="plain-list notes-list" id="note-list"></ul>
       </div>
 
@@ -276,41 +286,24 @@
       </div>
       <div class="panel card" id="remote-card" hidden>
         <h3>🌐 Stay in sync when apart</h3>
-        <p class="muted">Keep syncing when you're not on the same Wi-Fi. Your phones connect straight to each other over the internet, encrypted with your pairing key: no server and no account.</p>
-        <label class="check"><input type="checkbox" id="remote-toggle"> Sync over the internet too</label>
-        <p class="muted tiny">Both of you need it on. Turning it on while you're together lets the phones swap addresses right away.</p>
-        <div id="remote-more" hidden>
-          <p class="muted tiny remote-status" id="remote-status" role="status"></p>
-          <div id="remote-warn"></div>
-          <p class="field-error" id="remote-error" role="alert"></p>
-          <details class="join-box" id="remote-relay-box"><summary>🖥️ Relay computer (when direct connections fail)</summary>
-            <p class="muted tiny">If your phones can't reach each other over the internet (common on mobile data), they can meet through a computer that stays on at one of your homes, running the Pup Tracker relay. It only passes along encrypted data it can't read: no account and no cloud. Enter its address on one phone, then tap <strong>Send my connection code</strong> so the other phone learns it too.</p>
-            <div class="row"><input id="remote-relay" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="[2001:db8::5]:48400"><button class="secondary small" id="remote-relay-save">Save</button></div>
-            <div class="row wrap"><button class="secondary small" id="remote-relay-check">Check relay</button></div>
-            <p class="muted tiny" id="remote-relay-msg" role="status"></p>
-          </details>
-          <details class="join-box" id="remote-trouble"><summary>Trouble syncing while apart?</summary>
-          <p class="muted tiny">If one of you changed networks and nothing arrives, send your connection code by any messenger, and paste theirs here.</p>
-          <div class="row wrap">
-            <button class="secondary small" id="remote-share">💌 Send my connection code</button>
-            <button class="secondary small" id="remote-test">Test connection</button>
-          </div>
-          <label for="remote-code">Connection code from your partner</label>
-          <div class="row"><input id="remote-code" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="PUPC1.…"><button class="primary small" id="remote-use">Use</button></div>
-          <details class="join-box"><summary>This phone's public address (advanced)</summary>
-            <p class="muted tiny">Only if you've set up port forwarding (or an IPv6 firewall rule) on your router for this phone, port <span id="remote-port">47391</span>. Leave it empty otherwise.</p>
-            <div class="row"><input id="remote-endpoint" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="home.example.net:47391"><button class="secondary small" id="remote-endpoint-save">Save</button></div>
-          </details>
-          <details class="join-box"><summary>How it works, and when it can't</summary>
-            <ul class="muted tiny remote-how">
-              <li>Turn this on on <strong>both</strong> phones and sync once on the same Wi-Fi: the phones swap their internet addresses then.</li>
-              <li>When you're apart, a phone first tries the other's address directly, then both try to meet at the same moment, every half minute. That gets through most home and mobile firewalls when both phones have IPv6.</li>
-              <li>Your partner's app needs to be open, or Live notifications on, to answer. With both apps open, syncs take up to a minute. With Live notifications on, a phone that's in another app or locked checks in every 2 minutes (every 6 after half an hour of quiet), so things can take that long to arrive.</li>
-              <li>If one of you changes networks and syncing stops, send a fresh connection code by any messenger. It's sealed with your pairing key, so only your partner's phone can read it. In the messenger, you can also long-press the message, tap Share and pick Pup Tracker.</li>
-              <li>Some networks can't work without a server in the middle, for example when neither phone has IPv6 (older mobile networks put many customers behind one shared address). Pup Tracker doesn't use servers, so then you sync when you're back on the same Wi-Fi, or set up port forwarding on one router.</li>
-            </ul>
-          </details>
-          </details>
+        <p class="muted">On the same Wi-Fi your phones sync by themselves. Away from each other, they sync through a <strong>relay computer</strong>: a small Pup Tracker program on a computer at one of your homes that stays on. It only passes along sealed data it can't read: no account and no cloud. Without one, syncing while apart rarely gets through.</p>
+        <p class="tiny remote-status" id="remote-status" role="status"></p>
+        <div id="remote-warn"></div>
+        <p class="field-error" id="remote-error" role="alert"></p>
+        <button class="secondary" id="relay-guide-toggle" aria-expanded="false" aria-controls="relay-guide">🖥️ Set up or test a relay computer</button>
+        <div class="join-box" id="relay-guide" hidden>
+          <ol class="muted tiny relay-steps">
+            <li>On a Windows computer at one of your homes that stays on, unzip <strong>PupRelay</strong> (the PupRelay…windows.zip that comes with Pup Tracker) and double-click <strong>PupRelay.exe</strong>.</li>
+            <li>Click <strong>Set it up for me</strong>. It lets itself through the firewall, opens port 48400 on your router where the router allows it (or shows you how), and starts with Windows.</li>
+            <li>Copy the <strong>Address for the app</strong> it shows into the box below and tap <strong>Save</strong>.</li>
+            <li>Tap <strong>Check relay</strong>. "✓ … answered" means this phone reaches it. Your partner's phone learns the address at your next sync, so only one of you needs to enter it.</li>
+            <li>To check it works away from home, turn Wi-Fi off on this phone and tap <strong>Check relay</strong> again.</li>
+          </ol>
+          <p class="muted tiny">On a Mac or Linux computer, or to run it without the setup window, see <strong>relay/README.md</strong> in the Pup Tracker files (it needs Java). Set the computer not to sleep.</p>
+          <label for="remote-relay">Relay address</label>
+          <div class="row"><input id="remote-relay" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="203.0.113.7:48400"><button class="secondary small" id="remote-relay-save">Save</button></div>
+          <div class="row wrap"><button class="secondary small" id="remote-relay-check">Check relay</button></div>
+          <p class="muted tiny" id="remote-relay-msg" role="status"></p>
         </div>
       </div>
       <div class="panel card">
@@ -357,7 +350,7 @@
       <div class="panel settings-panel" id="live-panel" hidden>
         <h3>Live notifications</h3>
         <label class="check"><input type="checkbox" id="live-toggle"> Live notifications</label>
-        <p class="muted tiny">Get your partner's clicks, notes, requests, answers, consequences and check-ins as phone notifications, even when Pup Tracker is closed or your phone is locked. To do that, this phone keeps listening for your partner: Android shows a small permanent "Live notifications are on" notification, and it uses a little more battery. It works on the same Wi-Fi, and when you're apart if <strong>Sync over the internet</strong> is on (then the phone wakes every few minutes to check in). Without it, everything still arrives the next time you both have the app open.</p>
+        <p class="muted tiny">Get your partner's clicks, notes, requests, answers, consequences and check-ins as phone notifications, even when Pup Tracker is closed or your phone is locked. To do that, this phone keeps listening for your partner: Android shows a small permanent "Live notifications are on" notification, and it uses a little more battery. It works on the same Wi-Fi, and when you're apart through your relay computer (see <strong>Stay in sync when apart</strong>). Without it, everything still arrives the next time you both have the app open.</p>
         <p class="tiny" id="live-status" role="status"></p>
         <button class="secondary small" id="live-battery" hidden>Let it run in the background</button>
         <p class="muted tiny" id="live-battery-hint" hidden>If notifications stop after a while, set Battery to "Unrestricted" for Pup Tracker on the page that opens. Samsung phones also have "Sleeping apps" lists that Pup Tracker shouldn't be on.</p>

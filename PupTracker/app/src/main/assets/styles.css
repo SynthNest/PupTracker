@@ -363,7 +363,8 @@ button.proof-thumb{padding:0;width:100%;min-height:0;display:block;font:inherit;
 
 /* Recent activity: "Keep for" beside the heading; ten rows, then it scrolls */
 .activity-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
-.activity-head h3{margin:0}
+.activity-head h3,.activity-head h4{margin:0}
+.notes-head{margin-top:14px}
 .activity-keep{display:flex;align-items:center;gap:6px;font-size:13px;margin:0}
 .activity-keep select{width:auto;margin:0;padding:6px 8px;font-size:13px}
 #activity-keep-note{margin:6px 0 10px}
@@ -387,3 +388,5 @@ button.proof-thumb{padding:0;width:100%;min-height:0;display:block;font:inherit;
 @media (prefers-reduced-motion:reduce){.spinner{animation:none}}
 #pair-cta{margin-top:8px}
 .partner-card .row.wrap{gap:8px}
+#relay-guide-toggle,#relay-guide{margin-top:10px}
+.relay-steps{padding-left:20px}

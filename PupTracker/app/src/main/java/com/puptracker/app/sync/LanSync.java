@@ -1747,10 +1747,11 @@ public final class LanSync {
                 if (a != null && !out.contains(a) && out.size() < RemoteLink.MAX_RELAYS) out.add(a);
             }
             if (out.isEmpty()) return;
-            prefs().edit().putString("relays", android.text.TextUtils.join("\n", out)).apply();
+            // Syncing apart goes through a relay (2.5.10): a saved one is used, as when it's entered by hand.
+            prefs().edit().putString("relays", android.text.TextUtils.join("\n", out)).putBoolean("remoteOn", true).apply();
             relayState = "";
             lastSentInfo.clear();
-            if (remoteOn() && isListening()) startRemote(); else updateLines();
+            if (isListening()) startRemote(); else updateLines();
         }
         emit("relaysAdopted", "relays", android.text.TextUtils.join(", ", out), "name", name == null ? "" : name);
     }
