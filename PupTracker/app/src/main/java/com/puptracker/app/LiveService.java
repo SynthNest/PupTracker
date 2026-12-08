@@ -33,6 +33,7 @@ public class LiveService extends Service {
     private final Runnable check = this::refresh;
     private int mode = NONE;
     private boolean listening;
+    private android.os.PowerManager.WakeLock wakeLock;
 
     private static boolean liveWanted(Context c) { return LiveAlerts.isOn(c) && SyncHub.lanSync(c).isPaired(); }
 
@@ -87,14 +88,42 @@ public class LiveService extends Service {
         handler.removeCallbacks(check);
         if (running != this) return;
         int want = wanted(this);
-        if (want == NONE) { stopSelf(); return; }
+        if (want == NONE) { letSleep(); stopSelf(); return; }
         if (want != mode) {
             mode = want;
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             try { if (nm != null) nm.notify(NOTIFICATION_ID, notification(want)); } catch (RuntimeException ignored) { }
         }
         if (want == LIVE && !listening) { listening = true; SyncHub.lanSync(this).setBackgroundListening(true); }
-        if (want == PAIRING) handler.postDelayed(check, PAIRING_CHECK_MS); // the invite may run out, or finish
+        if (want == PAIRING) {
+            stayAwake();
+            handler.postDelayed(check, PAIRING_CHECK_MS); // the invite may run out, or finish
+        } else {
+            letSleep();
+        }
+    }
+
+    /**
+     * A locked phone's processor sleeps, and then the pairing misses its half-minute meetings with the partner (or
+     * answers too late), even though the app isn't frozen (2.5.5). So while pairing, keep it awake: renewed at every
+     * check, and it lapses by itself a minute after the last one, should anything go wrong.
+     */
+    private void stayAwake() {
+        try {
+            if (wakeLock == null) {
+                android.os.PowerManager pm = (android.os.PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm == null) return;
+                wakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "PupTracker:pairing");
+                wakeLock.setReferenceCounted(false);
+            }
+            wakeLock.acquire(PAIRING_CHECK_MS + 45_000);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "can't keep awake: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private void letSleep() {
+        try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (RuntimeException ignored) { }
     }
 
     private Notification notification(int want) {
@@ -113,6 +142,7 @@ public class LiveService extends Service {
 
     @Override public void onDestroy() {
         handler.removeCallbacks(check);
+        letSleep();
         if (running == this) running = null;
         if (listening) SyncHub.lanSync(this).setBackgroundListening(false);
         super.onDestroy();

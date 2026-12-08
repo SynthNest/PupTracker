@@ -126,6 +126,8 @@ public final class LanSync {
     private final byte[] relayPhone = SyncCrypto.randomBytes(random, RelayLink.PHONE_LEN);
     /** How the last try at a relay went: "ok", "alone" (the partner didn't come), "unreachable", or "" (none yet). */
     private volatile String relayState = "";
+    /** What the last few pairing tries did, shown under the pairing status (2.5.5): {time, text, count}. */
+    private final java.util.ArrayDeque<Object[]> pairTrace = new java.util.ArrayDeque<>();
     private final ExecutorService publicHandlers = Executors.newFixedThreadPool(2);
     private final AtomicInteger publicActive = new AtomicInteger();
     private final Object publicLock = new Object();
@@ -307,6 +309,7 @@ public final class LanSync {
             } else if (inv != null) {
                 JSONObject i = new JSONObject();
                 i.put("invite", RemotePair.encodeInvite(inv)); i.put("expiresAt", inv.expiresAt); i.put("hasReply", inviteReplyInfo != null);
+                i.put("trace", traceJson());
                 o.put("remoteInvite", i);
             }
             RemotePair.Invite j = joining;
@@ -314,6 +317,7 @@ public final class LanSync {
                 JSONObject i = new JSONObject();
                 i.put("expiresAt", j.expiresAt);
                 if (joinReply != null) i.put("reply", joinReply);
+                i.put("trace", traceJson());
                 o.put("remoteJoin", i);
             }
             if (pendingSas != null) o.put("remoteVerify", pendingSas);
@@ -2326,6 +2330,7 @@ public final class LanSync {
                 return r.toString();
             }
             invite = RemotePair.Invite.create(RemoteLink.format(mine), System.currentTimeMillis(), random);
+            clearTrace();
             inviteReplyInfo = null;
             inviteAttempts = 0;
             inviteWrongKnocks = 0;
@@ -2352,6 +2357,30 @@ public final class LanSync {
      * freezes an app soon after the person switches to their messenger, and a frozen phone can't answer its partner
      * (2.5.4), so the app keeps itself awake with a notification while this is true (see LiveService).
      */
+    /** Note one step of a pairing from far away for the person to see ("Details"). The same step again only counts up. */
+    private void trace(String text) {
+        String time = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date());
+        synchronized (pairTrace) {
+            Object[] last = pairTrace.peekLast();
+            if (last != null && last[1].equals(text)) { last[0] = time; last[2] = (Integer) last[2] + 1; }
+            else {
+                pairTrace.addLast(new Object[]{time, text, 1});
+                while (pairTrace.size() > 6) pairTrace.removeFirst();
+            }
+        }
+        emit("pairTrace", "text", text);
+    }
+
+    private JSONArray traceJson() {
+        JSONArray a = new JSONArray();
+        synchronized (pairTrace) {
+            for (Object[] t : pairTrace) a.put(t[0] + "  " + t[1] + ((Integer) t[2] > 1 ? " (×" + t[2] + ")" : ""));
+        }
+        return a;
+    }
+
+    private void clearTrace() { synchronized (pairTrace) { pairTrace.clear(); } }
+
     public synchronized boolean farPairingActive() {
         if (activeInvite() != null && !inviteNearby) return true;
         RemotePair.Invite j = joining;
@@ -2402,6 +2431,7 @@ public final class LanSync {
             myInfoJson = infoJson;
             joining = inv;
             joinReply = null;
+            clearTrace();
         }
         io.execute(() -> joinFirstTry(inv));
         return "";
@@ -2438,7 +2468,9 @@ public final class LanSync {
     /** Connect straight to the inviting phone. True when this pairing finished (paired, or stopped for good). */
     private boolean tryJoinDirect(RemotePair.Invite inv) {
         if (forcedPunch()) return false; // debug: meet in a slot only
-        for (InetSocketAddress t : directTargets(RemoteLink.parse(inv.info, remoteTestMode))) {
+        List<InetSocketAddress> targets = directTargets(RemoteLink.parse(inv.info, remoteTestMode));
+        if (!targets.isEmpty()) trace("Trying their phone directly (" + targets.size() + (targets.size() == 1 ? " address)" : " addresses)"));
+        for (InetSocketAddress t : targets) {
             if (joining != inv) return true;
             Socket s = new Socket();
             try {
@@ -2766,6 +2798,7 @@ public final class LanSync {
                     : "The connection dropped before the number came up. Tap the button again on both phones.");
             return;
         }
+        trace("The connection dropped while pairing (" + e.getClass().getSimpleName() + ")");
         if (sasShown || e instanceof RemotePair.NotConfirmed) {
             // Once the number has been shown, a "no" or no answer ends this invite for good.
             if (hosting) invite = null; else joining = null;
@@ -2865,17 +2898,26 @@ public final class LanSync {
         }
         RemotePair.Invite inv = join != null ? join : hosting;
         Punched met = punchBoth(peer, inv.secret, deadline);
-        if (met == null) return;
+        if (met == null) {
+            String rs = relayState;
+            trace("alone".equals(rs) ? "At the relay computer; their phone didn't come this time"
+                    : "unreachable".equals(rs) ? "Couldn't reach the relay computer"
+                    : "Couldn't reach their phone this time");
+            return;
+        }
+        trace("Met their phone (" + ("relay".equals(met.via) ? "through the relay computer" : "punch".equals(met.via) ? "direct, TCP" : "direct, UDP") + ")");
         Pipe s = met.pipe;
         try {
             s.setReadTimeout(15_000);
             int role = RemoteLink.negotiate(s.in(), s.out(), inv.secret, join != null, replay, random);
+            trace(role == RemoteLink.ROLE_NONE ? "Both phones are waiting for an invite: one of you should join instead" : "Connected: getting the number ready");
             if (join != null && role == RemoteLink.ROLE_CLIENT) runJoin(s, join);
             else if (join == null && role == RemoteLink.ROLE_HOST && pairingBusy.compareAndSet(false, true)) {
                 try { runHostPairing(s, hosting, null); } finally { pairingBusy.set(false); }
             }
         } catch (Exception e) {
             Log.w(TAG, "pairing punch failed: " + e.getClass().getSimpleName());
+            trace("Their phone didn't answer (" + e.getClass().getSimpleName() + ")");
             // We met (at the relay, say) but the other phone never spoke: most often its app was closed or asleep.
             if (join != null && joining == join && (e instanceof java.net.SocketTimeoutException || e instanceof java.io.EOFException || "connection closed".equals(e.getMessage()))) emit("remotePairState", "stage", "noAnswer");
         } finally {
