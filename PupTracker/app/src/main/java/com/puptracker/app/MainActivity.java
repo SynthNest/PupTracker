@@ -96,8 +96,11 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         current = new WeakReference<>(this);
         ReminderReceiver.ensureChannel(this);
+        // A widget tap may have the page running without a screen (WidgetRunner): this page takes over.
+        WidgetRunner.stop();
         lanSync = SyncHub.lanSync(this);
         takeShare(getIntent());
+        takeOpenRequest(getIntent());
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF17111F);
@@ -161,7 +164,20 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         takeShare(intent);
+        takeOpenRequest(intent);
     }
+
+    private volatile String openRequest; // a task to hand in, from the task widget's 📷 (2.5.11)
+
+    private void takeOpenRequest(Intent intent) {
+        if (intent == null) return;
+        String id = intent.getStringExtra(Widgets.EXTRA_HAND_IN);
+        if (id != null && Widgets.ID.matcher(id).matches()) openRequest = id;
+        intent.removeExtra(Widgets.EXTRA_HAND_IN); // handled once, not again after a rotation
+    }
+
+    /** Whether the page is loaded and may be told things (a widget tap, say), in front or not. */
+    boolean pageReady() { return webView != null && pageTrusted; }
 
     /**
      * "Share → Pup Tracker" from a messenger, or a tapped invite link (puptracker://join?i=…, 2.5.3): keep the text for
@@ -482,6 +498,25 @@ public class MainActivity extends Activity {
     }
 
     /** Every method validates its input; nothing here trusts the page beyond what the page could do itself. */
+    /** json = { reminders: [{id, at, title, text}], activeTaskIds: [...] } — replaces all alarms. */
+    static void applyReminders(android.content.Context c, String json) {
+        if (json == null || json.length() > 1_000_000) return;
+        try {
+            Object parsed = new JSONTokener(json).nextValue();
+            JSONArray reminders;
+            Set<String> active = null;
+            if (parsed instanceof JSONArray) reminders = (JSONArray) parsed;
+            else if (parsed instanceof JSONObject) {
+                JSONObject o = (JSONObject) parsed;
+                reminders = o.optJSONArray("reminders");
+                if (reminders == null) reminders = new JSONArray();
+                JSONArray ids = o.optJSONArray("activeTaskIds");
+                if (ids != null) { active = new HashSet<>(); for (int i = 0; i < ids.length() && i < 10000; i++) active.add(ids.optString(i)); }
+            } else return;
+            ReminderScheduler.replaceAll(c, reminders, active);
+        } catch (JSONException ignored) { }
+    }
+
     final class Bridge {
         private boolean trusted() { return pageTrusted; }
 
@@ -524,21 +559,21 @@ public class MainActivity extends Activity {
 
         /** json = { reminders: [{id, at, title, text}], activeTaskIds: [...] } — replaces all alarms. */
         @JavascriptInterface public void setReminders(String json) {
-            if (!trusted() || json == null || json.length() > 1_000_000) return;
-            try {
-                Object parsed = new JSONTokener(json).nextValue();
-                JSONArray reminders;
-                Set<String> active = null;
-                if (parsed instanceof JSONArray) reminders = (JSONArray) parsed;
-                else if (parsed instanceof JSONObject) {
-                    JSONObject o = (JSONObject) parsed;
-                    reminders = o.optJSONArray("reminders");
-                    if (reminders == null) reminders = new JSONArray();
-                    JSONArray ids = o.optJSONArray("activeTaskIds");
-                    if (ids != null) { active = new HashSet<>(); for (int i = 0; i < ids.length() && i < 10000; i++) active.add(ids.optString(i)); }
-                } else return;
-                ReminderScheduler.replaceAll(MainActivity.this, reminders, active);
-            } catch (JSONException ignored) { }
+            if (trusted()) applyReminders(MainActivity.this, json);
+        }
+
+        // --- home-screen widgets (2.5.11)
+        @JavascriptInterface public boolean isHeadless() { return false; }
+        @JavascriptInterface public void setWidgetData(String json) {
+            if (trusted() && json != null && json.length() <= 100_000) Widgets.setData(MainActivity.this, json);
+        }
+        @JavascriptInterface public String takeWidgetActions() { return trusted() ? Widgets.take(MainActivity.this) : "[]"; }
+        @JavascriptInterface public void widgetResult(String kind, String text) { if (trusted()) Widgets.setResult(MainActivity.this, kind, text); }
+        @JavascriptInterface public String takeOpenRequest() {
+            if (!trusted()) return "";
+            String id = openRequest;
+            openRequest = null;
+            return id == null ? "" : id;
         }
 
         @JavascriptInterface public String takePendingActions() {

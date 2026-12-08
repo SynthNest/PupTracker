@@ -17,6 +17,9 @@
     if (!native || typeof native[name] !== "function") return undefined;
     try { return native[name](...args); } catch (e) { console.warn("bridge", name, e); return undefined; }
   }
+  // A tap on a home-screen widget with the app closed runs this page without a screen (see applyWidgetActions).
+  const headless = callNative("isHeadless") === true;
+  let widgetTimer = null;
   function nativeJson(name, ...args) {
     const r = callNative(name, ...args);
     if (typeof r !== "string") return null;
@@ -162,6 +165,7 @@
     // One relationship (or none) is saved as before 2.0, so older versions still read it.
     const text = book.order.length > 1 ? C.serializeBook(book) : C.serializeState(allRels()[0]);
     if (!storageSet(STORAGE_KEY, text)) toast("Couldn't save. Storage may be full.");
+    pushWidgets();
   }
 
   const dirty = new Set(); // partners with changes to send
@@ -323,8 +327,23 @@
       return true;
     } catch (e) { return false; }
   }
+  /**
+   * Where hearing the clicker isn't free (2.5.11): a pup (owner/pup), or anyone with a self-click price agreed. There the
+   * clicker plays only when the partner clicks or as a paid self-click, never as a sound test or a "done" sound.
+   */
+  function paidClickRel() {
+    const now = Date.now();
+    return allRels().find((st) => {
+      const r = C.roles(st);
+      if (r.mode === "owner-pup") return r.owner !== st.deviceId;
+      const a = C.selfClickAgreement(st, now);
+      return !!(a && a.points > 0);
+    }) || null;
+  }
   function playSound(kind) {
-    const sound = kind || state.settings.sound;
+    // The "done" sound (no kind): the chime instead of the clicker where clicks aren't free, or ticking a task off and
+    // on again would be a free click.
+    const sound = kind || (state.settings.sound === "clicker" && paidClickRel() ? "chime" : state.settings.sound);
     if (sound === "off") return;
     try {
       audio = audio || new (window.AudioContext || window.webkitAudioContext)();
@@ -1819,6 +1838,8 @@
     renderAvatarPicker(); renderLookForm();
     $("#theme-select").value = p.theme;
     $("#sound-select").value = s.sound; $("#volume-range").value = Math.round(s.volume * 100);
+    $("#widget-panel").hidden = !native;
+    $("#widget-names-toggle").checked = s.widgetNames !== false;
     $("#notification-toggle").checked = s.notifications;
     $("#lead-select").value = s.countdown ? "countdown" : String(C.LEAD_TIMES.includes(s.leadMinutes) ? s.leadMinutes : 15);
     $("#quiet-toggle").checked = s.quietEnabled; $("#quiet-start").value = s.quietStart; $("#quiet-end").value = s.quietEnd;
@@ -1852,6 +1873,10 @@
       : relayOn ? "On. About every half hour, when Android allows it (less often while the phone sleeps or the app goes unused for days), this phone picks up what waits for it at your relay computer and shows notifications for it. No permanent notification. For instant notifications, turn on Live notifications."
       : "Needs a relay computer (Settings → Stay in sync when apart).";
   }
+  $("#widget-names-toggle").addEventListener("change", (e) => {
+    state.settings.widgetNames = e.target.checked;
+    settingsChanged(e.target.checked ? "Widgets show task names" : "Widgets hide task names");
+  });
   $("#check-toggle").addEventListener("change", (e) => {
     state.settings.bgCheck = e.target.checked;
     settingsChanged(e.target.checked ? "Background checks on" : "Background checks off");
@@ -1933,9 +1958,19 @@
   $("#avatar-picker").addEventListener("change", (e) => { if (C.ALL_AVATARS.includes(e.target.value)) { state.profile.avatar = e.target.value; settingsChanged(); renderLookForm(); } });
   $("#collar-select").addEventListener("change", (e) => { if (C.COLLARS.includes(e.target.value)) { state.profile.collar = e.target.value; settingsChanged(); renderLookForm(); } });
   $("#theme-select").addEventListener("change", (e) => { state.profile.theme = e.target.value; settingsChanged(); });
-  $("#sound-select").addEventListener("change", (e) => { state.settings.sound = e.target.value; settingsChanged(); playSound(); });
-  $("#volume-range").addEventListener("change", (e) => { state.settings.volume = Math.max(0, Math.min(1, Number(e.target.value) / 100)); settingsChanged(); playSound(); });
-  $("#sound-test").addEventListener("click", () => playSound(state.settings.sound === "off" ? "clicker" : state.settings.sound));
+  /**
+   * The relationship where this phone's person is the pup (owner/pup roles), if any. For them the clicker sound is a
+   * reward their owner gives, so hearing it on demand is a self-click, at the agreed price (2.5.11).
+   */
+  /** Play a sound to try it out. Where the clicker isn't free (paidClickRel), only Test plays it, as a self-click at the agreed price. */
+  function previewSound(kind, viaTest) {
+    const rel = kind === "clicker" ? paidClickRel() : null;
+    if (!rel) { playSound(kind); return; }
+    if (viaTest) withRel(rel, selfClick);
+  }
+  $("#sound-select").addEventListener("change", (e) => { state.settings.sound = e.target.value; settingsChanged(); previewSound(state.settings.sound); });
+  $("#volume-range").addEventListener("change", (e) => { state.settings.volume = Math.max(0, Math.min(1, Number(e.target.value) / 100)); settingsChanged(); previewSound(state.settings.sound); });
+  $("#sound-test").addEventListener("click", () => previewSound(state.settings.sound === "off" ? "clicker" : state.settings.sound, true));
   $("#notification-toggle").addEventListener("change", (e) => {
     state.settings.notifications = e.target.checked;
     if (e.target.checked) callNative("requestNotifications");
@@ -3470,15 +3505,118 @@
     if (n) { save(); renderAll(); toast(`Marked ${n} task${n === 1 ? "" : "s"} done from a notification 🐾`); }
   }
 
+  // ------------------------------------------------------------ home-screen widgets (2.5.11, see Widgets.java)
+
+  // A tap on a widget while the app is closed runs this page without a screen (WidgetRunner): it applies the tap
+  // with the same rules as in the app, saves and syncs, then goes away again.
+  /** What the widgets show: who you can click, your next tasks and today's routine steps. */
+  function widgetData(now) {
+    const s = state.settings, names = s.widgetNames !== false;
+    const targets = allRels().filter((st) => st.partner && !C.canClick(st)).map((st) => ({ id: relOf(st), name: partnerNameOf(st) }));
+    const tasks = [];
+    for (const st of allRels()) withRel(st, () => {
+      const me = state.deviceId, r = C.roles(state);
+      const add = (t, routine) => {
+        // Only what this phone's person does: an owner's list is their pup's to do.
+        if (r.mode === "owner-pup" && (t.assignee || r.pup) !== me) return;
+        const proof = C.needsProof(t) && !C.canSkipProof(state, me);
+        tasks.push({ id: t.id, title: names ? t.title : routine ? "Routine step" : "Task", routine: names ? routine : "", due: C.toMillis(t.due) || 0,
+          points: t.points, proof: proof ? 1 : 0, waiting: proof && C.pendingSubmission(state, t.id) ? 1 : 0, who: many() ? partnerNameOf(state) : "" });
+      };
+      C.visibleTasks(state).open.forEach((t) => add(t, ""));
+      for (const b of C.routineBoard(state, now)) {
+        if (b.today) b.steps.forEach((t) => { if (!b.folded.done.has(t.id) && !b.folded.failed.has(t.id)) add(t, b.routine.title); });
+      }
+    });
+    tasks.sort((a, b) => (a.due || 9e15) - (b.due || 9e15));
+    return { v: 1, sound: s.sound, volume: s.volume, names, targets, tasks: tasks.slice(0, 8), more: Math.max(0, tasks.length - 8), at: now };
+  }
+  function pushWidgets() {
+    if (!native) return;
+    clearTimeout(widgetTimer);
+    widgetTimer = setTimeout(() => callNative("setWidgetData", JSON.stringify(widgetData(Date.now()))), headless ? 50 : 600);
+  }
+  /** When a widget was tapped (a moment ago, never in the future). */
+  function widgetAt(a) {
+    const t = Number(a.at), now = Date.now();
+    return Number.isFinite(t) && t <= now && t > now - 86400000 ? t : now;
+  }
+  /** Taps on the widgets since last time: clicks, finished tasks, check-ins. Each goes by the app's own rules. */
+  function applyWidgetActions() {
+    const list = nativeJson("takeWidgetActions");
+    if (!Array.isArray(list) || !list.length) return;
+    const clicks = new Map(), done = [], send = new Set();
+    let checkin = "";
+    for (const a of list.slice(0, 200)) {
+      if (!a || typeof a !== "object") continue;
+      if (a.type === "click" && typeof a.peer === "string") clicks.set(a.peer, (clicks.get(a.peer) || 0) + 1);
+      else if (a.type === "complete" && typeof a.taskId === "string") done.push(a);
+      else if (a.type === "checkin" && C.CHECKIN_COLORS.includes(a.color)) checkin = checkin === "red" ? "red" : a.color; // red always wins
+    }
+    const said = [];
+    clicks.forEach((n, peer) => {
+      const st = book.rels[peer];
+      if (!st) { said.push("That partner isn't paired anymore."); return; }
+      withRel(st, () => {
+        const why = C.canClick(state);
+        if (why) { said.push(why); return; }
+        const k = Math.min(n, C.LIMITS.clicks);
+        const res = C.sendNote(state, { clicks: k, text: "", emoji: "🐾" }, ctx());
+        if (!res.ok) { said.push(res.errors[0].message); return; }
+        send.add(peer);
+        said.push(`🔔 Clicked ${partnerNameOf(state)}${k > 1 ? ` ×${k}` : ""}`);
+      });
+    });
+    if (said.length) callNative("widgetResult", "click", said.join(" · "));
+    const told = [];
+    let routine = false;
+    for (const a of done) {
+      const st = allRels().find((x) => x.tasks.some((t) => t.id === a.taskId && !t.deleted));
+      if (!st) { told.push("That task is gone."); continue; }
+      withRel(st, () => {
+        const t = state.tasks.find((x) => x.id === a.taskId && !x.deleted);
+        const res = C.completeTask(state, a.taskId, { now: widgetAt(a), by: state.deviceId });
+        if (res.ok) {
+          told.push(`✓ ${state.settings.widgetNames !== false ? t.title : "Done"}${res.points ? ` +${res.points} pts` : ""}`);
+          if (st.partner) send.add(relOf(st));
+          if (t.routineId) routine = true;
+        } else told.push(res.reason === "proof" ? "📷 That one needs proof: tap 📷 to hand it in." : res.reason === "missed" ? "That task was missed, so it's locked." : res.reason === "already-done" ? "Already done ✓" : "Couldn't finish that task.");
+      });
+    }
+    if (told.length) callNative("widgetResult", "task", told.join(" · "));
+    if (clicks.size || done.length) {
+      send.forEach((id) => dirty.add(id));
+      save(); renderAll();
+      if (routine) checkRoutines();
+      if (send.size && syncStatus.paired) startSync(true, Array.from(send));
+    }
+    if (checkin) {
+      const rels = allRels();
+      const res = addCheckinTo(rels, { color: checkin });
+      if (res.ok) afterCheckin(res, rels);
+      callNative("widgetResult", "checkin", !res.ok ? res.errors[0].message
+        : checkin === "red" ? "🔴 Red sent. Everything is paused for you. Take the time you need 🌙"
+        : checkin === "yellow" ? "🟡 Yellow sent: time to slow down." : "🟢 Green sent. Thanks for checking in 🐾");
+    }
+  }
+  /** "Hand in" tapped on a task widget: open that task's hand-in. */
+  function takeOpenRequest() {
+    const id = callNative("takeOpenRequest");
+    if (typeof id === "string" && id) setTimeout(() => openHandIn(id), 350);
+  }
+
   function onNative(type, data) {
     data = data || {};
     switch (type) {
+      case "widget":
+        applyWidgetActions();
+        break;
       case "focus":
         checkCopiedInvite();
         break;
       case "resume":
         takeInbox(); setTimeout(takeShared, 300);
-        applyPendingActions(); checkMissed(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync(true); fetchProofMedia(false);
+        applyPendingActions(); applyWidgetActions(); takeOpenRequest(); checkMissed(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync(true); fetchProofMedia(false);
         break;
       case "notificationPermission":
         renderNotifStatus(); pushReminders();
@@ -3619,12 +3757,14 @@
   setTimeout(takeShared, 500);
   pushLive();
   applyPendingActions();
+  applyWidgetActions();
+  takeOpenRequest();
   checkMissed();
   renderAll();
   save({ noSync: true });
   pruneProofMedia();
   fetchProofMedia(false);
-  if (native && state.settings.notifications && !storageGet("pup_asked_notifications")) {
+  if (native && !headless && state.settings.notifications && !storageGet("pup_asked_notifications")) {
     storageSet("pup_asked_notifications", "1");
     callNative("requestNotifications");
   }

@@ -31,6 +31,7 @@ final class SyncHub implements LanSync.Listener {
         if ("pairResult".equals(type)) LiveService.refreshIfRunning();
         MainActivity a = MainActivity.currentActivity();
         if (a != null) a.sendEvent(type, data);
+        else if (WidgetRunner.running()) WidgetRunner.sendEvent(type, data); // a widget tap's page without a screen
     }
 
     @Override public String mergeFromPartner(String peer, String payloadJson) throws Exception {
