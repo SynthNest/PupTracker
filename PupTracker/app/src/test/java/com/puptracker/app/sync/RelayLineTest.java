@@ -370,4 +370,116 @@ public class RelayLineTest {
             Thread.sleep(50);
         }
     }
+
+    /** Between a line and the relay: passes everything on until told to swallow it (a network that forgot the line). */
+    private static final class Middle implements AutoCloseable {
+        final java.net.ServerSocket ss = new java.net.ServerSocket(0, 5, InetAddress.getLoopbackAddress());
+        volatile boolean swallow;
+        final LinkedBlockingQueue<Integer> pings = new LinkedBlockingQueue<>(); // the ping minutes each line asked for
+        final List<java.net.Socket> socks = java.util.Collections.synchronizedList(new ArrayList<>());
+        Middle(int relayPort) throws IOException {
+            Thread t = new Thread(() -> {
+                while (!ss.isClosed()) {
+                    try {
+                        java.net.Socket in = ss.accept(), out = new java.net.Socket(InetAddress.getLoopbackAddress(), relayPort);
+                        in.setTcpNoDelay(true); out.setTcpNoDelay(true); // pass small frames on at once, like the line does
+                        socks.add(in); socks.add(out);
+                        pump(in, out, true); pump(out, in, false);
+                    } catch (IOException e) { return; }
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+        }
+        private void pump(java.net.Socket from, java.net.Socket to, boolean hello) {
+            Thread t = new Thread(() -> {
+                try {
+                    java.io.InputStream i = from.getInputStream();
+                    java.io.OutputStream o = to.getOutputStream();
+                    if (hello) {
+                        byte[] h = new byte[RelayLine.MAGIC.length + 1];
+                        new java.io.DataInputStream(i).readFully(h);
+                        pings.add(h[h.length - 1] & 0xff);
+                        o.write(h);
+                    }
+                    byte[] b = new byte[8192];
+                    int n;
+                    while ((n = i.read(b)) > 0) if (!swallow) { o.write(b, 0, n); o.flush(); }
+                } catch (IOException ignored) { }
+            });
+            t.setDaemon(true);
+            t.start();
+        }
+        @Override public void close() throws IOException { ss.close(); for (java.net.Socket s : socks) s.close(); }
+    }
+
+    @Test public void aLineDroppedInSilenceAsksForPingsMoreOften() throws Exception {
+        try (Middle mid = new Middle(port)) {
+            Heard h = new Heard();
+            RelayLine l = new RelayLine("test", () -> Collections.singletonList(new InetSocketAddress(InetAddress.getLoopbackAddress(), mid.ss.getLocalPort())), 8, h);
+            l.kickWaitMs = 1500;
+            l.setInterest(Collections.singletonList(Mailbox.interest(key, idA)), Collections.singletonList(inboxOf(idB)));
+            open.add(l);
+            l.start();
+            assertEquals(Boolean.TRUE, h.states.poll(5, TimeUnit.SECONDS));
+            assertEquals(Integer.valueOf(8), mid.pings.poll(5, TimeUnit.SECONDS));
+
+            // An ordinary check on a healthy line changes nothing.
+            // (The answer can come within the same millisecond: it still counts.)
+            l.kick(true);
+            Thread.sleep(2000);
+            assertTrue(l.isConnected());
+            assertEquals(8, l.pingMinutes());
+
+            // The network forgets the connection: nothing gets through any more, and nobody hears it close.
+            mid.swallow = true;
+            l.kick(true);
+            assertEquals(Boolean.FALSE, h.states.poll(5, TimeUnit.SECONDS));
+            assertEquals(4, l.pingMinutes());
+            mid.swallow = false;
+            assertEquals(Boolean.TRUE, h.states.poll(10, TimeUnit.SECONDS));
+            assertEquals("the new connection asks for pings twice as often", Integer.valueOf(4), mid.pings.poll(5, TimeUnit.SECONDS));
+
+            mid.swallow = true;
+            l.kick(true);
+            assertEquals(Boolean.FALSE, h.states.poll(5, TimeUnit.SECONDS));
+            mid.swallow = false;
+            assertEquals(Boolean.TRUE, h.states.poll(10, TimeUnit.SECONDS));
+            assertEquals(Integer.valueOf(2), mid.pings.poll(5, TimeUnit.SECONDS));
+            assertEquals("never more often than every 2 minutes", 2, Math.max(RelayLine.MIN_PING_MINUTES, l.pingMinutes()));
+
+            // A check because the phone moved networks isn't a silent drop; and a new network starts over.
+            l.resetPing();
+            assertEquals(8, l.pingMinutes());
+            mid.swallow = true;
+            l.kick(false);
+            assertEquals(Boolean.FALSE, h.states.poll(5, TimeUnit.SECONDS));
+            assertEquals(8, l.pingMinutes());
+            mid.swallow = false;
+            assertEquals(Boolean.TRUE, h.states.poll(10, TimeUnit.SECONDS));
+            assertEquals(Integer.valueOf(8), mid.pings.poll(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test public void aLetterThatWasntTakenComesAgainWhenAskedFor() throws Exception {
+        registerB();
+        Heard ha = new Heard(), hb = new Heard();
+        RelayLine a = line(idA, idB, ha);
+        assertEquals(RelayLine.KEPT, a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "hi"), 5000));
+        RelayLine b = line(idB, idA, hb);
+        Object[] first = hb.letters.poll(5, TimeUnit.SECONDS);
+        assertNotNull(first);
+        assertNull(hb.letters.poll(300, TimeUnit.MILLISECONDS));
+        // Not acknowledged (the app couldn't take it just then): asking again brings it again, on the same line.
+        b.redeliver();
+        Object[] again = hb.letters.poll(5, TimeUnit.SECONDS);
+        assertNotNull(again);
+        assertArrayEquals((byte[]) first[1], (byte[]) again[1]);
+        assertTrue(b.isConnected());
+        assertTrue("still connected as the inbox's owner", a.isPresent(hexInbox(idB)));
+        b.ack((byte[]) again[1]);
+        waitFor(() -> relay.keptMessages() == 0);
+        b.redeliver();
+        assertNull("taken letters don't come again", hb.letters.poll(500, TimeUnit.MILLISECONDS));
+    }
 }

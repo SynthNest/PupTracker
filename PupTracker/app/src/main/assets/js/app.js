@@ -2461,6 +2461,7 @@
     if (relays.length) lines.push(`Relay computer: ${esc(relays.join(", "))}${RELAY_STATE[r.relayState] ? ` (${RELAY_STATE[r.relayState]})` : ""}.`);
     for (const l of r.lines || []) {
       lines.push(l.connected ? `Always connected to ${esc(l.relay)} ✓`
+        : homeOnlyRelay(l.relay) ? `Can't reach ${esc(l.relay)} from here: that address only works on the relay computer's own Wi-Fi. Add the "Address for the app" that PupRelay shows.`
         : `Connecting to ${esc(l.relay)}…${LINE_PROBLEM[l.problem] ? ` (${LINE_PROBLEM[l.problem]})` : ""}`);
     }
     if (r.test) lines.push("Test mode: Wi-Fi is skipped.");
@@ -2468,7 +2469,7 @@
     $("#remote-share").parentElement.hidden = several;
     const who = partnerNames(), warn = [];
     if (moved.length) warn.push(`<p class="remote-warn" role="status">📶 This phone is on a different network now, and ${andList(moved)} ${moved.length > 1 ? "don't" : "doesn't"} know where to find it yet. A sync from this phone usually fixes that. If it doesn't, send ${moved.length > 1 ? "them" : "them"} your connection code.</p>`);
-    if (!state.settings.live) warn.push(`<p class="remote-warn">⚠️ While Pup Tracker isn't on screen, ${esc(who)} can't reach this phone, so changes wait until you both have it open. To stay in sync when you switch apps or lock the phone, turn on Live notifications.</p><button class="primary small" id="remote-live">Turn on Live notifications</button>`);
+    if (!state.settings.live) warn.push(`<p class="remote-warn">⚠️ While Pup Tracker isn't on screen, ${esc(who)} can't reach this phone, so changes wait ${relays.length ? "at the relay computer until you open it" : "until you both have it open"}. To stay in sync when you switch apps or lock the phone, turn on Live notifications.</p><button class="primary small" id="remote-live">Turn on Live notifications</button>`);
     else if (r.exactAlarms === false) warn.push(`<p class="remote-warn">⏰ Allow <strong>Alarms &amp; reminders</strong> for Pup Tracker, so a locked phone wakes up on time to check in with ${esc(who)}.</p><button class="secondary small" id="remote-alarms">Allow alarms</button>`);
     $("#remote-warn").innerHTML = warn.join("");
     if (moved.length) $("#remote-trouble").open = true;
@@ -3553,7 +3554,12 @@
         // The partner's relay computer, saved on this phone too (one less thing to set up).
         refreshSyncStatus(); renderRemote();
         // A moment later, so a "Paired with …" message doesn't hide it.
-        setTimeout(() => toast(`Saved ${data.name ? `${data.name}'s` : "your partner's"} relay computer for syncing apart 🖥️`), 2600);
+        setTimeout(() => {
+          const got = String(data.relays || "").split(/[\s,]+/).filter(Boolean);
+          toast(got.length && got.every(homeOnlyRelay)
+            ? `Saved ${data.name ? `${data.name}'s` : "your partner's"} relay computer, but its address only works on its own Wi-Fi. For syncing apart, add the "Address for the app" that PupRelay shows.`
+            : `Saved ${data.name ? `${data.name}'s` : "your partner's"} relay computer for syncing apart 🖥️`);
+        }, 2600);
         break;
       case "remotePairState":
         remotePairMsg = data.stage === "needReply" ? "" : (REMOTE_STAGE[data.stage] || "");

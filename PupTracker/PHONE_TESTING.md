@@ -258,6 +258,19 @@ Update the relay computer first (restart it, or run the new PupRelay.exe), so it
 - [ ] 2.5.7: in the relay settings, saving only the relay computer's home address (like 10.0.0.x or 192.168.x.x)
       warns that it only works on that Wi-Fi; invite links use the "Address for the app" instead.
 
+## 4d. Syncing apart (2.5.8)
+Both phones on 2.5.8, paired, internet sync and **Live notifications** on, the relay computer set on both.
+- [ ] Phone A on mobile data, phone B on another Wi-Fi (or mobile data). Settings → Stay in sync when apart shows
+      "Always connected to … ✓" and "Connected through the relay computer now ✓" on both.
+- [ ] Phone B: swipe Pup Tracker away **and** turn Live notifications off (or switch the phone off). Phone A makes a
+      change (a check-in): it says "Sent. …'s phone gets it as soon as it's online." Phone B opens the app: the change
+      is there within a few seconds.
+- [ ] With Live notifications on and phone B locked for 30+ minutes: changes from A still show up on B (notification)
+      within seconds. If they take many minutes, note it: that network drops quiet connections, and the next tries
+      should get faster (2.5.8 asks for pings more often there).
+- [ ] Phone A walks out of Wi-Fi range onto mobile data (or turns Wi-Fi off): within about 10 seconds the status says
+      "Always connected to … ✓" again, and a change from A reaches B.
+
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).
 - [ ] Unzip `PupRelay-2.5.3-windows.zip` into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).

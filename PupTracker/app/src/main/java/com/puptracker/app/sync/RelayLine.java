@@ -49,6 +49,13 @@ public final class RelayLine {
     public final String name;
     private final Targets targets;
     private final int pingMinutes;
+    /**
+     * How often the relay is asked to ping right now. Starts at pingMinutes; each time the line turns out to have died
+     * in silence (a mobile network or router forgot the quiet connection), it's halved, down to MIN_PING_MINUTES, so
+     * the pings come often enough for that network. A new network starts over (resetPing).
+     */
+    private volatile int pingNow;
+    public static final int MIN_PING_MINUTES = 2;
     private final Handler handler;
     private final ExecutorService writer = Executors.newSingleThreadExecutor();
     private final Object lock = new Object();
@@ -63,10 +70,14 @@ public final class RelayLine {
     private String problem = "";
     private Thread thread;
     private volatile long lastHeard;
+    private volatile long framesHeard; // counts every frame: an answer within the same millisecond still counts (2.5.8)
     public int connectTimeoutMs = 8000;
+    /** How long kick() waits for the relay's answer before it takes the line for dead. */
+    public long kickWaitMs = 15_000;
 
     public RelayLine(String name, Targets targets, int pingMinutes, Handler handler) {
         this.name = name; this.targets = targets; this.pingMinutes = Math.max(1, Math.min(30, pingMinutes)); this.handler = handler;
+        this.pingNow = this.pingMinutes;
     }
 
     public void start() {
@@ -90,6 +101,28 @@ public final class RelayLine {
     public boolean isConnected() { synchronized (lock) { return connected; } }
     public String problem() { synchronized (lock) { return problem; } }
     public long lastHeard() { return lastHeard; }
+    /** The ping interval this line asks the relay for now (see pingNow). */
+    public int pingMinutes() { return pingNow; }
+
+    /** Another network: its connections may live longer, so go back to the usual pings (from the next connection). */
+    public void resetPing() { pingNow = pingMinutes; }
+
+    /** The line died without a word: ask for pings twice as often from the next connection on. */
+    void diedInSilence() { pingNow = Math.max(MIN_PING_MINUTES, pingNow / 2); } // 8 → 4 → 2 minutes
+
+    /**
+     * Ask the relay again for every letter it keeps for this line's inboxes: one that couldn't be taken a moment ago
+     * (the app was still starting, say) comes again now instead of at the next reconnection. Kept letters already
+     * taken were acknowledged, so only those still waiting come.
+     */
+    public void redeliver() {
+        byte[] s;
+        synchronized (lock) {
+            if (!connected || claims.isEmpty()) return;
+            s = SyncProtocol.concat(claims.toArray(new byte[0][]));
+        }
+        write('S', s);
+    }
     public boolean isPresent(String inboxHex) { synchronized (lock) { return connected && Boolean.TRUE.equals(present.get(inboxHex)); } }
 
     /**
@@ -112,20 +145,29 @@ public final class RelayLine {
      * Check the connection now (the network changed, or a while passed): reconnect at once if it's down, otherwise
      * ping the relay and drop the connection if no answer comes soon.
      */
-    public void kick() {
+    public void kick() { kick(false); }
+
+    /**
+     * quiet: the check is because nothing came for longer than the relay's pings should allow, so no answer now means
+     * the network dropped the connection in silence (and pings should come more often).
+     */
+    public void kick(final boolean quiet) {
         final long before;
         synchronized (lock) {
             if (closed) return;
             if (!connected) { failures = 0; lock.notifyAll(); return; }
-            before = lastHeard;
+            before = framesHeard;
         }
         write('p', new byte[0]);
         Thread t = new Thread(() -> {
-            long until = System.currentTimeMillis() + 15_000;
-            while (System.currentTimeMillis() < until && lastHeard == before) {
+            long until = System.currentTimeMillis() + kickWaitMs;
+            while (System.currentTimeMillis() < until && framesHeard == before) {
                 try { Thread.sleep(250); } catch (InterruptedException e) { return; }
             }
-            if (lastHeard == before) dropConnection();
+            if (framesHeard == before) {
+                if (quiet) diedInSilence();
+                dropConnection();
+            }
         }, "pup-relay-kick");
         t.setDaemon(true);
         t.start();
@@ -260,7 +302,8 @@ public final class RelayLine {
             if (closed) { RelayLink.close(s); return ""; }
             socket = s;
         }
-        o.write(SyncProtocol.concat(MAGIC, new byte[]{(byte) pingMinutes}));
+        final int ping = pingNow;
+        o.write(SyncProtocol.concat(MAGIC, new byte[]{(byte) ping}));
         o.flush();
         InputStream raw = s.getInputStream();
         DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(raw, 16 << 10));
@@ -274,7 +317,7 @@ public final class RelayLine {
         if (len < 1 || len > 64) return "not a Pup Tracker relay";
         in.readFully(new byte[len]);
         // Silence longer than two pings means the connection is gone (a router forgot it): reconnect.
-        s.setSoTimeout((int) Math.min(Integer.MAX_VALUE, pingMinutes * 60_000L * 2 + 60_000));
+        s.setSoTimeout((int) Math.min(Integer.MAX_VALUE, ping * 60_000L * 2 + 60_000));
         lastHeard = System.currentTimeMillis();
         final byte[] sClaims, wInboxes;
         synchronized (lock) {
@@ -289,13 +332,16 @@ public final class RelayLine {
         write('W', wInboxes);
         handler.onState(this, true, "");
         while (true) {
-            int type = in.read();
+            int type;
+            try { type = in.read(); }
+            catch (SocketTimeoutException e) { diedInSilence(); throw e; } // two pings missed: the connection was gone
             if (type < 0) return "";
             int len2 = in.readInt();
             if (len2 < 0 || len2 > MAX_FRAME) return "not a Pup Tracker relay";
             byte[] body = new byte[len2];
             in.readFully(body);
             lastHeard = System.currentTimeMillis();
+            framesHeard++;
             switch (type) {
                 case 'p': write('q', new byte[0]); break;
                 case 'q': break;
