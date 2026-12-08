@@ -50,6 +50,10 @@ server and no third-party service**.
   `powershell -ExecutionPolicy Bypass -File publish-update.ps1 -Notes "What's new"`: it builds the signed release,
   puts it in `relay\updates` and a copy in `dist\`. Releases are signed with the key named in `keystore.properties`
   (never committed). **Keep a backup of that key**: without it no phone can be updated again.
+  - **Samsung (2.5.13):** Auto Blocker stops every install that isn't from the Play Store or Galaxy Store, and no app
+    can get around it. So on Samsung phones **Install** first asks the person to switch it off, opens that screen
+    for them (Samsung asks for their fingerprint or PIN), carries on when they come back, and afterwards offers to
+    open it again so they can switch it back on. The app never changes the setting itself.
 - **Live notifications** (optional, in Settings): your partner's clicks, notes, requests, answers, consequences, deductions, new tasks, hand-ins and their answers, proposed agreements and yellow/red check-ins arrive as phone notifications, even with the app closed.
   - The phone keeps listening for the partner on the local Wi-Fi, so Android shows a small permanent "Live notifications are on" notification and it uses a little battery.
   - Works only on the same Wi-Fi. The notification text follows your privacy setting, and quiet hours make them silent (except yellow and red).

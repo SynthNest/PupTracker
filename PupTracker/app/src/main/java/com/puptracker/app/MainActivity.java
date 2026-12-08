@@ -580,6 +580,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String updateStatus() { return trusted() ? Updater.status(MainActivity.this).toString() : "{}"; }
         @JavascriptInterface public void updateCheck() { if (trusted()) Updater.check(getApplicationContext(), lanSync); }
         @JavascriptInterface public void updateInstall() { if (trusted()) Updater.install(getApplicationContext(), lanSync); }
+        /** Samsung: open Auto Blocker (or Security and privacy) for the person to switch off. "autoblocker" | "security" | "failed". */
+        @JavascriptInterface public String updateOpenAutoBlocker() {
+            if (!trusted()) return "failed";
+            final String[] r = {"failed"};
+            final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            runOnUiThread(() -> { try { r[0] = Updater.openAutoBlocker(MainActivity.this); } finally { done.countDown(); } });
+            try { done.await(5, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return r[0];
+        }
 
         @JavascriptInterface public String takePendingActions() {
             return trusted() ? ReminderScheduler.takeActions(MainActivity.this) : "[]";

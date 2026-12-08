@@ -3621,7 +3621,42 @@
     permission: "Allow Pup Tracker to install updates, then come back. It carries on by itself.",
     space: "There isn't enough room on the phone for the update.",
   };
-  let updateMsg = "", updateManual = false, updateAfterPermission = false;
+  // Samsung (2.5.13): Auto Blocker stops every update that isn't from the Play Store or Galaxy Store, and no app may get
+  // around it. So the app opens Auto Blocker for the person to switch off (Samsung asks for their fingerprint or PIN),
+  // carries on when they come back, and offers to open it again afterwards so they can switch it back on.
+  const AUTO_BLOCKER_ON = "Samsung's Auto Blocker stopped the update. Switch it off for a moment (Settings › Security and privacy › Auto Blocker), then tap Install again.";
+  let updateMsg = "", updateManual = false, updateAfterPermission = false, updateAfterAutoBlocker = false;
+  /** Install the update: on a Samsung phone, Auto Blocker comes first. */
+  async function startInstall() {
+    const info = updateState();
+    if (!info || !info.newer) return;
+    if (info.samsung) {
+      const open = await ask("Switch off Auto Blocker for a moment",
+        "Samsung's Auto Blocker stops every app update that isn't from the Play Store or Galaxy Store, this one too. Tap Open Auto Blocker, switch it off and confirm with your fingerprint or PIN, then come back here: the update carries on by itself. Afterwards Pup Tracker offers to open it again so you can switch it back on.",
+        "Open Auto Blocker", { cancelLabel: "It's off already" });
+      if (open) {
+        const where = callNative("updateOpenAutoBlocker");
+        if (where === "autoblocker" || where === "security") {
+          storageSet("pup_ab_off", "1");
+          updateAfterAutoBlocker = true;
+          updateMsg = where === "autoblocker" ? "Switch Auto Blocker off, then come back here. The update carries on by itself."
+            : "Tap Auto Blocker, switch it off, then come back here. The update carries on by itself.";
+          renderUpdates();
+          return;
+        }
+        toast("Couldn't open Settings. Open Settings › Security and privacy › Auto Blocker, switch it off, then tap Install again.");
+        return;
+      }
+    }
+    updateManual = true; updateMsg = "Getting ready…"; renderUpdates(); callNative("updateInstall");
+  }
+  /** Auto Blocker was switched off for an update: offer to open it again to switch it back on. */
+  async function remindAutoBlocker(message) {
+    if (storageGet("pup_ab_off") !== "1" || $("#confirm-dialog").open) return;
+    storageSet("pup_ab_off", "");
+    if (await ask("Switch Auto Blocker back on? 🛡️", message,
+      "Open Auto Blocker", { cancelLabel: "Not now" })) callNative("updateOpenAutoBlocker");
+  }
   function updateState() {
     const s = callNative("updateStatus");
     try { return s ? JSON.parse(s) : null; } catch (e) { return null; }
@@ -3659,9 +3694,7 @@
     storageSet("pup_update_told", v);
     const n = String(info.latest.notes || "").trim();
     const notes = n ? ` What's new: ${n}${/[.!?]$/.test(n) ? "" : "."}` : "";
-    if (await ask("Update ready 🐾", `Version ${info.latest.versionName} of Pup Tracker is ready.${notes} Install it now? Android asks you to confirm. You can also do it later in Settings.`, "Install", { cancelLabel: "Later" })) {
-      updateManual = true; callNative("updateInstall");
-    }
+    if (await ask("Update ready 🐾", `Version ${info.latest.versionName} of Pup Tracker is ready.${notes} Install it now? Android asks you to confirm. You can also do it later in Settings.`, "Install", { cancelLabel: "Later" })) startInstall();
   }
   function onUpdate(data) {
     const manual = updateManual;
@@ -3676,8 +3709,14 @@
       case "installing": updateMsg = "Android asks you to confirm the update."; break;
       case "permission": updateMsg = UPDATE_ERRORS.permission; updateAfterPermission = true; break;
       case "failed":
-        updateMsg = UPDATE_ERRORS[data.message] || UPDATE_ERRORS.install;
+        updateMsg = data.samsung && data.message === "install" ? AUTO_BLOCKER_ON
+          : data.samsung && data.message === "declined" ? `${UPDATE_ERRORS.declined} If Samsung said "Unknown app blocked", switch Auto Blocker off first.`
+          : (UPDATE_ERRORS[data.message] || UPDATE_ERRORS.install);
         if (manual || !["unreachable", "norelay"].includes(data.message)) { if (data.message !== "declined") toast(updateMsg); } else updateMsg = "";
+        // Not installed after all: Auto Blocker may still be off (unless it's what stopped the install).
+        if (data.message !== "install" && data.message !== "permission") {
+          setTimeout(() => remindAutoBlocker("The update wasn't installed. If you switched Auto Blocker off for it, switch it back on to keep your phone protected."), 1500);
+        }
         break;
       default: break;
     }
@@ -3687,7 +3726,10 @@
   /** Back from Android's settings or its install screen. */
   function resumeUpdates() {
     const info = updateState();
-    if (updateAfterPermission && info && info.canInstall && info.newer) { updateAfterPermission = false; updateManual = true; updateMsg = ""; callNative("updateInstall"); }
+    if (updateAfterAutoBlocker && info && info.newer) {
+      // Back from Auto Blocker: carry on. If it's still on, Samsung stops the install and the page says so.
+      updateAfterAutoBlocker = false; updateManual = true; updateMsg = "Getting ready…"; callNative("updateInstall");
+    } else if (updateAfterPermission && info && info.canInstall && info.newer) { updateAfterPermission = false; updateManual = true; updateMsg = ""; callNative("updateInstall"); }
     renderUpdates(info);
   }
   /** The first start after an update says so. */
@@ -3697,7 +3739,10 @@
     if (!info || !info.currentName) return;
     const before = storageGet("pup_version");
     storageSet("pup_version", info.currentName);
-    if (before && before !== info.currentName) setTimeout(() => toast(`Updated to ${info.currentName} 🐾`), 900);
+    if (before && before !== info.currentName) {
+      setTimeout(() => toast(`Updated to ${info.currentName} 🐾`), 900);
+      setTimeout(() => remindAutoBlocker(`Updated to ${info.currentName} 🐾 Auto Blocker is still off: switch it back on to keep your phone protected.`), 1800);
+    }
   }
 
   function onNative(type, data) {
@@ -3872,7 +3917,7 @@
   renderUpdates();
   setTimeout(autoCheckUpdates, 4000);
   $("#update-check").addEventListener("click", () => { updateManual = true; updateMsg = "Checking…"; renderUpdates(); callNative("updateCheck"); });
-  $("#update-install").addEventListener("click", () => { updateManual = true; updateMsg = "Getting ready…"; renderUpdates(); callNative("updateInstall"); });
+  $("#update-install").addEventListener("click", startInstall);
   // Things that change with the clock alone: today's counts, letters becoming ready to open, a review falling due.
   setInterval(() => { renderHeader(); renderLetters(); renderReviewPlan(); }, 60000);
   setInterval(checkMissed, 15000);
