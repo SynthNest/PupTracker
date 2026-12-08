@@ -42,7 +42,8 @@ final class SyncHub implements LanSync.Listener {
         String reply = LiveAlerts.receiveInBackground(app, peer, payloadJson);
         // Proof handed in while the app is closed: fetch the photos/recordings now, so they're ready to review.
         java.util.List<String> ids = pendingProofIds(payloadJson);
-        if (!ids.isEmpty()) lanSync(app).fetchMedia(peer, ids);
+        // (Only while listening: a background check closes its lines again within seconds; the open app fetches them.)
+        if (!ids.isEmpty() && LiveAlerts.isOn(app)) lanSync(app).fetchMedia(peer, ids);
         return reply;
     }
 

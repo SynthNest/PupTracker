@@ -543,7 +543,7 @@ public final class PupRelay {
         while (got < rest.length) { int n = in.read(rest, got, rest.length - got); if (n < 0) return; got += n; }
         for (int i = 4; i < LINE_MAGIC.length; i++) if (rest[i - 4] != LINE_MAGIC[i]) return;
         int minutes = Math.max(1, Math.min(30, rest[rest.length - 1] & 0xff));
-        Line line = new Line(s, s.getInetAddress().getHostAddress(), minutes * 60_000L);
+        Line line = new Line(s, s.getInetAddress().getHostAddress(), minutes * pingMinuteMs);
         synchronized (lock) {
             int fromHere = 0;
             for (Line l : lines) if (l.addr.equals(line.addr)) fromHere++;
@@ -841,6 +841,8 @@ public final class PupRelay {
 
     /** How often the pinger looks (tests make it quicker). */
     public long pingCheckMs = 15_000;
+    /** How long a "minute" of a line's ping interval is (tests make it shorter). */
+    public long pingMinuteMs = 60_000;
 
     static String inboxOf(byte[] claim) {
         try {

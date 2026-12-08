@@ -42,8 +42,9 @@ public class LiveService extends Service {
         return SyncHub.lanSync(c).farPairingActive() ? PAIRING : NONE;
     }
 
-    /** Start or stop the service to match the setting. Safe to call often. */
+    /** Start or stop the service to match the setting (and background checks, see MailCheckJob). Safe to call often. */
     static void sync(Context c) {
+        MailCheckJob.sync(c);
         Intent i = new Intent(c, LiveService.class);
         boolean want = wanted(c) != NONE;
         try {

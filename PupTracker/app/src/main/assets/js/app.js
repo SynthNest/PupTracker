@@ -183,7 +183,7 @@
     if (!native) return;
     const s = state.settings;
     callNative("setLive", JSON.stringify({
-      on: !!(s.live && paired()), privacy: s.notificationPrivacy, sound: s.sound,
+      on: !!(s.live && paired()), check: !!(s.bgCheck !== false && paired()), privacy: s.notificationPrivacy, sound: s.sound,
       quietEnabled: s.quietEnabled, quietStart: s.quietStart, quietEnd: s.quietEnd, partnerName: partnerNames()
     }));
     pushSnapshot();
@@ -191,7 +191,7 @@
   let snapshotTimer = null;
   /** While the app is closed, each partner's syncs are answered with this copy of what we share with them. */
   function pushSnapshot() {
-    if (!native || !state.settings.live || !paired()) return;
+    if (!native || !(state.settings.live || state.settings.bgCheck !== false) || !paired()) return;
     clearTimeout(snapshotTimer);
     snapshotTimer = setTimeout(() => {
       for (const st of allRels()) if (st.partner) callNative("setSnapshot", st.partner.deviceId, JSON.stringify(C.syncPayload(st, Date.now())));
@@ -1834,7 +1834,19 @@
       : s.live ? `On. ${partnerNames()}'s clicks and updates arrive as notifications ${remoteInfo() && remoteInfo().on ? `on the same Wi-Fi, and over the internet ${(remoteInfo().lines || []).some((l) => l.connected) ? "within seconds through your relay computer" : "within a few minutes"}` : "while you're on the same Wi-Fi"}.` : "Off. Clicks and updates arrive when you open the app.";
     $("#live-battery").hidden = !s.live;
     $("#live-battery-hint").hidden = !s.live;
+    // Background checks (2.5.9): only matter with Live notifications off, and only reach anything through a relay.
+    const relayOn = !!(remoteInfo() && remoteInfo().on && relayList().length);
+    $("#check-box").hidden = !!s.live || !isPaired;
+    $("#check-toggle").checked = s.bgCheck !== false;
+    $("#check-status").textContent = s.bgCheck === false ? "Off. Changes wait at the relay computer until you open the app."
+      : relayOn ? "On. About every half hour, when Android allows it (less often while the phone sleeps or the app goes unused for days), this phone picks up what waits for it at your relay computer and shows notifications for it. No permanent notification. For instant notifications, turn on Live notifications."
+      : "Needs Sync over the internet with a relay computer (Settings → Sync over the internet).";
   }
+  $("#check-toggle").addEventListener("change", (e) => {
+    state.settings.bgCheck = e.target.checked;
+    settingsChanged(e.target.checked ? "Background checks on" : "Background checks off");
+    renderLive();
+  });
   $("#live-toggle").addEventListener("change", (e) => {
     state.settings.live = e.target.checked;
     if (e.target.checked) callNative("requestNotifications");
@@ -2469,7 +2481,7 @@
     $("#remote-share").parentElement.hidden = several;
     const who = partnerNames(), warn = [];
     if (moved.length) warn.push(`<p class="remote-warn" role="status">📶 This phone is on a different network now, and ${andList(moved)} ${moved.length > 1 ? "don't" : "doesn't"} know where to find it yet. A sync from this phone usually fixes that. If it doesn't, send ${moved.length > 1 ? "them" : "them"} your connection code.</p>`);
-    if (!state.settings.live) warn.push(`<p class="remote-warn">⚠️ While Pup Tracker isn't on screen, ${esc(who)} can't reach this phone, so changes wait ${relays.length ? "at the relay computer until you open it" : "until you both have it open"}. To stay in sync when you switch apps or lock the phone, turn on Live notifications.</p><button class="primary small" id="remote-live">Turn on Live notifications</button>`);
+    if (!state.settings.live) warn.push(`<p class="remote-warn">⚠️ While Pup Tracker isn't on screen, ${esc(who)} can't reach this phone, so changes wait ${relays.length ? (state.settings.bgCheck !== false ? "at the relay computer until this phone's next background check (about every half hour) or until you open it" : "at the relay computer until you open it") : "until you both have it open"}. To stay in sync when you switch apps or lock the phone, turn on Live notifications.</p><button class="primary small" id="remote-live">Turn on Live notifications</button>`);
     else if (r.exactAlarms === false) warn.push(`<p class="remote-warn">⏰ Allow <strong>Alarms &amp; reminders</strong> for Pup Tracker, so a locked phone wakes up on time to check in with ${esc(who)}.</p><button class="secondary small" id="remote-alarms">Allow alarms</button>`);
     $("#remote-warn").innerHTML = warn.join("");
     if (moved.length) $("#remote-trouble").open = true;

@@ -306,10 +306,11 @@ your own computer and it can't read anything:
 
 - While a phone is listening (the app open, or **Live notifications** on), it keeps one quiet connection open to the
   relay. The relay pings it every 8 minutes and it answers; nothing else is sent until there's something to sync, so it
-  costs very little battery or data. Some mobile networks and Wi-Fis forget a quiet connection sooner than that,
-  without telling either end; when a phone finds its connection was dropped that way, it asks for pings every 4, then
-  every 2 minutes, until it moves to another network (2.5.8). Moving between Wi-Fi and mobile data reconnects within
-  seconds.
+  costs very little battery or data. Where the network keeps the connection, the pings move to every 12, 18, then 25
+  minutes (2.5.9: fewer wake-ups for the phone's radio). Some mobile networks and Wi-Fis forget a quiet connection
+  sooner, without telling either end; when a phone finds its connection was dropped that way, it asks for pings twice
+  as often (down to every 2 minutes) and never again as long as the step that failed, until it moves to another
+  network (2.5.8). Moving between Wi-Fi and mobile data reconnects within seconds.
 - A change goes to the partner's phone as a sealed letter (encrypted with your pairing key, and compressed). If their
   phone is connected, it arrives within seconds, even while the app is closed and the phone is locked; their phone
   merges it in the background (notifications as usual) and answers with its own changes. If their phone is off or
@@ -321,12 +322,20 @@ your own computer and it can't read anything:
 - Wi-Fi sync still comes first when you're together. Photos and recordings still go through a meeting, but a short
   letter now starts it on both phones at once, instead of waiting for the next slot on the clock.
 - While letters reach every partner, the background meeting slots drop to one every 15 minutes (just to check the
-  connection), so a phone wakes far less than before.
+  connection, for about 5 seconds), and the phone stops looking for its partner on the Wi-Fi a minute after the app
+  closes or the network changes (2.5.9: looking keeps the Wi-Fi waking the phone for every broadcast on it). Without a
+  relay, Live notifications keep looking on the Wi-Fi, as before.
 - Settings → **Stay in sync when apart** shows "Always connected to … ✓" and, per partner, "Connected through the
   relay computer now ✓" or "Not connected right now: changes wait for …'s phone at the relay computer".
 - Both phones need 2.5 and **Live notifications** on (and, on phones that are strict about batteries, Pup Tracker's
   battery use set to "Unrestricted"). The relay computer must run the 2.5 relay; an older one is reported as "the relay
   computer runs an older relay: update it to 2.5".
+- **Background checks (2.5.9).** With Live notifications off, the phone still looks at the relay computer about every
+  half hour while the app is closed (when Android lets it: less often while the phone sleeps deeply or if the app
+  hasn't been opened for days). It takes the letters waiting there, shows notifications for them, answers, and
+  disconnects again. No permanent notification, but nothing is instant. On by default; Settings → Live notifications →
+  "Check in the background while Live notifications are off". Why not a push service instead: see
+  `BACKGROUND_SYNC_INVESTIGATION.md` (every push service without Google needs its own permanent notification too).
 
 Protections on the relay (2.5.2): only the two phones of a pair can leave letters in each other's inboxes (each
 letter carries a pass made from the pairing key, checked before the relay reads the rest), so strangers who find the

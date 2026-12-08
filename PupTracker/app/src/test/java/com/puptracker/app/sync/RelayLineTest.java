@@ -461,6 +461,46 @@ public class RelayLineTest {
         }
     }
 
+    @Test public void aLineThatKeepsHearingPingsAsksForThemLessOften() throws Exception {
+        relay.pingMinuteMs = 60; // a "minute" of pings is 60 ms here
+        relay.pingCheckMs = 20;
+        try (Middle mid = new Middle(port)) {
+            Heard h = new Heard();
+            RelayLine l = new RelayLine("test", () -> Collections.singletonList(new InetSocketAddress(InetAddress.getLoopbackAddress(), mid.ss.getLocalPort())), 8, h);
+            l.kickWaitMs = 1500;
+            l.setInterest(Collections.singletonList(Mailbox.interest(key, idA)), Collections.singletonList(inboxOf(idB)));
+            open.add(l);
+            l.start();
+            assertEquals(Boolean.TRUE, h.states.poll(5, TimeUnit.SECONDS));
+            assertEquals(Integer.valueOf(8), mid.pings.poll(5, TimeUnit.SECONDS));
+            // Three pings heard at each step: the next longer one, up to 25 minutes, and no further.
+            assertEquals(Integer.valueOf(12), mid.pings.poll(10, TimeUnit.SECONDS));
+            assertEquals(Integer.valueOf(18), mid.pings.poll(10, TimeUnit.SECONDS));
+            assertEquals(Integer.valueOf(25), mid.pings.poll(10, TimeUnit.SECONDS));
+            assertNull(mid.pings.poll(6, TimeUnit.SECONDS));
+            assertEquals(25, l.pingMinutes());
+            assertTrue(l.isConnected());
+            assertTrue("asking for longer pings isn't a drop", !h.states.contains(Boolean.FALSE));
+            h.states.clear(); // each reconnection said "connected" again
+
+            // 25 minutes turns out too long on this network: half as long, and never more than the step below 25.
+            mid.swallow = true;
+            l.kick(true);
+            assertEquals(Boolean.FALSE, h.states.poll(5, TimeUnit.SECONDS));
+            mid.swallow = false;
+            assertEquals(Boolean.TRUE, h.states.poll(10, TimeUnit.SECONDS));
+            assertEquals(Integer.valueOf(12), mid.pings.poll(5, TimeUnit.SECONDS));
+            assertEquals(18, l.pingCeiling());
+            assertEquals(Integer.valueOf(18), mid.pings.poll(10, TimeUnit.SECONDS));
+            assertNull("not 25 again on this network", mid.pings.poll(6, TimeUnit.SECONDS));
+
+            // A new network starts over.
+            l.resetPing();
+            assertEquals(8, l.pingMinutes());
+            assertEquals(RelayLine.MAX_PING_MINUTES, l.pingCeiling());
+        }
+    }
+
     @Test public void aLetterThatWasntTakenComesAgainWhenAskedFor() throws Exception {
         registerB();
         Heard ha = new Heard(), hb = new Heard();
