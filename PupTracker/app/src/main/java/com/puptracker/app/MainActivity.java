@@ -576,6 +576,11 @@ public class MainActivity extends Activity {
             return id == null ? "" : id;
         }
 
+        // --- app updates from the relay (2.5.12); answers come back as "update" events
+        @JavascriptInterface public String updateStatus() { return trusted() ? Updater.status(MainActivity.this).toString() : "{}"; }
+        @JavascriptInterface public void updateCheck() { if (trusted()) Updater.check(getApplicationContext(), lanSync); }
+        @JavascriptInterface public void updateInstall() { if (trusted()) Updater.install(getApplicationContext(), lanSync); }
+
         @JavascriptInterface public String takePendingActions() {
             return trusted() ? ReminderScheduler.takeActions(MainActivity.this) : "[]";
         }

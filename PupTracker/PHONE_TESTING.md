@@ -302,6 +302,17 @@ Both phones on 2.5.9, paired, internet sync on, the relay computer set on both.
 - [ ] Pup phone without a self-click price: Settings → Sounds → **Test** with Clicker says you need a price agreed,
       and plays nothing. With a price: it takes the points, like 🔔 Click myself. Finishing a task plays the chime.
 
+## 4h. App updates from the relay (2.5.12)
+- [ ] Install 2.5.12 over 2.5.11 by hand (once): it installs as an update and everything is still there.
+- [ ] Restart the relay so it runs the new version (stop-relay.ps1, then start-relay.ps1), and publish a newer
+      version with publish-update.ps1. Settings → App updates → **Check for updates**: "Version … is ready to
+      install", with the notes.
+- [ ] **Install**: the first time, Android opens "Install unknown apps". Allow it and go back: the app carries on by
+      itself. Android asks "Do you want to update this app?": **Cancel** says it wasn't installed; **Install** again
+      updates it, and the app says "Updated to …" when it opens.
+- [ ] A day later (or on a phone that hasn't checked yet), opening the app shows "Update ready 🐾" once. **Later**
+      doesn't bring it back for that version.
+
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).
 - [ ] Unzip `PupRelay-2.5.3-windows.zip` into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).

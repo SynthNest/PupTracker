@@ -372,6 +372,18 @@
         <p class="muted tiny">Off: widgets say "Task" instead, for when others might see your screen.</p>
       </div>
 
+      <div class="panel settings-panel" id="update-panel" hidden>
+        <h3>App updates</h3>
+        <p class="muted tiny" id="update-version"></p>
+        <p id="update-status" role="status"></p>
+        <p class="muted tiny" id="update-notes" hidden></p>
+        <div class="button-row">
+          <button class="secondary" id="update-check">Check for updates</button>
+          <button class="primary" id="update-install" hidden>Install</button>
+        </div>
+        <p class="muted tiny">New versions come from your relay computer, about once a day when you open the app. Only an update signed with the same key as this app can install, and Android always asks you first.</p>
+      </div>
+
       <div class="panel settings-panel">
         <h3>Your data</h3>
         <button class="secondary" id="export-data">Export backup</button>

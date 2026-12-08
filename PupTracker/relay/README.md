@@ -78,6 +78,14 @@ On one phone: Settings → **🌐 Stay in sync when apart** → **🖥️ Relay 
 it too. When pairing from far away, the phone with the relay should make the invite: the other phone then meets it at
 the relay without sending a reply.
 
+## App updates (2.5.12)
+The relay can also hand out new versions of the app, so phones update without a store or a cloud. Phones ask about
+once a day when the app is opened, and from Settings → App updates any time. The files sit in the `updates` folder
+next to the relay (`--updates DIR`; PupRelay.exe uses `data\updates`), put there by `publish-update.ps1` in the app's
+folder (`-UpdatesDir` for another folder). Only `latest.json` and `PupTracker-*.apk` are handed out
+(`GET /pup-update/...`), nothing else in that folder. Nothing from the relay has to be trusted: the app checks the
+size, SHA-256, version and signing key before it lets Android ask the person. Restart the relay after updating it.
+
 ## What the relay can and can't see
 - It sees the phones' IP addresses, when they meet and how much they send. It never sees the pairing key or anything
   inside the sync. It can't change what the phones send without the change being caught.

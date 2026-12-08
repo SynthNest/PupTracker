@@ -93,6 +93,22 @@ public final class PupRelay {
     public int openConnections() { return open.get(); }
     public PupRelay quiet() { quiet = true; return this; }
 
+    // ----------------------------------------------------------------- app updates (2.5.12)
+    // The relay can hand out the newest version of the app, so phones update themselves with no store and no cloud.
+    // publish-update.ps1 puts the APK and latest.json in the updates folder. Phones fetch them over plain HTTP:
+    //   GET /pup-update/latest.json   {versionCode, versionName, file, size, sha256, notes}
+    //   GET /pup-update/<file>.apk
+    // Nothing here has to be trusted: a phone only installs an APK that matches the size and SHA-256 in latest.json,
+    // is newer than what it has and is signed with the same key, and Android asks the person before installing it.
+    public static final String UPDATE_PREFIX = "/pup-update/";
+    static final java.util.regex.Pattern UPDATE_FILE =
+            java.util.regex.Pattern.compile("^(latest\\.json|PupTracker-[0-9][0-9A-Za-z._-]{0,40}\\.apk)$");
+    public static final long MAX_UPDATE_BYTES = 150L << 20;
+    private volatile File updatesDir;                                    // null: no updates handed out
+
+    /** Hand out app updates from this folder (see "app updates" above). */
+    public PupRelay serveUpdatesFrom(File dir) { updatesDir = dir; return this; }
+
     /** Accept connections until {@link #close()}, on a background thread. */
     public PupRelay start() {
         Thread t = new Thread(this::acceptLoop, "relay-accept");
@@ -892,6 +908,7 @@ public final class PupRelay {
         String request = new String(buf, 0, got, StandardCharsets.ISO_8859_1).trim();
         String path = request.isEmpty() ? "/" : request.split("[ \r\n]", 2)[0];
         // Deliberately plain: someone scanning the internet learns nothing about what this is or who uses it.
+        if (path.startsWith(UPDATE_PREFIX)) { updateFile(s, path.substring(UPDATE_PREFIX.length()), body); return; }
         boolean open = path.equals("/open") || path.startsWith("/open?");
         String html = open ? OPEN_PAGE
                 : "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Relay</title></head>"
@@ -905,6 +922,33 @@ public final class PupRelay {
         out.write(head.getBytes(StandardCharsets.US_ASCII));
         if (body) out.write(b);
         out.flush();
+    }
+
+    /** Sends one file from the updates folder, or 404 (also for any name that isn't an update file's). */
+    private void updateFile(Socket s, String name, boolean body) throws IOException {
+        File dir = updatesDir;
+        File f = dir == null || !UPDATE_FILE.matcher(name).matches() ? null : new File(dir, name);
+        OutputStream out = s.getOutputStream();
+        if (f == null || !f.isFile() || f.length() > MAX_UPDATE_BYTES) {
+            out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            return;
+        }
+        boolean apk = name.endsWith(".apk");
+        try (InputStream file = new java.io.FileInputStream(f)) {
+            long len = f.length();
+            out.write(("HTTP/1.1 200 OK\r\nContent-Type: " + (apk ? "application/vnd.android.package-archive" : "application/json")
+                    + "\r\nContent-Length: " + len + "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff"
+                    + "\r\nX-Robots-Tag: noindex\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            if (body) {
+                s.setSoTimeout(60_000);
+                byte[] buf = new byte[64 * 1024];
+                long left = len;
+                while (left > 0) { int n = file.read(buf, 0, (int) Math.min(buf.length, left)); if (n < 0) break; out.write(buf, 0, n); left -= n; }
+                if (apk) log("update " + name + " sent");
+            }
+            out.flush();
+        }
     }
 
     private void log(String m) {
@@ -929,14 +973,17 @@ public final class PupRelay {
     public static void main(String[] args) throws Exception {
         int port = DEFAULT_PORT;
         File data = new File("mailbox");
+        File updates = new File("updates");
         for (int i = 0; i < args.length; i++) {
             if ("--port".equals(args[i]) && i + 1 < args.length) port = Integer.parseInt(args[++i]);
             else if ("--data".equals(args[i]) && i + 1 < args.length) data = new File(args[++i]);
-            else { System.err.println("Usage: java PupRelay.java [--port " + DEFAULT_PORT + "] [--data mailbox-folder]"); System.exit(2); }
+            else if ("--updates".equals(args[i]) && i + 1 < args.length) updates = new File(args[++i]);
+            else { System.err.println("Usage: java PupRelay.java [--port " + DEFAULT_PORT + "] [--data mailbox-folder] [--updates updates-folder]"); System.exit(2); }
         }
         // "::" listens on IPv6 and IPv4 together.
         PupRelay r = new PupRelay(new InetSocketAddress(InetAddress.getByName("::"), port));
         r.keepIn(data);
+        r.serveUpdatesFrom(updates);
         r.log("Pup Tracker relay listening on port " + r.port() + " (IPv6 and IPv4). Leave this running; Ctrl+C stops it.");
         r.acceptLoop();
     }

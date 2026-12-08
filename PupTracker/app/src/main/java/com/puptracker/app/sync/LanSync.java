@@ -1691,6 +1691,24 @@ public final class LanSync {
         return out;
     }
 
+    /**
+     * Where to ask for app updates (2.5.12): this phone's relays, then its partners'. Each is a host:port and its
+     * addresses to try. Looks host names up, so not on the main thread.
+     */
+    public List<Map.Entry<String, List<InetSocketAddress>>> updateRelays() {
+        List<String> all = myRelays();
+        for (String id : peers()) {
+            RemoteLink.Info i = peerInfo(id);
+            if (i != null) for (String r : i.relays) if (!all.contains(r) && all.size() < 4 * RemoteLink.MAX_RELAYS) all.add(r);
+        }
+        List<Map.Entry<String, List<InetSocketAddress>>> out = new ArrayList<>();
+        for (String r : all) {
+            List<InetSocketAddress> t = relayTargets(java.util.Collections.singletonList(r));
+            if (!t.isEmpty()) out.add(new java.util.AbstractMap.SimpleImmutableEntry<>(r, t));
+        }
+        return out;
+    }
+
     /** Where to connect for each relay: its IPv6 and IPv4 address (a host name is looked up here). */
     private static List<InetSocketAddress> relayTargets(List<String> relays) {
         List<InetSocketAddress> out = new ArrayList<>();

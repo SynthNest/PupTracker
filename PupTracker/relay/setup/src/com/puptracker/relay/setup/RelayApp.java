@@ -223,6 +223,7 @@ public final class RelayApp {
         try {
             PupRelay r = new PupRelay(new InetSocketAddress(InetAddress.getByName(bind), port));
             r.keepIn(new File(dir, "mailbox"));
+            r.serveUpdatesFrom(new File(dir, "updates")); // app updates (2.5.12), put there by publish-update.ps1 -UpdatesDir
             relay = r.start();
             relayProblem = "";
             log("Relay listening on port " + port + ("::".equals(bind) ? " (IPv6 and IPv4)" : " on " + bind + " only"));

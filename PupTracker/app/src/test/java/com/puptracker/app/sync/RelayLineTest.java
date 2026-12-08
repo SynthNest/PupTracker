@@ -353,6 +353,45 @@ public class RelayLineTest {
         }
     }
 
+    @Test public void theRelayHandsOutUpdatesButNothingElseFromThatFolder() throws Exception {
+        File dir = tmp.newFolder("updates");
+        byte[] apk = new byte[200_000];
+        random.nextBytes(apk);
+        java.nio.file.Files.write(new File(dir, "PupTracker-2.5.12.apk").toPath(), apk);
+        java.nio.file.Files.write(new File(dir, "latest.json").toPath(), "{\"versionCode\":35}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.nio.file.Files.write(new File(dir, "secret.txt").toPath(), "no".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        // Not set up yet: nothing to hand out.
+        assertTrue(get("/pup-update/latest.json").startsWith("HTTP/1.1 404"));
+        relay.serveUpdatesFrom(dir);
+
+        String json = get("/pup-update/latest.json");
+        assertTrue(json.startsWith("HTTP/1.1 200"));
+        assertTrue(json.contains("application/json"));
+        assertTrue(json.endsWith("\r\n\r\n{\"versionCode\":35}"));
+
+        byte[] raw;
+        try (Socket s = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            s.getOutputStream().write("GET /pup-update/PupTracker-2.5.12.apk HTTP/1.0\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            raw = readAll(s.getInputStream());
+        }
+        String head = new String(raw, 0, 300, java.nio.charset.StandardCharsets.ISO_8859_1);
+        int body = head.indexOf("\r\n\r\n") + 4;
+        assertTrue(head.contains("Content-Length: " + apk.length));
+        assertArrayEquals(apk, java.util.Arrays.copyOfRange(raw, body, raw.length));
+
+        // Only the update files: no other names, no climbing out of the folder.
+        for (String p : new String[]{"/pup-update/secret.txt", "/pup-update/../updates/latest.json", "/pup-update/PupTracker-2.5.11.apk",
+                "/pup-update/PupTracker-1/../../secret.apk", "/pup-update/", "/pup-update/LATEST.json"})
+            assertTrue(p, get(p).startsWith("HTTP/1.1 404"));
+    }
+
+    private String get(String path) throws IOException {
+        try (Socket s = new Socket(InetAddress.getLoopbackAddress(), port)) {
+            s.getOutputStream().write(("GET " + path + " HTTP/1.1\r\nHost: x\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            return new String(readAll(s.getInputStream()), java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
     private static byte[] readAll(InputStream in) throws IOException {
         java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
         byte[] buf = new byte[4096];
