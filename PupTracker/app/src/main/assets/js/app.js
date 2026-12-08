@@ -2652,6 +2652,7 @@
         <label for="invite-reply">Reply from your partner (only if their phone asks them to send one)</label>
         <div class="row"><input id="invite-reply" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="PUPR1.…"><button class="secondary small" id="invite-reply-use">Use</button></div>
         <p class="field-error" id="invite-error" role="alert"></p>
+        ${pairTraceHtml(inv.trace)}
         <button class="secondary" id="invite-cancel">Cancel</button>`;
     }
     if (join) {
@@ -2659,10 +2660,20 @@
         <p class="muted tiny" role="status">${esc(remotePairMsg || REMOTE_STAGE.connecting)}</p>
         ${join.reply ? `<p>Your partner's phone couldn't be reached directly. Send them this reply. Then keep Pup Tracker open: the phones try to reach each other every half minute.</p>
         <button class="primary" id="join-reply-share">💌 Send the reply</button>` : ""}
+        ${pairTraceHtml(join.trace)}
         <button class="secondary" id="join-remote-cancel">Cancel</button>`;
     }
     return "";
   }
+
+  /** What the last few tries did (2.5.5), folded away: for when pairing from far away doesn't get anywhere. */
+  let pairTraceOpen = false;
+  function pairTraceHtml(lines) {
+    if (!Array.isArray(lines) || !lines.length) return "";
+    return `<details class="join-box" id="pair-trace" ${pairTraceOpen ? "open" : ""}><summary class="muted tiny">Details (what each try did)</summary>
+        <ul class="muted tiny">${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></details>`;
+  }
+  document.addEventListener("toggle", (e) => { if (e.target && e.target.id === "pair-trace") pairTraceOpen = e.target.open; }, true);
 
   function showSas(v) {
     if (!v || !v.number) return;
@@ -3512,6 +3523,7 @@
         refreshSyncStatus();
         break;
       case "nearbyFound":
+      case "pairTrace":
         refreshSyncStatus();
         break;
       case "remotePairVerify":

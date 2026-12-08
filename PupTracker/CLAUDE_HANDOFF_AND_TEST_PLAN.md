@@ -2,7 +2,7 @@
 
 **Document purpose:** Give Claude (or another developer) an accurate handoff for continuing the Pup Tracker Android project. It covers what exists, how it is built and tested, and what is still open. Nothing here claims a test passed unless it was run. §13 is the report from the last development pass.
 
-**Project snapshot:** v2.5.4 (`versionCode 27`)
+**Project snapshot:** v2.5.5 (`versionCode 28`)
 **Package/application ID:** `com.puptracker.app` (namespace is the same)
 **Language mix:** Java (Android shell, reminders, LAN and internet sync), HTML, CSS, vanilla JavaScript (ES2017)
 **Architecture:** native Android `WebView` wrapper around a bundled local web app, with a narrow JavaScript bridge.
@@ -1596,3 +1596,28 @@ IPv4 (hairpin through the router), `setPunchMode("both")` (no direct connection;
 085 926, confirmed, paired (Sam organizer / Pup participant); B's service stopped by itself. Live notifications on →
 service in the foreground, background listening on; off → service gone.
 
+## 38. v2.5.5 pairing from afar with a locked phone, and a "Details" list (2026-12-07)
+
+**Report:** still no pairing apart (mobile data, possibly separate Wi-Fis). Relay log: "joined two phones" at
+17:24:30, 17:25:00, 17:25:30 with one more connection left open after each, so they met and one side never
+answered.
+
+**Cause:** 2.5.4's foreground service stops the freezer, but not the processor sleeping. A locked phone suspends
+its CPU; the pair loop's `Thread.sleep` (monotonic clock) then runs late, and a `RelayLink.meet` already waiting at
+the relay can't check its deadline or answer when joined. Background *sync* already handles this
+(`PunchWakeReceiver`: exact alarm + wake lock per slot); the pair loop had nothing. Emulators never suspend, so
+2.5.4's test passed. On the same Wi-Fi the joiner connects straight to the host's server, so it never mattered.
+
+**Fix:** `LiveService` in PAIRING mode holds a partial wake lock `PupTracker:pairing` (not reference counted),
+renewed at every 15 s check with a 60 s timeout (so it lapses by itself), released when the mode changes or the
+service ends. Plus a pairing trace: `LanSync.trace()` keeps the last 6 steps ({time, text, count}, repeats count
+up), cleared on a new invite or join, sent as `remoteInvite.trace` / `remoteJoin.trace` and a `pairTrace` event;
+the page shows it folded as "Details (what each try did)" (`pairTraceHtml`, open state kept across re-renders).
+Steps: trying their phone directly (n addresses), met (relay / direct TCP / direct UDP), at the relay but they
+didn't come, couldn't reach the relay, connected, didn't answer (exception class), dropped while pairing.
+
+**Tests run:** JVM 88, Node 91, device 46, lint 0 errors (4 old warnings). Emulators, owner's relay on its public IPv4,
+`setPunchMode("both")`: B made the invite, HOME, screen off (`KEYCODE_SLEEP`, `mWakefulness=Asleep`), forced deep
+Doze → `PupTracker:pairing` held; A joined → both met over relay at the next slot, both showed 493 354, traces as
+expected on both, confirmed → paired; afterwards the wake lock and the service were gone. Emulators can't truly
+suspend the CPU, so the locked-phone case still needs the real phones (PHONE_TESTING 4c).

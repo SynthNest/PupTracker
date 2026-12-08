@@ -244,7 +244,10 @@ Update the relay computer first (restart it, or run the new PupRelay.exe), so it
       pairing in Pup Tracker"). Confirm on both. The "Pairing with your partner" notification goes away by itself.
 - [ ] Cancel an invite (or let it run out): the notification goes away within about 15 seconds.
 - [ ] If phone B says "Reached the meeting point, but your partner's phone didn't answer", phone A's app isn't
-      running or is older than 2.5.4.
+      running or is older than 2.5.5.
+- [ ] 2.5.5: the same with phone A **locked** (screen off) the whole time, and again with B on a different Wi-Fi or
+      on mobile data too. Both phones: open **Details (what each try did)** under the pairing status; if it fails,
+      note what each phone lists there.
 
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).
