@@ -27,6 +27,8 @@ final class SyncHub implements LanSync.Listener {
         if ("syncResult".equals(type) && data.optBoolean("ok")) LiveAlerts.markSeen(app, data.optString("payload", ""));
         // Remote pairing needs the person to compare a number: bring them back if they're in another app.
         if ("remotePairVerify".equals(type) && MainActivity.resumedActivity() == null) LiveAlerts.pairingCheck(app);
+        // A pairing ended (paired, cancelled, ran out): the service that kept the app awake for it can stop.
+        if ("pairResult".equals(type)) LiveService.refreshIfRunning();
         MainActivity a = MainActivity.currentActivity();
         if (a != null) a.sendEvent(type, data);
     }

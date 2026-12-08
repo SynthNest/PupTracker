@@ -187,7 +187,10 @@ A phone's hotspot works too: one phone shares its hotspot and the other joins it
 For when you're not together. Both phones need version 1.11 or newer and the app open.
 
 1. Phone A: Settings → **🌐 We're apart** → **Make an invite**, then send it by any messenger. It works once and
-   expires after 15 minutes.
+   expires after 15 minutes. Switching to the messenger is fine: until the partner joins (or the invite runs out),
+   Pup Tracker keeps itself awake and shows a "Pairing with your partner" notification (2.5.4). Before 2.5.4,
+   Android froze the app a few seconds after you left it, so the phones met at the relay but the inviting phone
+   never answered.
 2. Phone B: **tap the link** in the message (2.5.3). It opens Pup Tracker at **Join Sam's invite?**, with the role
    that matches Sam's already picked: tap **Join**. Other ways that end at the same screen: copy the whole message
    and open Pup Tracker (it notices the copied invite), or long-press the message → Share → Pup Tracker, or paste it
