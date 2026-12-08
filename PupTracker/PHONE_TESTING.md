@@ -312,6 +312,12 @@ Both phones on 2.5.9, paired, internet sync on, the relay computer set on both.
       updates it, and the app says "Updated to …" when it opens.
 - [ ] A day later (or on a phone that hasn't checked yet), opening the app shows "Update ready 🐾" once. **Later**
       doesn't bring it back for that version.
+- [ ] Samsung with Auto Blocker on (2.5.13 and later): **Install** asks to switch it off first. **Open Auto Blocker**
+      opens its screen (or Security and privacy, if this One UI hides it: tap Auto Blocker there). Switch it off,
+      confirm with fingerprint or PIN, come back: the update carries on to Android's "update this app?". After the
+      update the app says "Updated to …" and offers **Open Auto Blocker** to switch it back on. Note which screen
+      opened (Auto Blocker itself, or Security and privacy).
+- [ ] Samsung, Auto Blocker still on, "It's off already": Samsung blocks it, and the app says Auto Blocker stopped it.
 
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).

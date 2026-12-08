@@ -1867,3 +1867,20 @@ latest.json atomically, removes older APKs, copies to `dist\`.
 a 2.5.13 re-signed with another key → "isn't a real Pup Tracker update"; wrong SHA-256 → "didn't come through right";
 the real one → Install unknown apps → back → carried on → Android's "update this app?" → Cancel ("wasn't installed")
 → Install → 2.5.13, data kept, "Updated to 2.5.13 🐾". Clock +25 h → "Update ready 🐾" once; Later → not again.
+
+## 46. v2.5.13 Samsung Auto Blocker step in app updates (2026-12-08)
+Samsung's Auto Blocker (One UI 6+, Android 14+) blocks every install whose installer isn't the Play Store or Galaxy
+Store, so it blocks this app's `PackageInstaller` session too (the owner hit it installing 2.5.12 from Files).
+`Updater.samsung()` = manufacturer samsung and API 34+ (debug builds: prefs `pup_update` boolean `testSamsung`
+pretends). There's no public intent for the Auto Blocker screen, so `autoBlockerScreen()` lists the activities of
+`com.android.settings`, `com.samsung.android.lool` and `com.samsung.android.sm.devicesecurity` (declared in the
+manifest's `<queries>`) and picks an exported, permission-free one whose name contains "autoblocker" (not a
+dialog/popup/notice), preferring "setting…Activity". Else `ACTION_SECURITY_SETTINGS` (Security and privacy), else
+Settings. Bridge `updateOpenAutoBlocker()` → "autoblocker" | "security" | "failed". The app never changes the setting.
+**Page:** `startInstall()` (Settings Install button and the "Update ready" ask): on Samsung, asks "Switch off Auto
+Blocker for a moment" (Open Auto Blocker / It's off already). Open → localStorage `pup_ab_off`=1, and on `resume` the
+install carries on. Failure "install" on Samsung → says Auto Blocker stopped it. `remindAutoBlocker()` after
+"Updated to X" (or a failure that wasn't the block) offers to open it again to switch it back on, once.
+**Not verified on a real Samsung** (no device here): which screen opens on One UI. The fallback path was verified on
+the API 33 emulator pretending to be Samsung: ask → Security settings → back → Android's confirm → 2.5.14 installed →
+"Switch Auto Blocker back on? 🛡️" → its button opened Security settings. Node 94, JVM 95, lint 0 errors.

@@ -110,6 +110,53 @@ final class Updater {
 
     private static File apkFile(Context c) { return new File(new File(c.getCacheDir(), "update"), "update.apk"); }
 
+    // ------------------------------------------------------------------------------- Samsung Auto Blocker (2.5.13)
+    // Auto Blocker (One UI 6+, Android 14+) stops every install that isn't from the Play Store or Galaxy Store, this
+    // updater's too, and no app can get around it. So on Samsung phones the page asks the person to switch it off for
+    // a moment, opens that screen for them (Samsung asks for their fingerprint or PIN), and reminds them to switch it
+    // back on afterwards. The app never changes the setting itself.
+
+    /** A Samsung phone that may have Auto Blocker. Debug builds can pretend, for testing on an emulator. */
+    static boolean samsung(Context c) {
+        if (BuildConfig.DEBUG && prefs(c).getBoolean("testSamsung", false)) return true;
+        return "samsung".equalsIgnoreCase(Build.MANUFACTURER) && Build.VERSION.SDK_INT >= 34;
+    }
+
+    /** Where Samsung keeps Auto Blocker (listed in the manifest's queries, so the app may look inside them). */
+    static final String[] AUTO_BLOCKER_PACKAGES = {"com.android.settings", "com.samsung.android.lool", "com.samsung.android.sm.devicesecurity"};
+
+    /**
+     * Samsung doesn't publish a way to open the Auto Blocker screen, and its name moves between One UI versions, so
+     * look for an activity anyone may open whose name says Auto Blocker. null: none found.
+     */
+    static Intent autoBlockerScreen(Context c) {
+        PackageManager pm = c.getPackageManager();
+        String bestPkg = null, best = null;
+        int bestScore = -1;
+        for (String pkg : AUTO_BLOCKER_PACKAGES) {
+            try {
+                PackageInfo p = pm.getPackageInfo(pkg, PackageManager.GET_ACTIVITIES);
+                if (p.activities == null) continue;
+                for (android.content.pm.ActivityInfo a : p.activities) {
+                    String n = a.name.toLowerCase(Locale.ROOT);
+                    if (!a.exported || !a.enabled || a.permission != null || !n.replace("_", "").contains("autoblocker")) continue;
+                    if (n.contains("dialog") || n.contains("popup") || n.contains("notice") || n.contains("receiver")) continue;
+                    int score = (n.contains("setting") ? 2 : 0) + (n.endsWith("activity") ? 1 : 0);
+                    if (score > bestScore) { bestScore = score; bestPkg = pkg; best = a.name; }
+                }
+            } catch (PackageManager.NameNotFoundException | RuntimeException ignored) { /* not on this phone, or too big to list */ }
+        }
+        return best == null ? null : new Intent().setClassName(bestPkg, best);
+    }
+
+    /** Open Auto Blocker if it can be found, else Security and privacy. Returns "autoblocker", "security" or "failed". */
+    static String openAutoBlocker(android.app.Activity a) {
+        Intent exact = autoBlockerScreen(a);
+        if (exact != null) try { a.startActivity(exact); return "autoblocker"; } catch (RuntimeException ignored) { }
+        try { a.startActivity(new Intent(Settings.ACTION_SECURITY_SETTINGS)); return "security"; } catch (RuntimeException ignored) { }
+        try { a.startActivity(new Intent(Settings.ACTION_SETTINGS)); return "security"; } catch (RuntimeException e) { return "failed"; }
+    }
+
     static boolean canInstall(Context c) {
         return Build.VERSION.SDK_INT < 26 || c.getPackageManager().canRequestPackageInstalls();
     }
@@ -125,7 +172,7 @@ final class Updater {
             boolean ready = newer && p.getLong("readyVersion", 0) == m.versionCode && apkFile(c).length() == m.size;
             if (!newer) { deleteApk(c); if (p.getLong("readyVersion", 0) != 0) p.edit().remove("readyVersion").apply(); }
             o.put("current", cur).put("currentName", BuildConfig.VERSION_NAME).put("checkedAt", p.getLong("checkedAt", 0))
-                    .put("newer", newer).put("ready", ready).put("canInstall", canInstall(c))
+                    .put("newer", newer).put("ready", ready).put("canInstall", canInstall(c)).put("samsung", samsung(c))
                     .put("busy", busy()).put("error", p.getString("error", ""));
             if (m != null) o.put("latest", m.json());
         } catch (JSONException ignored) { }
