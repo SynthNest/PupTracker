@@ -3138,6 +3138,9 @@
     // Our own profile is authoritative for our own member record.
     touchMember(state, Math.max(now, (state.members[state.deviceId] && state.members[state.deviceId].updatedAt) || 0));
     settleRoles(state, now);
+    // Notes removed here, or older than "Keep for", come back with every partner sync: take them out again right away,
+    // so they're never mistaken for new ones (2.7.1: the "clicked you" message came back each time the app opened).
+    pruneNotes(state, now);
     return state;
   }
 
