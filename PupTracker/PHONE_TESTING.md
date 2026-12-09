@@ -364,6 +364,11 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4n. Partner's points when you both lead (2.7.2)
+- [ ] With a partner set to "we both lead": send a note with bonus points. The message says "… · Name has N now";
+      Progress shows "Name has N pts" under the boxes and Rewards says "Name has N", before their phone syncs.
+- [ ] Everyone view with several partners: each row says "you: X · Name: Y pts" for both-lead partners only.
+
 ## 4m. No repeated messages (2.7.1)
 - [ ] Remove a few kind notes / clicks (or set Keep for to 1 day), close the app, have your partner sync, open the app:
       no "clicked you" or "New note" message for the old ones. A new click from your partner still shows one, once.

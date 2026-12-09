@@ -2101,3 +2101,19 @@ the app opened, even for things hours old.
 merge and the save. Test "notes removed here or past Keep for don't come back with a sync, even for a moment" (fails
 without the fix). Node 98.
 **Not verified on a phone:** the app path is mergeInto → applyMerge → announceIncoming, the same calls the test makes.
+
+## 52. v2.7.2 the partner's points show when you both lead (2026-12-08)
+**Report (owner):** sent Lavender a note with +20 pts; their Progress showed 0, so it looked like nothing happened.
+**Cause (not a bug):** in "we both lead" (roles mode "equal") each person earns their own points, and `pointsPerson`
+is this phone's own person, so Progress, Rewards and the people rows showed only your own points. The +20 was in the
+shared ledger (for: Lavender) at once and reaches their phone at the next sync (2.5.15 reads it: "adjust" type).
+**Change (app.js only):** `theirPoints(now)` = `C.summary(state, now, partnerId).balance` when the mode is "equal",
+else null (with a pup, this phone already shows the pup's points). Shown in: the people rows ("you: X · Name: Y pts"),
+Progress (`#partner-points` under the stats: "Name has Y pts (you each have your own points)"; several shown: one
+per partner), Rewards ("You have X points to spend. Name has Y." / per-person shelf "you have X pts, Name has Y"), and
+the note-sent toast ("Note sent with +20 pts 💖 · Name has N now", every mode). Counted from this phone's copy, so
+sent points show before the partner's phone syncs (their own spending shows after the next sync).
+**Verified:** emulator A (API 33, both lead with Nebula): before "Nebula has 0 pts"; sent a note with +20 from the
+Check-in screen: toast "… · Nebula has 20 now", Progress "Nebula has 20 pts …", Rewards "You have 15 points to spend.
+Nebula has 20."; screenshot checked. The people rows (only with several partners) were not seen on an emulator.
+Node 98, JVM 119, lint 0.

@@ -312,6 +312,15 @@
   function pupWord() { return roleLabel("participant"); }
   function iAmOwner() { const r = R(); return r.mode === "owner-pup" && r.owner === state.deviceId; }
   function iAmPup() { const r = R(); return r.mode === "owner-pup" && r.pup === state.deviceId; }
+  /**
+   * The partner's own points when you both lead (2.7.2): each of you earns your own there, and this phone normally
+   * shows only yours. Counted from this phone's copy, so points you sent show at once, before their phone syncs.
+   * null in other set-ups (with a pup, this phone already shows the pup's points).
+   */
+  function theirPoints(now) {
+    if (!state.partner || R().mode !== "equal") return null;
+    return C.summary(state, now || Date.now(), state.partner.deviceId).balance;
+  }
   function canManage() { return C.canManage(state, state.deviceId); }
   function defaultDue() {
     const d = new Date(Date.now() + 30 * 60000);
@@ -563,7 +572,7 @@
       const html = `<div class="person-row${att.length ? " needs" : ""}${alert ? " alert-" + alert.color : ""}" data-rel="${esc(id)}" style="${pcStyle(id)}">
         <button type="button" class="person-open" data-focus="${esc(id)}" aria-label="Show only ${esc(name)}'s things">
           ${miniAvatar(id)}
-          <span class="person-text"><span class="person-name"><strong>${esc(name)}</strong> <small>${esc(roleTag(st))} · <span class="person-pts">${iAmOwner() ? "" : "you: "}${pts} pts</span></small></span>
+          <span class="person-text"><span class="person-name"><strong>${esc(name)}</strong> <small>${esc(roleTag(st))} · <span class="person-pts">${iAmOwner() ? `${pts} pts` : theirPoints(now) === null ? `you: ${pts} pts` : `you: ${pts} · ${esc(name)}: ${theirPoints(now)} pts`}</span></small></span>
           <span class="person-sub">${sub}</span></span>
         </button>
         ${mayClick ? `<button type="button" class="person-click" data-click="send" aria-label="Click ${esc(name)}"${clickWhy ? ` aria-disabled="true"` : ""}>${burst ? `🔔 ×${burst}` : "🔔"}</button>` : ""}
@@ -985,7 +994,8 @@
         const sum = C.summary(state, now), id = state.partner.deviceId, name = esc(partnerNameOf(state));
         const count = state.rewards.filter((r) => !r.deleted).length;
         const title = `<strong>${name}</strong>`;
-        const pts = iAmOwner() ? `has <b>${sum.balance} pts</b>` : `you have <b>${sum.balance} pts</b>`;
+        const tp = theirPoints(now);
+        const pts = iAmOwner() ? `has <b>${sum.balance} pts</b>` : `you have <b>${sum.balance} pts</b>${tp === null ? "" : `, ${name} has ${tp}`}`;
         const unfold = !closedShops.has(id) && (openShops.has(id) || shops <= 2);
         return `<details class="rel-shop person-group" data-rel="${esc(id)}" data-shop="${esc(id)}" style="${pcStyle(id)}"${unfold ? " open" : ""}>
           <summary>${miniAvatar(id)}<span class="group-name"><span>${title}</span><small>${pts} · ${count} reward${count === 1 ? "" : "s"} · ${esc(roleTag(state))}</small></span></summary>
@@ -995,7 +1005,7 @@
       const sum = C.summary(state, now), r0 = R();
       $("#balance-line").innerHTML = iAmOwner() ? `${esc(personName(r0.pup))} has <strong id="reward-balance">${sum.balance}</strong> points. Rewards are spent when you approve a request.`
         : iAmPup() ? `You have <strong id="reward-balance">${sum.balance}</strong> points. Ask ${esc(personName(r0.owner))} for a reward when you're ready.`
-        : `You have <strong id="reward-balance">${sum.balance}</strong> points to spend.`;
+        : `You have <strong id="reward-balance">${sum.balance}</strong> points to spend.${theirPoints(now) === null ? "" : ` ${esc(partnerNameOf(state))} has ${theirPoints(now)}.`}`;
       $("#reward-grid").innerHTML = rewardCards(sum);
     }
     const redeemed = eachShown(redeemedRows).flat().sort((a, b) => b.at - a.at).slice(0, 20);
@@ -1032,6 +1042,10 @@
     const mine = eachShown(() => (C.pointsPerson(state) === state.deviceId ? C.summary(state, now).balance : null)).filter((x) => x !== null);
     $("#stat-points-label").textContent = multi() ? "Your points (all)" : "Points to spend";
     $("#stat-points").textContent = multi() ? mine.reduce((a, b) => a + b, 0) : sums[0].balance;
+    // When you both lead, each of you has your own points: show theirs too, so points you sent show here at once.
+    const theirs = eachShown(() => { const p = theirPoints(now); return p === null ? null : `${partnerNameOf(state)} has ${p} pts`; }).filter(Boolean);
+    $("#partner-points").hidden = !theirs.length;
+    $("#partner-points").textContent = theirs.length ? `${theirs.join(" · ")}${multi() ? "" : " (you each have your own points)"}.` : "";
     $("#stat-open").textContent = add((x) => x.open);
     const streak = Math.max(...sums.map((x) => x.streak.current)), best = Math.max(...sums.map((x) => x.streak.best));
     $("#stat-streak").textContent = streak;
@@ -1744,7 +1758,8 @@
     if (!res.ok) return showErrors(res.errors, { text: ["#note-text", "#err-note-text"], points: ["#note-points", "#err-note-points"], _: ["#note-text", "#err-note-text"] });
     $("#note-text").value = ""; $("#note-points").value = "0"; $("#note-click").checked = false;
     if (withClick) { if (state.settings.sound !== "off") playSound("clicker"); syncSoon(); }
-    playSound("chime"); toast(res.note.points ? `Note sent with +${res.note.points} pts ${res.note.emoji}` : `Note sent ${res.note.emoji}`);
+    const total = res.note.points && res.note.to ? C.summary(state, Date.now(), res.note.to).balance : 0;
+    playSound("chime"); toast(res.note.points ? `Note sent with +${res.note.points} pts ${res.note.emoji} · ${memberName(res.note.to)} has ${total} now` : `Note sent ${res.note.emoji}`);
     save(); renderAll();
   });
 

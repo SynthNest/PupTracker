@@ -472,3 +472,6 @@ button.status-pill.paused{color:var(--gold)}
 .relay-lock { margin-top: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(255, 121, 198, 0.35); background: rgba(255, 121, 198, 0.06); }
 .relay-lock-state { margin: 0 0 4px; font-weight: 600; }
 .relay-lock .row { margin: 8px 0; }
+
+/* The partner's own points when you both lead (2.7.2) */
+.partner-points{margin:12px 4px 16px;font-size:14px;color:var(--muted)}
