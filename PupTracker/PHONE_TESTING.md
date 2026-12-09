@@ -364,6 +364,16 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4u. First dates and fair play (2.10.2)
+- [ ] New weekly task on Fri only, due a Saturday: the toast says it starts the next Friday, and the list shows Friday.
+      Edit the old "Walk outside of work" and save: it moves to its Friday.
+- [ ] Weekdays task due on a Sunday: it starts Monday.
+- [ ] A routine: tomorrow's steps show 🔒 "Opens tomorrow" and can't be ticked today.
+- [ ] Sub's phone: turn off automatic date and time. Both phones show the ⏰ clock warning after a sync; turn it back
+      on and it goes away on both.
+- [ ] Sub (owner leads them): Settings → Restore a backup → "Your owner keeps this safe", nothing changes.
+- [ ] With a missed-tasks agreement: let a task be missed, set the sub's clock back an hour, try to tick it: "missed".
+
 ## 4t. Repeats wait for their day, live proof photos (2.10.1)
 - [ ] Tick a daily task: the toast says "the next one opens tomorrow", and tomorrow's copy shows 🔒 "Opens tomorrow"
       with no checkbox. After midnight it can be ticked (the Up next widget shows it within about 30 minutes).

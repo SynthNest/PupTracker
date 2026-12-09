@@ -2319,3 +2319,48 @@ Not verified on a phone: the camera path itself (unchanged), the widget after mi
 Noticed, not changed: a weekly task can be saved with a due date on a day that isn't one of its chosen days (the
 owner's "Walk outside of work" says Weekly · Fri but is due Sat, Dec 12); its first copy keeps that date, later ones
 follow the chosen days.
+
+## 60. v2.10.2 repeats start on a matching day; closing ways a sub could get free points (2026-12-09)
+**Owner's ask:** move a weekly/monthly task's first date automatically, and look for other ways a sub could cheat out
+points or subvert tasks and routines.
+
+**First dates (core.js `alignToRepeat`):** when a task is added or edited (`validateTaskInput(…, {align: true})`, never
+on load or sync), weekly-on-days moves the due date forward to the first chosen day, weekdays skips Sat/Sun, keeping the
+time; `repeat.start` follows. Daily/monthly unchanged. The save toast says "starts <date>, the first day it repeats on".
+Existing tasks move only when edited and saved.
+
+**Audit, and what changed:**
+- Routine steps for tomorrow are set out a day ahead and could be ticked early: `opensAt` now opens a routine step at
+  the start of its own day.
+- Clock set back: `completeTask` let a missed task be completed when `ctx.now` was before the miss (meant for
+  notification taps). Now only a tap carries `ctx.tapped` (widget/notification actions with their tap time); in the app
+  a missed task stays locked.
+- Clock set by hand (forward or back unlocks "not yet", streaks, timings): Java `clockIsAutomatic()` (Settings.Global
+  AUTO_TIME) → `settings.clockManual` → shared in the member record (`clockManual`) → a gold ⏰ banner on the phone and
+  on every partner's phone. Checked at start and on resume. Warn only; nothing is blocked.
+- Backup restore: a sub could export, edit (add adjust entries) and restore; it then synced to the Dom. `mayImportInto`
+  refuses a single-relationship restore and skips such relationships in a book restore when this phone is the pup in
+  owner-pup mode.
+- Sync: `trustedFromPartner` (in `mergeShared`, only on the owner's phone in owner-pup mode) drops pup-authored
+  `forgive` entries and positive `adjust` entries except routine streak bonuses (`l-rb-<routine>-<date>-<7|30|100>`, the
+  routine must exist, points ≤ praiseMax × multiplier) and refunds (`l-qr-`/`l-rqr-` matching an existing charge of the
+  same size). An honest app never makes anything else, so normal syncing is unchanged; the pup's own phone may still
+  show forged points locally, but the Dom's numbers are the truth (deterministic on the Dom's side only by design).
+- Tasks and completions from the pup (`trustedTasksFromPartner`, same owner-only rule): a pup's version of a task the
+  owner's phone has is ignored (the pup can't edit tasks; routine upkeep runs on both phones anyway); a new task from
+  the pup counts only as a routine step (points/proof from its step) or a repeat's next copy (points/proof/title from
+  its series). A pup's completion counts only for a known task and is clamped to the task's points, even if dated
+  before the pairing (a clock set back). Things the pup made before pairing (`partner.pairedAt`) are otherwise taken
+  as they are, so a sub's solo history isn't lost. Still possible only with a modified app or rooted phone: forging
+  an "excuse" entry, or backdating forged entries to before the pairing.
+- Requests: an approved reward withdrawn on a phone that hadn't synced used to win by last-writer and refund the
+  points. `mergeRequest`: an answer (approved/declined) beats a withdrawal. The old test was changed to match.
+- Demo reset while paired made new starter tasks with points that synced to the partner: paired resets are empty now.
+- Checked fine: sendNote (pup can't give points), proof approval, canManage on task edits, role lock, forgive and
+  goal stages owner-only, redeem goes through requests, answerRequest only by the receiver.
+- **Not changed, owner's call:** a yellow (or red) check-in within a day of a deadline excuses a miss, so a sub could
+  check in yellow every day and never be charged. Options: limit excuses per week, or let the Dom see/undo excuses.
+
+**Verified:** Node 112 (6 new: clock-back lock, routine steps, request merge, forged points + clock flag, forged
+tasks/completions with honest copies still syncing; one old test updated), JVM 134, lint 0. Emulators (API 33): B's automatic time off → gold ⏰ banner on B and, after a sync, "Nebula's
+phone clock is set by hand…" on A; back on → gone on both. Not verified on phones: backup refusal UI, routine 🔒.

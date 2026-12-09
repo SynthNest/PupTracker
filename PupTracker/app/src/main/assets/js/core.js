@@ -202,6 +202,18 @@
     return rule;
   }
 
+  /** The first date on or after `due` that a repeat rule lands on (same time of day). Daily and monthly: `due` itself. */
+  function alignToRepeat(due, rule) {
+    const p = parseLocal(due);
+    if (!p || !rule) return due;
+    const ok = rule.freq === "weekly" && rule.days && rule.days.length ? (c) => rule.days.includes(weekday(c))
+      : rule.freq === "weekdays" ? (c) => weekday(c) !== 0 && weekday(c) !== 6 : null;
+    if (!ok) return due;
+    let c = { y: p.y, m: p.m, d: p.d };
+    for (let i = 0; i < 7 && !ok(c); i++) c = addDays(c, 1);
+    return civilToString(c, p.h, p.mi);
+  }
+
   /** Accepts a legacy string ("daily") or a rule object; returns a clean rule or null. */
   function normalizeRepeat(input, due) {
     if (input == null || input === "") return defaultRepeat("none", due);
@@ -293,7 +305,7 @@
       notificationPrivacy: "generic",
       paused: false, pausedAt: 0,
       roleNames: "organizer", checkinReminder: false, checkinTime: "20:00",
-      live: false, bgCheck: true, activityKeep: "forever", notesKeep: "forever", widgetNames: true
+      live: false, bgCheck: true, activityKeep: "forever", notesKeep: "forever", widgetNames: true, clockManual: false
     };
   }
 
@@ -375,6 +387,7 @@
   function memberFromProfile(profile, settings, now) {
     return {
       name: profile.name, role: profile.role, avatar: profile.avatar, paused: !!settings.paused, updatedAt: now,
+      clockManual: settings.clockManual === true, // the phone's time is set by hand (2.10.2): partners are told
       collar: profile.collar || "pink", frame: profile.frame || "auto", badge: profile.badge || "", photo: profile.photo || ""
     };
   }
@@ -558,7 +571,7 @@
     const title = cleanText(input && input.title, LIMITS.title);
     if (!title) errors.push({ field: "title", message: "Give the task a name." });
     if (strict && String(input.title || "").length > LIMITS.title) errors.push({ field: "title", message: "Title is too long." });
-    const due = input && input.due;
+    let due = input && input.due;
     if (!parseLocal(due)) errors.push({ field: "due", message: "Choose a valid date and time." });
     let points = Number(input && input.points);
     if (strict) {
@@ -568,6 +581,12 @@
     if (strict && String((input && input.note) || "").length > LIMITS.note) errors.push({ field: "note", message: "Note is too long." });
     const repeat = normalizeRepeat(input && input.repeat, due);
     if (!repeat) errors.push({ field: "repeat", message: "Repeat settings are not valid." });
+    // The first date is one the task repeats on (2.10.2): weekly on Fridays starts on a Friday, weekdays not on a weekend.
+    // Only for a task being created or edited (opts.align), never one loaded or synced: that would move it silently.
+    if (opts && opts.align && repeat && parseLocal(due)) {
+      const aligned = alignToRepeat(due, repeat);
+      if (aligned !== due) { due = aligned; repeat.start = aligned.slice(0, 10); }
+    }
     if (repeat && repeat.until && parseLocal(due) && repeat.until < due.slice(0, 10)) errors.push({ field: "until", message: "End date must be on or after the due date." });
     const rawProof = input && input.proof;
     const proof = normalizeProof(rawProof);
@@ -588,7 +607,7 @@
 
   function addTask(state, input, ctx) {
     if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
-    const v = validateTaskInput(input);
+    const v = validateTaskInput(input, { align: true });
     if (!v.ok) return { ok: false, errors: v.errors };
     const r = roles(state);
     const task = { id: newId("t"), ...v.value, ...(r.mode === "owner-pup" ? { assignee: r.pup } : {}), seriesId: newId("s"), createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
@@ -606,7 +625,7 @@
     if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const task = findTask(state, id);
     if (!task) return { ok: false, errors: [{ field: "id", message: "Task not found." }] };
-    const v = validateTaskInput(input);
+    const v = validateTaskInput(input, { align: true });
     if (!v.ok) return { ok: false, errors: v.errors };
     const startChanged = task.due.slice(0, 10) !== v.value.due.slice(0, 10) || (task.repeat && task.repeat.freq) !== v.value.repeat.freq;
     if (!startChanged && task.repeat && task.repeat.start && !(input.repeat && input.repeat.start)) v.value.repeat.start = task.repeat.start;
@@ -630,8 +649,9 @@
     if (!task) return { ok: false, reason: "missing" };
     const folded = foldLedger(state.ledger);
     if (folded.done.has(id)) return { ok: false, reason: "already-done" };
-    // Locked once missed, unless this completion happened before the deadline (a "Done" tapped on a notification).
-    if (folded.failed.has(id) && ctx.now >= folded.failed.get(id).at) return { ok: false, reason: "missed" };
+    // Locked once missed, unless a "Done" was tapped on a widget or notification before the deadline (ctx.tapped:
+    // the tap's time). In the app it stays locked even if the phone's clock is set back (2.10.2).
+    if (folded.failed.has(id) && (!ctx.tapped || ctx.now >= folded.failed.get(id).at)) return { ok: false, reason: "missed" };
     // The next copy of a repeating task waits for its day (2.10.1).
     const opens = opensAt(state, task, folded);
     if (opens && ctx.now < opens) return { ok: false, reason: "not-yet", opensAt: opens };
@@ -652,9 +672,12 @@
    * ticked straight away. 0 = any time (a one-off task, or the first of a series). folded: foldLedger(ledger), optional.
    */
   function opensAt(state, task, folded) {
-    if (!task || !task.seriesId || !task.repeat || task.repeat.freq === "none") return 0;
+    if (!task) return 0;
     const due = toMillis(task.due);
     if (!Number.isFinite(due)) return 0;
+    // A routine step (tomorrow's are set out a day ahead, 2.10.2) opens on its own day.
+    if (task.routineId) { const d = new Date(due); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); }
+    if (!task.seriesId || !task.repeat || task.repeat.freq === "none") return 0;
     let prev = null;
     for (const t of state.tasks || []) {
       if (t.deleted || t.id === task.id || t.seriesId !== task.seriesId) continue;
@@ -3246,7 +3269,7 @@
     const out = { ...d };
     const bool = (k) => { if (s[k] !== undefined) { if (typeof s[k] !== "boolean") fail(errors, `${path}.${k}`, "must be true/false"); else out[k] = s[k]; } };
     const pick = (k, list) => { if (s[k] !== undefined) { if (!list.includes(s[k])) fail(errors, `${path}.${k}`, "unsupported value"); else out[k] = s[k]; } };
-    bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder"); bool("live"); bool("countdown"); bool("bgCheck"); bool("widgetNames");
+    bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder"); bool("live"); bool("countdown"); bool("bgCheck"); bool("widgetNames"); bool("clockManual");
     pick("sound", SOUNDS); pick("notificationPrivacy", PRIVACY); pick("roleNames", Object.keys(ROLE_NAMES));
     pick("activityKeep", Object.keys(ACTIVITY_KEEP));
     pick("notesKeep", Object.keys(ACTIVITY_KEEP));
@@ -3501,6 +3524,7 @@
         badge: AVATAR_BADGES.includes(v.badge) ? v.badge : "",
         photo: validPhoto(v.photo) ? v.photo : "",
         paused: v.paused === true,
+        clockManual: v.clockManual === true,
         updatedAt: Number.isFinite(v.updatedAt) ? v.updatedAt : 0
       };
     }
@@ -3651,6 +3675,90 @@
     };
   }
 
+  /** The pup's side, when this phone is the owner's (else null). Things dated before the pairing are the pup's own past. */
+  function pupSide(local) {
+    const r = roles(local);
+    return r.mode === "owner-pup" && r.owner === local.deviceId ? { pup: r.pup, since: (local.partner && local.partner.pairedAt) || 0 } : null;
+  }
+
+  /**
+   * Tasks from the pup's phone, on the owner's phone (2.10.2). The pup can't add or edit tasks; their phone only sets
+   * out routine steps and the next copy of a repeat. So a pup's version of a task this phone has is ignored (its own
+   * routine upkeep does the same), and a new one counts only as a routine step or a repeat's next copy, with the
+   * points and proof of its routine step or series.
+   */
+  function trustedTasksFromPartner(local, remote) {
+    const side = pupSide(local), list = remote.tasks || [];
+    if (!side) return list;
+    const mine = new Map(local.tasks.map((t) => [t.id, t]));
+    const routines = new Map((local.routines || []).map((x) => [x.id, x]));
+    const out = [];
+    for (const t of list) {
+      const known = mine.get(t.id);
+      if (t.updatedBy !== side.pup || (t.createdAt || 0) < side.since) { out.push(t); continue; }
+      if (known) continue; // keep this phone's version
+      if (t.routineId) {
+        const rt = routines.get(t.routineId), step = rt && rt.steps.find((s) => s.id === t2s(t));
+        if (step && t.id.startsWith(`t-rt-${rt.id.slice(3)}-`)) out.push({ ...t, points: Math.min(t.points, step.points), proof: step.proof ? { ...step.proof } : null });
+        continue;
+      }
+      const sib = local.tasks.find((x) => x.seriesId === t.seriesId && !x.routineId);
+      if (sib) out.push({ ...t, points: Math.min(t.points, sib.points), proof: sib.proof ? { ...sib.proof } : null, title: sib.title });
+    }
+    return out;
+  }
+
+  /**
+   * The owner's phone doesn't take points the pup's phone says it gave itself (2.10.2). An honest app never makes
+   * these, so normal syncing is unchanged; it stops a tampered phone or file from adding points:
+   * - a bonus ("adjust" with points) by the pup, unless it's one the app makes on the pup's phone: a routine streak
+   *   bonus (for a routine that exists, at most its bonus at that length) or a refund of a charge that exists;
+   * - a "forgive" by the pup (only the owner forgives a missed task);
+   * - a completion of a task this phone doesn't have, and more points on a completion than the task is worth.
+   * Entries dated before the pairing are the pup's own past and are taken as they are.
+   */
+  function trustedFromPartner(local, remote, tasks) {
+    const side = pupSide(local), list = remote.ledger || [];
+    if (!side) return list;
+    const pup = side.pup, all = new Map(local.ledger.concat(list).map((e) => [e.id, e]));
+    const routines = new Map((local.routines || []).concat(remote.routines || []).map((x) => [x.id.slice(3), x]));
+    const taskById = new Map((tasks || local.tasks).map((t) => [t.id, t]));
+    const ok = (e) => {
+      if (e.by !== pup || e.at < side.since) return true;
+      if (e.type === "forgive") return false;
+      // A completion is worth what the task is worth here, and only for a task this phone knows.
+      if (e.type === "complete") return taskById.has(e.taskId);
+      if (e.type !== "adjust" || !(e.points > 0)) return true;
+      let m = /^l-rb-(.+)-\d{8}-(\d+)$/.exec(e.id);
+      if (m) {
+        const times = (STREAK_BONUS.find(([d]) => String(d) === m[2]) || [])[1];
+        return !!times && routines.has(m[1]) && e.points <= LIMITS.praiseMax * times;
+      }
+      m = /^l-(qr|rqr)-(.+)$/.exec(e.id);
+      if (m) {
+        const charge = all.get((m[1] === "qr" ? "l-q-" : "l-rq-") + m[2]);
+        return !!charge && Math.abs(charge.points) === e.points;
+      }
+      return false;
+    };
+    return list.filter(ok).map((e) => {
+      // Even one dated before the pairing (a clock can be set back): never worth more than the task.
+      const t = e.type === "complete" && e.by === pup ? taskById.get(e.taskId) : null;
+      return t && e.points > t.points ? { ...e, points: Math.max(0, t.points) } : e;
+    });
+  }
+
+  /**
+   * A request answered on one phone and withdrawn on the other (offline): the answer stands (2.10.2), so a reward
+   * can't be approved, enjoyed, and then withdrawn on a phone that hadn't synced to get its points back.
+   */
+  function mergeRequest(a, b) {
+    const answered = (x) => x.status === "approved" || x.status === "declined";
+    if (a.status === "withdrawn" && answered(b)) return b;
+    if (b.status === "withdrawn" && answered(a)) return a;
+    return newer(a, b);
+  }
+
   function newer(a, b) {
     if (!a) return b; if (!b) return a;
     if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt ? a : b;
@@ -3671,7 +3779,7 @@
    */
   function mergeShared(local, remote) {
     const byCreation = (x, y) => ((x.createdAt || x.updatedAt || 0) - (y.createdAt || y.updatedAt || 0)) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
-    const tasks = mergeById(local.tasks, remote.tasks, newer).sort(byCreation);
+    const tasks = mergeById(local.tasks, trustedTasksFromPartner(local, remote), newer).sort(byCreation);
     // If both partners completed the same routine occurrence offline, each created the same
     // "next" occurrence with a different id. Keep the lowest id and tombstone the rest.
     const bySlot = new Set();
@@ -3682,7 +3790,7 @@
       else bySlot.add(key);
     }
     const rewards = mergeById(local.rewards, remote.rewards, newer).sort(byCreation);
-    const ledger = sortLedger(mergeById(local.ledger, remote.ledger, (x) => x));
+    const ledger = sortLedger(mergeById(local.ledger, trustedFromPartner(local, remote, tasks), (x) => x));
     const activity = mergeById(local.activity, remote.activity, (x) => x).sort((x, y) => (x.at - y.at) || (x.id < y.id ? -1 : 1)).slice(-LIMITS.activity);
     const members = { ...(local.members || {}) };
     for (const [id, m] of Object.entries(remote.members || {})) {
@@ -3692,7 +3800,7 @@
     const notes = trimNewest(mergeById(local.notes || [], remote.notes || [], newer), LIMITS.notes);
     const agreements = mergeById(local.agreements || [], remote.agreements || [], mergeAgreement).sort(byCreation);
     const consequences = trimNewest(mergeById(local.consequences || [], remote.consequences || [], newer), LIMITS.consequences);
-    const requests = trimNewest(mergeById(local.requests || [], remote.requests || [], newer), LIMITS.requests);
+    const requests = trimNewest(mergeById(local.requests || [], remote.requests || [], mergeRequest), LIMITS.requests);
     const submissions = trimNewest(mergeById(local.submissions || [], remote.submissions || [], newer), LIMITS.submissions);
     const routines = mergeById(local.routines || [], remote.routines || [], newer).sort(byCreation);
     const goals = mergeById(local.goals || [], remote.goals || [], newer).sort(byCreation);
@@ -3779,7 +3887,7 @@
     COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,
     canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
-    defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt,
+    defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, alignToRepeat,
     createState, defaultSettings, defaultProfile, touchMember,
     foldLedger, isDone, visibleTasks,
     validateTaskInput, addTask, updateTask, deleteTask, completeTask, reopenTask,
