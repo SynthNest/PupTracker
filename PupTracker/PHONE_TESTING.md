@@ -364,6 +364,10 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4o. Answered requests leave the list (2.7.3)
+- [ ] Ask for something; your partner declines (or approves): it leaves the Requests list on both phones, you get
+      "Declined: …" (or "✅ Approved: …"), and Progress → Recent activity still shows it.
+
 ## 4n. Partner's points when you both lead (2.7.2)
 - [ ] With a partner set to "we both lead": send a note with bonus points. The message says "… · Name has N now";
       Progress shows "Name has N pts" under the boxes and Rewards says "Name has N", before their phone syncs.
