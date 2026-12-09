@@ -17,11 +17,14 @@
     <string name="pair_check_title">Finish pairing in Pup Tracker</string>
     <string name="pair_check_text">Your partner\'s phone connected. Open the app and compare the number with them.</string>
     <string name="live_on_title">Live notifications are on</string>
-    <string name="live_on_text">Listening for %1$s</string>
+    <string name="live_connected">Connected</string>
+    <string name="live_out_of_sync">Out of sync</string>
     <string name="pair_wait_title">Pairing with your partner</string>
     <string name="pair_wait_text">Pup Tracker stays awake until their phone joins (up to 15 minutes). Tap to open.</string>
     <string name="live_generic">Something new from %1$s</string>
-    <string name="live_generic_click">🔔 Click!</string>
+    <string name="live_generic_clicked">🔔 %1$s clicked you</string>
+    <string name="live_generic_note">💌 Kind note from %1$s</string>
+    <string name="live_generic_checkin">%1$s checked in</string>
     <string name="your_partner">your partner</string>
     <string name="widget_clicker">Pup clicker</string>
     <string name="widget_clicker_description">Click your pup with one tap. Tap the name to pick who.</string>

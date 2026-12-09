@@ -2180,3 +2180,39 @@ emulators: a meeting (join) over the web way (JVM-tested), the 443 way through a
 **Owner must:** restart the real relay (stop-relay.ps1 from an admin window, start-relay.ps1) to get web
 connections; optionally forward outside TCP 443 → PC 48400 on the router; replace PupRelay.exe users' copy with
 dist/PupRelay-2.8.0-windows.zip.
+
+## 55. v2.8.1 notifications say who and open where to read; Connected / Out of sync; clicks aren't notes (2026-12-09)
+**Ask (owner, with screenshots from their Samsung):** phone notifications must say who clicked / checked in / sent a
+kind note, and tapping one should open where it can be read; the Live notification should just say "Connected" or
+"Out of sync" instead of listing partners; the Check-in page shouldn't list clicks ("a click is just a click").
+
+**Notifications (LiveAlerts.post):** the private ("generic") wording now names the sender: "🔔 Name clicked you",
+"💌 Kind note from Name" (alert ids `n:`), "Name checked in" (kind checkin), else "Something new from Name". Detailed
+wording is unchanged (the alert titles already carried names). Each one's tap intent carries the partner (`openPeer`)
+and alert id (`openAlert`), validated against the same patterns; request code = notification id so extras don't mix.
+MainActivity keeps them (`openTarget`) and the page takes them with `takeOpenTarget()` on resume:
+`openFromNotification` focuses that partner (with several) and opens the place by the alert id's prefix
+(`ALERT_PLACES`: n → Check-in Notes, c → check-ins (details opened), lt/lo → letters, rq/ra/t/rt/pa → Tasks, pf → the
+proof review, q/qa/ag → Agreements, x/d/rb/gs → Progress); a plain click only opens the app. Clicks now replace each
+other per partner (id 7202+). Partner alerts get their own notification group (`partner-alerts`): on the emulator,
+Android otherwise stacked them with the Live notification, and a tap on the collapsed stack used the Live
+notification's plain "open app".
+
+**Live notification (LiveService):** text is `Connected` / `Out of sync` (strings live_connected / live_out_of_sync;
+live_on_text removed). `LanSync.reachableNow()` (lock-free, `lineList` snapshot): with relay lines, every partner in
+`lineRelays` has at least one connected line (a stale relay some partner still lists doesn't count against it);
+without lines, the phone has a network. SyncHub refreshes the service on `lineChanged` / `networkChanged`, and it
+re-posts only when the text changes.
+
+**Clicks (core.js):** `isPlainClick(n)` = clicks without text or points. Still sent as a note (that's what plays the
+clicker and notifies the partner) but: not in `visibleNotes`, no activity entry (`recentActivity` also hides plain
+"clicked" entries older phones still record), and `pruneNotes` drops them after `CLICK_KEEP_MS` (1 day) whatever
+"Keep for" says, so a partner's sync can't bring one back as a new click (same reason as the 2.7.1 fix). Clicks with
+words or points stay kind notes.
+
+**Verified:** Node 99 (new: plain clicks test), JVM 134, lint 0 errors. Emulators A (Nebula, Live on, closed) + B
+(Pup), API 33: a click from B showed "🔔 Pup clicked you"; kind notes showed "💌 Kind note from Pup"; tapping a note
+opened Check-in with the Notes heading at the top; both phones' note lists had no clicks (the old "Click!" entries
+gone); Live said "Connected", "Out of sync" with Wi-Fi and data off, "Connected" ~5 s after they came back (that
+emulator lists a stale test relay for an old test partner, which is why the rule is per partner). Not verified:
+tapping request/task/proof notifications (same code path, by id prefix), Samsung's notification shade.

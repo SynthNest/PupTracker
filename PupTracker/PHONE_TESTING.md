@@ -364,6 +364,15 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4q. Notifications say who, open where to read; clicks aren't notes (2.8.1)
+- [ ] App closed, Live notifications on: the partner clicks you. The notification says "🔔 Name clicked you".
+- [ ] The partner sends a kind note: "💌 Kind note from Name". Tapping it opens Check-in on that partner, at Notes.
+- [ ] A yellow check-in, a request, a new task: each says who, and a tap opens where it can be read.
+- [ ] The permanent notification says "Connected"; with Wi-Fi and data off it says "Out of sync", and "Connected"
+      again soon after they're back.
+- [ ] Check-in → Notes shows no "Click!" entries (old ones are gone too), and Recent activity has no clicks. A note
+      sent with the click box ticked, or with points, still shows.
+
 ## 4p. Fresh keys and secure web connections to the relay (2.8)
 - [ ] Both phones on 2.8, same Wi-Fi: sync a few times. Everything still syncs (each connection now opens a fresh key).
 - [ ] One phone on 2.8, the partner still on 2.7.x: syncing still works both ways (the 2.8 phone falls back by itself).

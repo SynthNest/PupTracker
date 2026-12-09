@@ -29,6 +29,8 @@ final class SyncHub implements LanSync.Listener {
         if ("remotePairVerify".equals(type) && MainActivity.resumedActivity() == null) LiveAlerts.pairingCheck(app);
         // A pairing ended (paired, cancelled, ran out): the service that kept the app awake for it can stop.
         if ("pairResult".equals(type)) LiveService.refreshIfRunning();
+        // A relay line came up or went down, or the network changed: the Live notification says Connected or Out of sync.
+        if ("lineChanged".equals(type) || "networkChanged".equals(type)) LiveService.refreshIfRunning();
         MainActivity a = MainActivity.currentActivity();
         if (a != null) a.sendEvent(type, data);
         else if (WidgetRunner.running()) WidgetRunner.sendEvent(type, data); // a widget tap's page without a screen

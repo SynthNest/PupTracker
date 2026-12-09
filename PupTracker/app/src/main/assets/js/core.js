@@ -521,10 +521,10 @@
     const keep = ACTIVITY_KEEP[settings && settings.activityKeep];
     return keep === undefined || keep === Infinity ? -Infinity : keep === 0 ? Infinity : now - keep;
   }
-  /** What "Recent activity" shows: entries newer than the cutoff, newest first. */
+  /** What "Recent activity" shows: entries newer than the cutoff, newest first. Plain clicks aren't kept (2.8.1). */
   function recentActivity(state, now) {
     const from = activityCutoff(state.settings, now);
-    return (state.activity || []).filter((a) => a.at >= from).sort((a, b) => b.at - a.at);
+    return (state.activity || []).filter((a) => a.at >= from && !(a.type === "clicked" && /^(×\d+)?$/.test(a.text || ""))).sort((a, b) => b.at - a.at);
   }
   /**
    * Forget activity older than the chosen period. Pause and resume marks stay (hidden), because
@@ -1639,9 +1639,18 @@
     state.notes = trimNewest(state.notes, LIMITS.notes);
     // Bonus points use the existing "adjust" ledger type, so older app versions can still read the ledger.
     if (points > 0) state.ledger.push({ id: "l-" + note.id, type: "adjust", points, at: ctx.now, by: ctx.by, for: note.to || ctx.by, title: cleanText(`${note.emoji} ${text || "Click!"}`, 140) });
-    addActivity(state, { at: ctx.now, by: ctx.by, type: clicks ? "clicked" : "praise", ref: note.id, text: clicks ? (clicks > 1 ? `×${clicks}${text ? " " + text : ""}` : text) : text });
+    // A plain click is just a click: it plays and notifies, and isn't recorded (2.8.1). One with words or points is a note.
+    if (!isPlainClick(note)) addActivity(state, { at: ctx.now, by: ctx.by, type: clicks ? "clicked" : "praise", ref: note.id, text: clicks ? (clicks > 1 ? `×${clicks}${text ? " " + text : ""}` : text) : text });
     return { ok: true, note };
   }
+
+  /**
+   * A click without words or points (2.8.1). It travels as a note, so the partner's phone plays the clicker and shows a
+   * notification, but it isn't a kind note: not listed, not in Recent activity, and gone after a day (CLICK_KEEP_MS,
+   * whatever "Keep for" says; long enough that a sync can't bring it back as a new click).
+   */
+  function isPlainClick(n) { return !!n && n.clicks > 0 && !n.text && !n.points; }
+  const CLICK_KEEP_MS = 86400000;
 
   // ------------------------------------------------------------ clicker
 
@@ -1779,7 +1788,7 @@
   function visibleNotes(state, now) {
     const from = activityCutoff({ activityKeep: state.settings && state.settings.notesKeep }, now);
     const hidden = new Set(state.hiddenNotes || []);
-    return (state.notes || []).filter((n) => !n.deleted && !hidden.has(n.id) && n.at >= from).sort((a, b) => b.at - a.at);
+    return (state.notes || []).filter((n) => !n.deleted && !hidden.has(n.id) && n.at >= from && !isPlainClick(n)).sort((a, b) => b.at - a.at);
   }
 
   /**
@@ -1802,7 +1811,7 @@
     const from = activityCutoff({ activityKeep: state.settings && state.settings.notesKeep }, now);
     const hidden = new Set(state.hiddenNotes || []);
     const before = state.notes.length;
-    state.notes = state.notes.filter((n) => n.at >= from && !hidden.has(n.id));
+    state.notes = state.notes.filter((n) => !hidden.has(n.id) && (isPlainClick(n) ? n.at >= now - CLICK_KEEP_MS : n.at >= from));
     return before - state.notes.length;
   }
 
@@ -3175,7 +3184,7 @@
     validateRewardInput, saveReward, deleteReward, redeemReward,
     computeReminders, activeNoticeIds, applyQuietHours, describeLead, checkinReminderId,
     validateCheckinInput, addCheckin, deleteCheckin, hasCheckinOn, latestCheckin, checkinHistory, partnerAlert,
-    sendNote, deleteNote, visibleNotes, hideNote, pruneNotes,
+    sendNote, deleteNote, visibleNotes, hideNote, pruneNotes, isPlainClick,
     canGiveConsequence, giveConsequence, respondConsequence, deleteConsequence,
     validateAgreementInput, saveAgreement, respondAgreement, deleteAgreement, agreementStatus, canEditAgreement, consentMembers,
     dailyCounts, streaks, summary, badges, taskSide, todayCounts, attention,
