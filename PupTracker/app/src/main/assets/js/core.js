@@ -1436,6 +1436,60 @@
     };
   }
 
+  // ------------------------------------------------------------ who does what, and what waits for you (2.6.0)
+
+  /**
+   * Which side of a relationship a task is on, seen from `me`: "mine" (I do it: I'm the pup, or it's just me),
+   * "theirs" (my pup does it and I oversee it), or "shared" (equals: either of us can do it).
+   */
+  function taskSide(state, task, me) {
+    const r = roles(state);
+    if (r.mode === "solo") return "mine";
+    if (r.mode === "equal") return "shared";
+    return (task.assignee || r.pup) === me ? "mine" : "theirs";
+  }
+
+  /** Today's tasks on the given sides (all when `sides` is empty): how many are due and how many are done. */
+  function todayCounts(state, now, me, sides) {
+    const folded = foldLedger(state.ledger);
+    const key = dateKey(new Date(now));
+    const due = state.tasks.filter((t) => !t.deleted && typeof t.due === "string" && t.due.startsWith(key)
+      && (!sides || !sides.length || sides.includes(taskSide(state, t, me))));
+    return { due: due.length, done: due.filter((t) => folded.done.has(t.id)).length };
+  }
+
+  const ATTENTION_TAB = { alert: "connect", request: "tasks", proof: "tasks", consequence: "agreements", agreement: "agreements", review: "agreements", letter: "connect", late: "tasks" };
+  /**
+   * What in one relationship waits for `me` to act, most urgent first: the partner's yellow or red check-in, requests
+   * to answer, proof to check, a consequence to accept or decline, agreements to agree to or acknowledge, agreements
+   * due a review, letters ready to open, then my own (or shared) tasks that are late. Each: { kind, id, at, tab }.
+   */
+  function attention(state, me, now) {
+    const out = [], seen = new Set();
+    const add = (kind, id, at, extra) => { if (seen.has(kind + id)) return; seen.add(kind + id); out.push({ kind, id, at, tab: ATTENTION_TAB[kind], ...(extra || {}) }); };
+    const alert = partnerAlert(state, now);
+    if (alert) add("alert", alert.id, alert.at, { color: alert.color });
+    for (const q of state.requests || []) if (!q.deleted && q.to === me && q.status === "pending") add("request", q.id, q.at);
+    for (const x of proofToReview(state, me)) add("proof", x.id, x.at);
+    for (const q of state.consequences || []) if (!q.deleted && q.to === me && q.status === "pending") add("consequence", q.id, q.at);
+    const asked = new Set();
+    if (state.partner) {
+      for (const a of state.agreements || []) {
+        if (a.deleted) continue;
+        const st = agreementStatus(state, a, now);
+        const waits = SHARED_KINDS.includes(a.kind) ? st.waiting.includes(me) : a.createdBy !== me && !st.agreed.includes(me);
+        if (waits) { asked.add(a.id); add("agreement", a.id, a.updatedAt); }
+      }
+    }
+    for (const a of agreementsToReview(state, me, now)) if (!asked.has(a.id)) add("review", a.id, a.updatedAt);
+    for (const l of state.letters || []) if (!l.deleted && l.to === me && l.by !== me && !l.openedAt && letterReady(state, l, now)) add("letter", l.id, l.at);
+    const folded = foldLedger(state.ledger);
+    const late = state.tasks.filter((t) => !t.deleted && !folded.done.has(t.id) && !folded.failed.has(t.id)
+      && taskSide(state, t, me) !== "theirs" && toMillis(t.due) < now && !pendingSubmission(state, t.id));
+    for (const t of late) add("late", t.id, toMillis(t.due));
+    return out;
+  }
+
   const BADGES = [
     { id: "first-paw", emoji: "🐾", name: "First paw", hint: "Complete your first task", test: (s) => s.completedTotal >= 1 },
     { id: "good-pup", emoji: "🦴", name: "Good pup", hint: "Complete 10 tasks", test: (s) => s.completedTotal >= 10 },
@@ -3121,7 +3175,7 @@
     sendNote, deleteNote, visibleNotes, hideNote, pruneNotes,
     canGiveConsequence, giveConsequence, respondConsequence, deleteConsequence,
     validateAgreementInput, saveAgreement, respondAgreement, deleteAgreement, agreementStatus, canEditAgreement, consentMembers,
-    dailyCounts, streaks, summary, badges,
+    dailyCounts, streaks, summary, badges, taskSide, todayCounts, attention,
     validateData, migrateV1, parseBackup, serializeBackup, applyData, loadState, serializeState,
     BOOK_FORMAT, BOOK_BACKUP_FORMAT, MAX_PARTNERS, relKey, newBook, bookStates, serializeBook, loadBook, addRel, removeRel, shareProfile, serializeBookBackup,
     syncPayload, mergeShared, validateSyncPayload, applyMerge, applyNativeActions,

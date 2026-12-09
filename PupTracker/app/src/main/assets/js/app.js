@@ -78,12 +78,54 @@
   }
   function andList(list) { return list.length < 2 ? (list[0] || "") : `${list.slice(0, -1).join(", ")} & ${list[list.length - 1]}`; }
   function partnerNames() { return andList(book.order.map((id) => partnerNameOf(book.rels[id]))); }
-  /** With several partners, who an item is with: "for Sam" (you lead), "from Alex" (they lead), "with Kit". */
+  /** Partners' names for running text: up to three names, else "your 5 partners" (2.6.0: long lists broke lines). */
+  function namesShort() {
+    const names = book.order.map((id) => partnerNameOf(book.rels[id]));
+    const list = andList(names);
+    return names.length <= 3 && list.length <= 40 ? list : `your ${names.length} partners`;
+  }
+  /** "Sam's" or "your partners'". */
+  function namesPossessive() { const n = namesShort(); return n.startsWith("your ") ? n + "'" : n + "'s"; }
+
+  // ------------------------------------------------------------ focus: everyone, or one person (2.6.0)
+  // With several partners, a row of people sits above the sections. "Everyone" shows it all, sorted into what you do
+  // and what you oversee; tapping a person shows only their space, laid out as if they were your only partner.
+  // It only changes what this phone shows. Red alerts, pausing and the red button are never filtered.
+  let focusId = storageGet("pup_focus") || "";
+  let currentTab = "tasks"; // the section on screen (see selectTab)
+  function focusRel() { const st = focusId && book.rels[focusId]; return st && many() ? st : null; }
+  function setFocus(id) {
+    focusId = id && book.rels[id] ? id : "";
+    storageSet("pup_focus", focusId);
+    if (focusRel()) state = focusRel();
+    renderAll();
+  }
+  /** The relationships shown right now: the focused one, or all of them. */
+  function shownRels() { const f = focusRel(); return f ? [f] : allRels(); }
+  function eachShown(fn) { return shownRels().map((st) => withRel(st, fn)); }
+  /** Several partners shown together. With one focused it looks like having one partner. */
+  function multi() { return many() && !focusRel(); }
+
+  // Each partner keeps one colour on this phone (by pairing order), so their things are easy to spot.
+  const PERSON_COLORS = ["#e6a4ef", "#a9e8c2", "#f3d18a", "#8ab8f3", "#f08a9a", "#c9b5ff", "#7fdcd0", "#f4b183"];
+  /** Inline colours for one person: their colour, a soft tint and a line (8-digit hex works in every WebView). */
+  function pcStyle(id) { const c = personColor(id); return `--pc:${c};--pc-soft:${c}24;--pc-line:${c}73`; }
+  function personColor(id) { const i = book.order.indexOf(id); return PERSON_COLORS[(i < 0 ? 0 : i) % PERSON_COLORS.length]; }
+  /** Your relationship with them in a few words: "your pup", "your owner", "you both lead". */
+  function roleTag(st) {
+    return withRel(st, () => (iAmOwner() ? `your ${pupWord().toLowerCase()}` : iAmPup() ? `your ${ownerWord().toLowerCase()}` : "you both lead"));
+  }
+  /** With several partners shown, who an item is with: "for Sam" (you lead), "from Alex" (they lead), "with Kit". */
   function relChip() {
-    if (!many() || !state.partner) return "";
+    if (!multi() || !state.partner) return "";
     const r = R();
     const word = r.mode === "owner-pup" ? (r.owner === state.deviceId ? "for" : "from") : "with";
-    return `<span class="rel-chip">${word} ${esc(partnerNameOf(state))}</span> `;
+    return `<span class="rel-chip" style="${pcStyle(state.partner.deviceId)}">${word} ${esc(partnerNameOf(state))}</span> `;
+  }
+  /** Just the partner's colour dot, for cards that already name them. */
+  function relDot() {
+    if (!multi() || !state.partner) return "";
+    return `<span class="rel-dot" style="${pcStyle(state.partner.deviceId)}" aria-hidden="true"></span>`;
   }
   /** Mark a rendered item with its relationship, so a tap on it acts there. */
   function tagRel(html) { return html.replace(/^(\s*<[a-zA-Z0-9]+)/, `$1 data-rel="${esc(relOf(state))}"`); }
@@ -188,10 +230,12 @@
     const s = state.settings;
     callNative("setLive", JSON.stringify({
       on: !!(s.live && paired()), check: !!(s.bgCheck !== false && paired()), privacy: s.notificationPrivacy, sound: s.sound,
-      quietEnabled: s.quietEnabled, quietStart: s.quietStart, quietEnd: s.quietEnd, partnerName: partnerNames()
+      quietEnabled: s.quietEnabled, quietStart: s.quietStart, quietEnd: s.quietEnd, partnerName: liveName()
     }));
     pushSnapshot();
   }
+  /** The name in "Listening for …" (Android shows about 32 characters): the names, or "8 partners". */
+  function liveName() { const list = partnerNames(); return list.length <= 32 ? list : `${book.order.length} partners`; }
   let snapshotTimer = null;
   /** While the app is closed, each partner's syncs are answered with this copy of what we share with them. */
   function pushSnapshot() {
@@ -401,28 +445,34 @@
 
   function renderHeader() {
     const now = Date.now();
-    const sums = eachRel(() => C.summary(state, now));
+    const sums = eachShown(() => C.summary(state, now));
     applyLook();
     $("#greeting").textContent = `Welcome, ${state.profile.name || "pup"}!`;
-    const done = sums.reduce((n, x) => n + x.today.done, 0), due = sums.reduce((n, x) => n + x.today.due, 0);
+    // Several partners shown together: today's progress is yours (what you do, alone or shared). Each person you
+    // oversee has their own line in the people list below.
+    let done = 0, due = 0;
+    if (multi()) {
+      eachRel(() => { const c = C.todayCounts(state, now, state.deviceId, ["mine", "shared"]); done += c.done; due += c.due; });
+    } else {
+      done = sums.reduce((n, x) => n + x.today.done, 0); due = sums.reduce((n, x) => n + x.today.due, 0);
+    }
     $("#done-count").textContent = done;
     $("#total-count").textContent = due;
+    $("#due-word").textContent = multi() ? "for you today" : "due today";
     const pct = due ? Math.round((done / due) * 100) : 0;
     $("#progress-bar").style.width = pct + "%";
     $("#progress-track").setAttribute("aria-valuenow", String(pct));
-    $("#progress-label").textContent = !due ? "Nothing due today. Enjoy the day!"
+    $("#progress-label").textContent = !due ? (multi() ? "Nothing of yours is due today." : "Nothing due today. Enjoy the day!")
       : done === due ? "Everything for today is done. Well done!"
       : `${due - done} left for today`;
-    if (many()) {
-      // Points are kept per relationship: one balance each.
-      $("#balance-chip").textContent = allRels().map((st, i) => `${partnerNameOf(st)}: ${sums[i].balance} pts`).join(" · ");
-      const lead = allRels().filter((st) => withRel(st, iAmOwner)).map(partnerNameOf);
-      const follow = allRels().filter((st) => withRel(st, iAmPup)).map(partnerNameOf);
-      const bits = [];
-      if (follow.length) bits.push(`${andList(follow)} set${follow.length === 1 ? "s" : ""} your tasks.`);
-      if (lead.length) bits.push(`You're overseeing ${andList(lead)}.`);
-      $("#hero-sub").textContent = bits.join(" ") || "Small steps count. Celebrate what gets done.";
+    if (multi()) {
+      // Points are kept per relationship: each person's line shows them.
+      $("#balance-chip").hidden = true;
+      const waiting = allRels().filter((st) => attentionOf(st).length).length;
+      $("#hero-sub").textContent = waiting ? `${waiting === 1 ? "One person needs" : `${waiting} people need`} you. Tap someone to see just their things.`
+        : "Nobody's waiting on you. Tap someone to see just their things.";
     } else {
+      $("#balance-chip").hidden = false;
       const sum = sums[0], r = R();
       const pupName = r.mode === "owner-pup" ? personName(r.pup) : "";
       $("#balance-chip").textContent = iAmOwner() ? `${pupName}: ${sum.balance} pts` : `${sum.balance} pts`;
@@ -434,7 +484,8 @@
     renderOverview();
     renderClicker();
     const with_ = allRels().filter(linked).map(partnerNameOf);
-    $("#status-text").textContent = state.settings.paused ? "PAUSED" : with_.length ? `PAIRED WITH ${andList(with_).toUpperCase()}` : "ON THIS DEVICE";
+    $("#status-text").textContent = state.settings.paused ? "PAUSED" : with_.length > 1 ? `${with_.length} PARTNERS` : with_.length ? `PAIRED WITH ${with_[0].toUpperCase()}` : "ON THIS DEVICE";
+    $("#status-pill").setAttribute("aria-label", (state.settings.paused ? "Paused. " : "") + (with_.length ? `Paired with ${andList(with_)}. Open your partners in Settings.` : "Not paired. Open Settings to pair."));
     $("#status-pill").classList.toggle("paused", !!state.settings.paused);
     $("#pause-banner").hidden = !state.settings.paused;
     renderPartnerAlert();
@@ -453,7 +504,9 @@
   /** On the owner's phone: how each pup is doing and what is waiting, at a glance. */
   function renderOverview() {
     const box = $("#pup-overview");
-    const parts = eachRel(() => {
+    if (multi()) { renderPeople(box); return; }
+    box.classList.remove("people");
+    const parts = eachShown(() => {
       if (!iAmOwner()) return "";
       const pup = R().pup, m = state.members[pup] || {};
       const last = C.latestCheckin(state, pup);
@@ -467,11 +520,112 @@
     box.innerHTML = parts.join("");
   }
 
+  // ------------------------------------------------------------ people: who needs you (2.6.0)
+
+  /** What in this relationship waits for you (see C.attention). */
+  function attentionOf(st) { return withRel(st, () => C.attention(state, state.deviceId, Date.now())); }
+  const ATT_WORDS = {
+    request: (n) => `🙋 ${n} request${n > 1 ? "s" : ""}`, proof: (n) => `📸 ${n} to check`, consequence: (n) => `⚖️ ${n > 1 ? `${n} consequences` : "a consequence"} to answer`,
+    agreement: (n) => `📜 ${n} agreement${n > 1 ? "s" : ""} to look at`, review: () => "🗓️ review due", letter: (n) => `💌 ${n > 1 ? `${n} letters` : "a letter"} to open`,
+    late: (n) => `⏰ ${n} late`
+  };
+  /** "🙋 1 request · 📸 2 to check" (an alert is shown on its own). */
+  function attentionText(list) {
+    const counts = new Map();
+    for (const x of list) if (x.kind !== "alert") counts.set(x.kind, (counts.get(x.kind) || 0) + 1);
+    return Array.from(counts, ([k, n]) => ATT_WORDS[k](n)).join(" · ");
+  }
+  /** How urgently someone needs you: a red first, then yellow, then anything waiting, then everyone else. */
+  function urgency(list) {
+    const a = list.find((x) => x.kind === "alert");
+    return a ? (a.color === "red" ? 0 : 1) : list.length ? 2 : 3;
+  }
+
+  let peopleAll = false;
+  const PEOPLE_ROWS = 5;
+  /** Several partners: one line each, the people who need you first. Tap a line to see just their things. */
+  function renderPeople(box) {
+    box.classList.add("people");
+    const now = Date.now();
+    const rows = allRels().map((st, i) => withRel(st, () => {
+      const id = state.partner.deviceId, name = partnerNameOf(state), m = state.members[id] || {};
+      const att = attentionOf(st), alert = att.find((x) => x.kind === "alert");
+      const last = C.latestCheckin(state, id);
+      const pts = C.summary(state, now).balance;
+      const r = R();
+      const mayClick = r.mode !== "owner-pup" || iAmOwner();
+      const clickWhy = mayClick ? C.canClick(state) : "";
+      const burst = clickRel === state ? clickBurst : 0;
+      const sub = alert ? `<span class="light-dot ${alert.color}" aria-hidden="true"></span> <strong>${alert.color === "red" ? "Called red" : "Checked in yellow"}</strong> ${esc(fmtWhen(alert.at))}${attentionText(att) ? " · " + esc(attentionText(att)) : ""}`
+        : m.paused ? "🌙 Taking a break"
+        : att.length ? esc(attentionText(att))
+        : last ? `<span class="light-dot ${last.color}" aria-hidden="true"></span> ${esc(COLOR_LABEL[last.color])} ${esc(fmtWhen(last.at))}` : `<span class="muted">No check-in yet</span>`;
+      const html = `<div class="person-row${att.length ? " needs" : ""}${alert ? " alert-" + alert.color : ""}" data-rel="${esc(id)}" style="${pcStyle(id)}">
+        <button type="button" class="person-open" data-focus="${esc(id)}" aria-label="Show only ${esc(name)}'s things">
+          ${miniAvatar(id)}
+          <span class="person-text"><span class="person-name"><strong>${esc(name)}</strong> <small>${esc(roleTag(st))} · <span class="person-pts">${iAmOwner() ? "" : "you: "}${pts} pts</span></small></span>
+          <span class="person-sub">${sub}</span></span>
+        </button>
+        ${mayClick ? `<button type="button" class="person-click" data-click="send" aria-label="Click ${esc(name)}"${clickWhy ? ` aria-disabled="true"` : ""}>${burst ? `🔔 ×${burst}` : "🔔"}</button>` : ""}
+      </div>`;
+      return { rank: urgency(att), i, html };
+    }));
+    rows.sort((a, b) => a.rank - b.rank || a.i - b.i);
+    const show = peopleAll ? rows : rows.slice(0, PEOPLE_ROWS);
+    box.hidden = false;
+    box.innerHTML = show.map((x) => x.html).join("")
+      + (rows.length > PEOPLE_ROWS ? `<button type="button" class="link-button people-more" data-people-all>${peopleAll ? "Show fewer" : `Show all ${rows.length}`}</button>` : "");
+  }
+  $("#pup-overview").addEventListener("click", (e) => {
+    if (e.target.closest("[data-people-all]")) { peopleAll = !peopleAll; renderHeader(); return; }
+    if (e.target.closest('[data-click="send"]')) tapClick();
+  });
+
+  /** The row of people above the sections: Everyone, then each partner, with how many things wait for you. */
+  function renderPeopleBar() {
+    const bar = $("#people-bar");
+    bar.hidden = !many() || currentTab === "settings" || currentTab === "profile"; // nothing there is per person
+    if (bar.hidden) return;
+    const f = focusRel();
+    bar.innerHTML = `<button type="button" class="pchip${f ? "" : " on"}" data-focus=""${f ? "" : ` aria-current="true"`}>👥 Everyone</button>`
+      + allRels().map((st) => withRel(st, () => {
+        const id = st.partner.deviceId, att = attentionOf(st), alert = att.find((x) => x.kind === "alert");
+        const on = f === st;
+        return `<button type="button" class="pchip${on ? " on" : ""}" data-focus="${esc(id)}" style="${pcStyle(id)}"${on ? ` aria-current="true"` : ""} aria-label="${esc(partnerNameOf(st))}${att.length ? `, ${att.length} waiting for you` : ""}">
+          ${miniAvatar(id)}<span class="pchip-name">${esc(partnerNameOf(st))}</span>${alert ? `<span class="light-dot ${alert.color}" aria-hidden="true"></span>` : att.length ? `<b class="pbadge" aria-hidden="true">${att.length}</b>` : ""}
+        </button>`;
+      })).join("");
+    const on = bar.querySelector(".pchip.on");
+    if (on && on.scrollIntoView && f) { const l = on.offsetLeft - bar.scrollLeft; if (l < 0 || l + on.offsetWidth > bar.clientWidth) bar.scrollLeft = on.offsetLeft - 12; }
+  }
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-focus]");
+    if (!b) return;
+    const id = b.dataset.focus;
+    setFocus(focusId === id && id ? "" : id);
+  });
+
+  /** Small counts on the bottom tabs: what waits for you there, with everyone (never filtered). */
+  function renderNavBadges() {
+    const counts = {};
+    for (const st of allRels()) for (const x of attentionOf(st)) counts[x.tab] = (counts[x.tab] || 0) + 1;
+    for (const tab of ["tasks", "rewards", "connect", "agreements"]) {
+      const b = $(`#tab-${tab}`);
+      let badge = b.querySelector(".tab-badge");
+      const n = counts[tab] || 0;
+      if (!n) { if (badge) badge.remove(); continue; }
+      if (!badge) { badge = document.createElement("b"); badge.className = "tab-badge"; b.appendChild(badge); }
+      badge.textContent = n > 9 ? "9+" : String(n);
+      badge.setAttribute("aria-label", `${n} waiting`);
+    }
+  }
+
   // ------------------------------------------------------------ clicker
 
   function renderClicker() {
     const row = $("#clicker-row");
-    const html = eachRel(clickerHtml).join("");
+    // Several partners shown: each person's line has its own 🔔. Tap a person for self-clicks with them.
+    const html = multi() ? "" : eachShown(clickerHtml).join("");
     row.hidden = !html;
     row.innerHTML = html;
   }
@@ -486,7 +640,7 @@
     const showSelf = !iAmOwner() && !ownerAlone;
     if (!showSend && !showSelf) return "";
     const self = C.canSelfClick(state, Date.now());
-    const one = !many(), burst = clickRel === state ? clickBurst : 0;
+    const one = !multi(), burst = clickRel === state ? clickBurst : 0;
     return `<div class="clicker-rel" data-rel="${esc(relOf(state))}">`
       + (showSend ? `<button class="primary clicker-btn"${one ? ` id="click-send"` : ""} data-click="send"${sendWhy ? ` aria-disabled="true"` : ""}>${burst ? `🔔 ×${burst}` : `🔔 Click ${isPaired ? esc(personName(state.partner.deviceId)) : `your ${esc(pupWord().toLowerCase())}`}`}</button>` : "")
       + (showSend && sendWhy ? `<p class="muted tiny">${esc(sendWhy)}</p>` : "")
@@ -508,7 +662,7 @@
     clickRel = state;
     clickBurst = Math.min(C.LIMITS.clicks, clickBurst + 1);
     if (state.settings.sound !== "off") playSound("clicker");
-    const b = $(`.clicker-rel[data-rel="${relOf(state)}"] [data-click="send"]`); if (b) b.textContent = `🔔 ×${clickBurst}`;
+    const b = $(`.hero [data-rel="${relOf(state)}"] [data-click="send"]`); if (b) b.textContent = `🔔 ×${clickBurst}`;
     clearTimeout(clickTimer);
     clickTimer = setTimeout(sendClicks, 1200);
   }
@@ -541,23 +695,36 @@
     else if (e.target.closest('[data-click="self"]')) selfClick();
   });
 
-  let alertRel = null;
-  /** The newest yellow or red from any partner. */
+  /** Alerts already marked seen on this phone (ids; before 2.6.0 it was a single id). */
+  function seenAlerts() {
+    const raw = storageGet("pup_alert_seen") || "";
+    try { const v = JSON.parse(raw); if (Array.isArray(v)) return new Set(v.map(String)); } catch (e) { /* a single id */ }
+    return new Set(raw ? [raw] : []);
+  }
+  /**
+   * Every partner's current yellow or red not yet marked seen, never filtered by who is shown: a red always comes
+   * first (before 2.6.0 a newer yellow from someone else could hide it), then the newest.
+   */
+  function unseenAlerts() {
+    const seen = seenAlerts(), list = [];
+    eachRel((st) => { const a = C.partnerAlert(state, Date.now()); if (a && !seen.has(a.id)) list.push({ a, st }); });
+    return list.sort((x, y) => (y.a.color === "red") - (x.a.color === "red") || y.a.at - x.a.at);
+  }
   function renderPartnerAlert() {
-    let alert = null;
-    alertRel = null;
-    eachRel((st) => { const a = C.partnerAlert(state, Date.now()); if (a && (!alert || a.at > alert.at)) { alert = a; alertRel = st; } });
-    const show = !!alert && storageGet("pup_alert_seen") !== alert.id;
-    $("#partner-alert").hidden = !show;
-    if (!show) return;
-    withRel(alertRel, () => {
+    const list = unseenAlerts();
+    $("#partner-alert").hidden = !list.length;
+    if (!list.length) return;
+    const { a: alert, st } = list[0];
+    withRel(st, () => {
       const who = memberName(alert.by);
       $("#partner-alert-dot").className = "light-dot " + alert.color;
       const needs = alert.needs.length ? ` They'd like: ${alert.needs.map((n) => NEED_LABEL[n].toLowerCase()).join(", ")}.` : "";
       const note = alert.note ? ` “${alert.note}”` : "";
-      $("#partner-alert-text").textContent = alert.color === "red"
+      const more = list.length > 1 ? ` Also: ${andList(list.slice(1).map((x) => `${withRel(x.st, () => memberName(x.a.by))} (${x.a.color})`))}.` : "";
+      $("#partner-alert-text").textContent = (alert.color === "red"
         ? `${who} called red ${fmtWhen(alert.at)}. Please stop and check in with them gently.${needs}${note}`
-        : `${who} checked in yellow ${fmtWhen(alert.at)}: time to slow down and check in.${needs}${note}`;
+        : `${who} checked in yellow ${fmtWhen(alert.at)}: time to slow down and check in.${needs}${note}`) + more;
+      $("#partner-alert-seen").textContent = list.length > 1 ? "Seen all" : "Seen";
     });
   }
 
@@ -610,12 +777,12 @@
 
   /** Hand-ins waiting for this person to check, as cards above the task list. */
   function renderProofPanel() {
-    const list = eachRel(() => C.proofToReview(state, state.deviceId).map((x) => {
+    const list = eachShown(() => C.proofToReview(state, state.deviceId).map((x) => {
       const parts = [];
       if (x.photos.length) parts.push(x.photos.length === 1 ? "1 photo" : `${x.photos.length} photos`);
       if (x.audio) parts.push("a recording");
       return { at: x.at, html: tagRel(`<article class="agreement proof pending">
-        <div><strong>${esc(x.title)}</strong></div>
+        <div>${relDot()}<strong>${esc(x.title)}</strong></div>
         <p class="agreement-details">${esc(memberName(x.by))} handed in ${esc(parts.join(" and ") || "their proof")} ${esc(fmtWhen(x.at))}${x.note ? `: “${esc(x.note)}”` : ""}</p>
         <div class="task-actions"><button class="task-action accent" data-review="${esc(x.id)}">📸 Check it</button></div>
       </article>`) };
@@ -642,9 +809,10 @@
 
   /** Lists from every relationship, merged: by due time (open ones soonest first, the rest newest first). */
   function mergedTasks() {
-    const lists = eachRel(() => {
+    const lists = eachShown(() => {
       const v = C.visibleTasks(state);
-      const row = (t, html) => ({ at: C.toMillis(t.due) || 0, html });
+      const rel = relOf(state);
+      const row = (t, html) => ({ at: C.toMillis(t.due) || 0, html, rel, side: C.taskSide(state, t, state.deviceId) });
       return {
         open: v.open.map((t) => row(t, taskRow(t, false))),
         done: v.done.map((t) => row(t, taskRow(t, true))),
@@ -655,15 +823,59 @@
     return { open: pick("open"), done: pick("done", true), missed: pick("missed", true) };
   }
 
+  const openGroups = new Set(); // people whose task group is unfolded (several partners)
+  const closedGroups = new Set();
+  /** Several partners: the tasks of each person you oversee, one foldable group each. */
+  function renderOversee(open) {
+    const groups = allRels().filter((st) => withRel(st, iAmOwner));
+    $("#oversee-section").hidden = !groups.length;
+    if (!groups.length) return;
+    const now = Date.now();
+    $("#oversee-title").textContent = groups.length === 1 ? `${partnerNameOf(groups[0])}'s tasks` : "Their tasks";
+    $("#oversee-list").innerHTML = groups.map((st) => withRel(st, () => {
+      const id = st.partner.deviceId, name = esc(partnerNameOf(st));
+      const rows = open.filter((x) => x.rel === id && x.side === "theirs");
+      const check = C.proofToReview(state, state.deviceId).length;
+      const late = rows.filter((x) => x.at && x.at < now).length;
+      const today = C.todayCounts(state, now, state.deviceId, ["theirs"]);
+      const next = rows.find((x) => x.at >= now);
+      // Unfolded when you opened it; with one or two people, unless you folded it. What waits shows in the summary.
+      const unfold = !closedGroups.has(id) && (openGroups.has(id) || groups.length <= 2);
+      const bits = [`${rows.length} open`];
+      if (today.due) bits.push(`${today.done}/${today.due} today`);
+      if (check) bits.push(`📸 ${check} to check`);
+      if (late) bits.push(`${late} late`);
+      if (next && !late) bits.push(`next ${fmtDue(C.formatLocal(new Date(next.at)))}`);
+      return `<details class="person-group" data-rel="${esc(id)}" data-group="${esc(id)}" style="${pcStyle(id)}"${unfold ? " open" : ""}>
+        <summary>${miniAvatar(id)}<span class="group-name"><strong>${name}</strong><small>${esc(bits.join(" · "))}</small></span></summary>
+        <div class="task-list">${rows.length ? rows.map((x) => x.html.replace(/<span class="rel-chip"[^>]*>[^<]*<\/span> /, "")).join("") : `<div class="empty small">No open tasks for ${name}.</div>`}</div>
+        <button type="button" class="secondary small group-add" data-add-task-for="${esc(id)}">＋ Task for ${name}</button>
+      </details>`;
+    })).join("");
+  }
+  document.addEventListener("toggle", (e) => {
+    const g = e.target && e.target.dataset && e.target.dataset.group;
+    if (!g) return;
+    if (e.target.open) { openGroups.add(g); closedGroups.delete(g); } else { openGroups.delete(g); closedGroups.add(g); }
+  }, true);
+  document.addEventListener("click", (e) => { if (e.target.closest("[data-add-task-for]")) openTaskDialog(null); });
+
   function renderTasks() {
     renderProofPanel();
     renderRoutines();
-    const { open, done, missed } = mergedTasks();
-    $("#add-task-open").hidden = !allRels().some((st) => withRel(st, canManage));
-    if (many()) {
-      $("#tasks-eyebrow").textContent = `WITH ${partnerNames().toUpperCase()}`;
-      $("#tasks-title").textContent = "Open tasks";
-      $("#tasks-foot").textContent = "Each task shows who it's with. Tasks are agreements, not punishments: anyone can always pause, call red, or ask for a change.";
+    let { open, done, missed } = mergedTasks();
+    $("#add-task-open").hidden = !shownRels().some((st) => withRel(st, canManage));
+    $("#oversee-section").hidden = true;
+    let emptyText = "";
+    if (multi()) {
+      // Yours first (what you do, and what you share with equals); what you oversee goes in each person's group.
+      renderOversee(open);
+      const leads = allRels().filter((st) => withRel(st, iAmOwner)).length;
+      open = open.filter((x) => x.side !== "theirs");
+      $("#tasks-eyebrow").textContent = leads === allRels().length ? "NOTHING FOR YOU TO DO" : "FOR YOU";
+      $("#tasks-title").textContent = "Yours to do";
+      $("#tasks-foot").textContent = "Each task shows who it's with: from someone who leads you, shared with an equal, or for someone you oversee. Tasks are agreements, not punishments: anyone can always pause, call red, or ask for a change.";
+      emptyText = leads === allRels().length ? "You lead everyone you're paired with, so your tasks are the ones you oversee, below." : "Nothing for you to do right now. Good pup!";
     } else {
       const r = R();
       $("#tasks-eyebrow").textContent = iAmOwner() ? `OVERSEEING ${personName(r.pup).toUpperCase()}` : iAmPup() ? `FROM ${personName(r.owner).toUpperCase()}` : "YOUR ROUTINE";
@@ -676,9 +888,9 @@
         $("#tasks-foot").textContent = `Agreed: a task not done a minute after it's due is missed and locked${ma.points ? `, and costs ${ma.points} pts` : ""}. Never while paused or after a yellow or red check-in. ${C.canForgive(state, state.deviceId) ? "You can forgive a missed task." : `Only your ${ownerWord().toLowerCase()} can forgive one.`}`;
       }
     }
-    const pupOnly = allRels().every((st) => withRel(st, iAmPup));
+    const pupOnly = shownRels().every((st) => withRel(st, iAmPup));
     $("#task-list").innerHTML = open.length ? open.map((x) => x.html).join("")
-      : `<div class="empty">🐾 ${pupOnly ? "No open tasks right now. Good pup!" : "No open tasks. Add a small goal when you're ready."}</div>`;
+      : `<div class="empty">🐾 ${esc(emptyText || (pupOnly ? "No open tasks right now. Good pup!" : "No open tasks. Add a small goal when you're ready."))}</div>`;
     $("#missed-section").hidden = !missed.length;
     $("#missed-total").textContent = `(${missed.length})`;
     $("#missed-list").innerHTML = missed.slice(0, 30).map((x) => x.html).join("");
@@ -702,14 +914,14 @@
       <h4><span aria-hidden="true">${REQ_ICON[q.kind]}</span> ${esc(C.requestLabel(q))}</h4>
       ${q.kind === "reward" && q.text ? `<p class="agreement-details">${esc(q.text)}</p>` : ""}
       ${q.reply ? `<p class="agreement-details">Reply: “${esc(q.reply)}”</p>` : ""}
-      <p class="task-meta">${head} · ${esc(fmtWhen(q.at))}${q.kind === "reward" ? ` · ${q.cost} pts` : ""} · ${esc(REQ_STATUS[q.status])}</p>
+      <p class="task-meta">${relDot()}${head} · ${esc(fmtWhen(q.at))}${q.kind === "reward" ? ` · ${q.cost} pts` : ""} · ${esc(REQ_STATUS[q.status])}</p>
       ${buttons.length ? `<div class="task-actions">${buttons.join("")}</div>` : ""}
     </article>`;
   }
   function renderRequests() {
     const panel = $("#request-panel");
     const now = Date.now();
-    const rows = eachRel(() => {
+    const rows = eachShown(() => {
       const list = (state.requests || []).filter((q) => !q.deleted && (q.to === state.deviceId || q.by === state.deviceId));
       return {
         open: list.filter((q) => q.status === "pending").map((q) => ({ at: q.at, html: tagRel(requestCard(q)) })),
@@ -718,8 +930,8 @@
     });
     panel.hidden = !paired();
     if (panel.hidden) return;
-    $("#request-open").hidden = !allRels().some((st) => withRel(st, canSendRequest));
-    if (many()) {
+    $("#request-open").hidden = !shownRels().some((st) => withRel(st, canSendRequest));
+    if (multi()) {
       $("#request-open").textContent = "🙋 Ask";
       $("#request-title").textContent = "Requests";
     } else {
@@ -729,7 +941,7 @@
     const open = rows.flatMap((r) => r.open).sort((a, b) => a.at - b.at);
     const recent = rows.flatMap((r) => r.recent).sort((a, b) => b.at - a.at).slice(0, 6);
     const shown = open.concat(recent);
-    const ownerOnly = allRels().every((st) => withRel(st, iAmOwner));
+    const ownerOnly = shownRels().every((st) => withRel(st, iAmOwner));
     $("#request-list").innerHTML = shown.length ? shown.map((x) => x.html).join("")
       : `<p class="muted tiny">${ownerOnly ? "Nothing to answer right now." : "Ask for a reward, permission, attention or a change to your tasks."}</p>`;
   }
@@ -755,16 +967,29 @@
       html: `<li><span>🎁 ${esc(e.title)}</span><span class="muted">${relChip()}${-e.points} pts · ${e.for && e.for !== e.by ? "approved by " : ""}${esc(memberName(e.by))} · ${esc(fmtWhen(e.at))}</span></li>` }));
   }
 
+  const openShops = new Set(), closedShops = new Set();
+  document.addEventListener("toggle", (e) => {
+    const g = e.target && e.target.dataset && e.target.dataset.shop;
+    if (!g) return;
+    if (e.target.open) { openShops.add(g); closedShops.delete(g); } else { openShops.delete(g); closedShops.add(g); }
+  }, true);
   /** Each relationship has its own points and its own reward shelf. */
   function renderRewards() {
     const now = Date.now();
-    $("#add-reward-open").hidden = !allRels().some((st) => withRel(st, canManage));
-    if (many()) {
-      $("#balance-line").textContent = "Each of you keeps your own points and rewards.";
+    $("#add-reward-open").hidden = !shownRels().some((st) => withRel(st, canManage));
+    if (multi()) {
+      // One shelf per person, folded away when there are several (tap a person above to see only theirs).
+      $("#balance-line").textContent = "Each relationship has its own points and its own rewards.";
+      const shops = allRels().length;
       $("#reward-grid").innerHTML = eachRel(() => {
-        const sum = C.summary(state, now), name = esc(partnerNameOf(state));
-        const title = iAmOwner() ? `${name} has ${sum.balance} points` : `With ${name}: ${sum.balance} points`;
-        return `<section class="rel-shop" data-rel="${esc(relOf(state))}"><h3 class="rel-shop-title">${title}</h3><div class="reward-grid">${rewardCards(sum)}</div></section>`;
+        const sum = C.summary(state, now), id = state.partner.deviceId, name = esc(partnerNameOf(state));
+        const count = state.rewards.filter((r) => !r.deleted).length;
+        const title = `<strong>${name}</strong>`;
+        const pts = iAmOwner() ? `has <b>${sum.balance} pts</b>` : `you have <b>${sum.balance} pts</b>`;
+        const unfold = !closedShops.has(id) && (openShops.has(id) || shops <= 2);
+        return `<details class="rel-shop person-group" data-rel="${esc(id)}" data-shop="${esc(id)}" style="${pcStyle(id)}"${unfold ? " open" : ""}>
+          <summary>${miniAvatar(id)}<span class="group-name"><span>${title}</span><small>${pts} · ${count} reward${count === 1 ? "" : "s"} · ${esc(roleTag(state))}</small></span></summary>
+          <div class="reward-grid">${rewardCards(sum)}</div></details>`;
       }).join("");
     } else {
       const sum = C.summary(state, now), r0 = R();
@@ -773,7 +998,7 @@
         : `You have <strong id="reward-balance">${sum.balance}</strong> points to spend.`;
       $("#reward-grid").innerHTML = rewardCards(sum);
     }
-    const redeemed = eachRel(redeemedRows).flat().sort((a, b) => b.at - a.at).slice(0, 20);
+    const redeemed = eachShown(redeemedRows).flat().sort((a, b) => b.at - a.at).slice(0, 20);
     $("#redeem-history").innerHTML = redeemed.length ? redeemed.map((x) => x.html).join("") : `<li class="muted">Nothing redeemed yet.</li>`;
   }
 
@@ -799,11 +1024,14 @@
 
   function renderProgress() {
     const now = Date.now();
-    const sums = eachRel(() => C.summary(state, now));
+    const sums = eachShown(() => C.summary(state, now));
     const add = (f) => sums.reduce((n, x) => n + f(x), 0);
-    $("#progress-title").textContent = many() ? "Progress snapshot" : iAmOwner() ? `${personName(R().pup)}'s progress` : "Progress snapshot";
+    $("#progress-title").textContent = multi() ? "Progress snapshot" : iAmOwner() ? `${personName(R().pup)}'s progress` : "Progress snapshot";
     $("#stat-done").textContent = add((x) => x.completedTotal);
-    $("#stat-points").textContent = many() ? allRels().map((st, i) => `${sums[i].balance}`).join(" · ") : sums[0].balance;
+    // Several partners: the points you can spend, all relationships together (each person's own are on their line).
+    const mine = eachShown(() => (C.pointsPerson(state) === state.deviceId ? C.summary(state, now).balance : null)).filter((x) => x !== null);
+    $("#stat-points-label").textContent = multi() ? "Your points (all)" : "Points to spend";
+    $("#stat-points").textContent = multi() ? mine.reduce((a, b) => a + b, 0) : sums[0].balance;
     $("#stat-open").textContent = add((x) => x.open);
     const streak = Math.max(...sums.map((x) => x.streak.current)), best = Math.max(...sums.map((x) => x.streak.best));
     $("#stat-streak").textContent = streak;
@@ -819,7 +1047,7 @@
     $("#week-compare").textContent = `${add((x) => x.week.count)} completed and ${add((x) => x.week.points)} points in the last 7 days (the week before: ${add((x) => x.lastWeek.count)}).`;
     $("#month-summary").textContent = `This month so far: ${add((x) => x.month.count)} completed, ${add((x) => x.month.points)} points.`;
     // A badge counts when it was earned with anyone.
-    const sets = eachRel(() => C.badges(state, now, C.pointsPerson(state)));
+    const sets = eachShown(() => C.badges(state, now, C.pointsPerson(state)));
     const badges = sets[0].map((b, i) => ({ ...b, earned: sets.some((list) => list[i] && list[i].earned) }));
     $("#badge-grid").innerHTML = badges.map((b) =>
       `<div class="badge ${b.earned ? "earned" : ""}${b.goal ? " trophy" : ""}" aria-label="${esc(b.name)}: ${b.earned ? "earned" : "not yet"}. ${esc(b.hint)}"><span aria-hidden="true">${b.emoji}</span><strong>${esc(b.name)}</strong><small>${esc(b.hint)}</small></div>`).join("");
@@ -831,7 +1059,7 @@
   function renderActivity(now) {
     const keep = state.settings.activityKeep || "forever";
     $("#activity-keep").value = keep;
-    const acts = eachRel(() => C.recentActivity(state, now).slice(0, ACTIVITY_MAX).map((a) => ({ at: a.at,
+    const acts = eachShown(() => C.recentActivity(state, now).slice(0, ACTIVITY_MAX).map((a) => ({ at: a.at,
       html: `<li><span>${relChip()}<strong>${esc(memberName(a.by))}</strong> ${esc(ACTIVITY_VERBS[a.type] || a.type)} ${a.text ? `“${esc(a.text)}”` : ""}</span><span class="muted">${esc(fmtWhen(a.at))}</span></li>` }))).flat();
     acts.sort((a, b) => b.at - a.at);
     const list = $("#activity-list");
@@ -863,14 +1091,20 @@
   });
 
   function renderAll() {
+    if (focusId && !focusRel()) { focusId = ""; storageSet("pup_focus", ""); } // they were unlinked
+    const f = focusRel();
+    if (f) state = f; // what you add or change goes to the person shown
+    renderPeopleBar();
+    $("#focus-note").hidden = !f;
+    if (f) { $("#focus-text").textContent = `Showing only ${partnerNameOf(f)}'s things.`; $("#focus-note").style.setProperty("--pc", personColor(f.partner.deviceId)); }
     renderHeader(); renderRequests(); renderTasks(); renderRewards(); renderConnect(); renderAgreements(); renderProgress(); renderTogether();
+    renderNavBadges();
   }
 
   // ------------------------------------------------------------ tabs (WAI-ARIA tabs pattern)
 
   // Bottom bar: Tasks, Rewards, Check-in, Agreements, and More (Progress, Profile, Settings).
   const MORE_TABS = { history: ["📊", "Progress"], profile: ["🐾", "Profile"], settings: ["⚙️", "Settings"] };
-  let currentTab = "tasks";
   function selectTab(id, focus, scroll) {
     currentTab = id;
     $$("[data-tab]").forEach((t) => {
@@ -887,6 +1121,7 @@
     if (focus) { const b = $(`[data-tab="${id}"]`); if (b && !b.closest("[hidden]")) b.focus(); else $("#tab-more").focus(); }
     // The sections sit below the home card: bring the chosen one into view (Tasks shows the home card too).
     if (scroll) { if (id === "tasks") window.scrollTo(0, 0); else $("#" + id).scrollIntoView({ block: "start" }); }
+    renderPeopleBar();
     if (id === "settings") refreshSyncStatus();
     if (id === "connect") renderLetters();
     if (id === "agreements") renderReviewPlan();
@@ -1399,12 +1634,12 @@
   function renderConnect() {
     const now = Date.now();
     relPicker($("#note-form"), () => !!state.partner, { keep: true });
-    relPicker($("#checkin-form"), null, { keep: true, all: "Everyone", allFirst: true });
+    relPicker($("#checkin-form"), null, { keep: true, all: "Everyone", allFirst: !focusRel() });
     syncNoteForm();
     const me = state.deviceId;
     const strip = (days) => days.map((d) => `<span class="day-dot ${d.color || "none"}" title="${esc(d.date.toLocaleDateString([], { month: "short", day: "numeric" }))}: ${d.color ? COLOR_LABEL[d.color] : "no check-in"}"></span>`).join("");
     const summary = (days) => days.map((d) => `${d.date.toLocaleDateString([], { weekday: "short" })} ${d.color || "none"}`).join(", ");
-    const person = (id, last, days, rel) => `<article class="person"${rel !== undefined ? ` data-rel="${esc(rel)}"` : ""}>
+    const person = (id, last, days, rel) => `<article class="person"${rel !== undefined ? ` data-rel="${esc(rel)}" style="${pcStyle(id)}"` : ""}>
         <h4>${miniAvatar(id)}${esc(personName(id))}${id === me ? " (you)" : ""}</h4>
         <p class="person-last">${last ? `${checkinLine(last)} <span class="muted tiny">${esc(fmtWhen(last.at))}</span>` : `<span class="muted">No check-ins yet.</span>`}</p>
         <div class="day-strip" role="img" aria-label="Last 14 days: ${esc(summary(days))}">${strip(days)}</div>
@@ -1416,12 +1651,19 @@
       for (const h of histories) { const c = h[i] && h[i].color; if (c && (!color || COLOR_RANK[c] > COLOR_RANK[color])) color = c; }
       return { date: d.date, color };
     });
-    const people = [person(me, latestOwnCheckin(), myDays)].concat(eachRel(() => (state.partner
-      ? person(state.partner.deviceId, C.latestCheckin(state, state.partner.deviceId), C.checkinHistory(state, state.partner.deviceId, now, 14), relOf(state)) : "")));
-    $("#checkin-people").innerHTML = people.join("");
+    // Partners who checked in yellow or red come first.
+    const theirs = eachShown(() => {
+      if (!state.partner) return null;
+      const id = state.partner.deviceId, last = C.latestCheckin(state, id), alert = C.partnerAlert(state, now);
+      return { rank: alert ? (alert.color === "red" ? 0 : 1) : 2, at: last ? last.at : 0, html: person(id, last, C.checkinHistory(state, id, now, 14), relOf(state)) };
+    }).filter(Boolean).sort((a, b) => a.rank - b.rank || b.at - a.at);
+    // Many partners: the ones who need care and a few more, then "Show all".
+    const cut = !checkinAll && theirs.length > 5 ? Math.max(4, theirs.filter((x) => x.rank < 2).length) : theirs.length;
+    $("#checkin-people").innerHTML = [person(me, latestOwnCheckin(), myDays)].concat(theirs.slice(0, cut).map((x) => x.html)).join("")
+      + (theirs.length > 5 ? `<button type="button" class="link-button people-more" data-checkin-all>${checkinAll ? "Show fewer" : `Show all ${theirs.length}`}</button>` : "");
     // Check-ins: yours sent to several partners are one entry (the copies share an id).
     const seen = new Map();
-    eachRel(() => state.checkins.filter((c) => !c.deleted).forEach((c) => {
+    eachShown(() => state.checkins.filter((c) => !c.deleted).forEach((c) => {
       const key = c.by === me ? "me:" + c.id : relOf(state) + ":" + c.id;
       const e = seen.get(key) || { c, rels: [], st: state };
       e.rels.push(state);
@@ -1429,19 +1671,21 @@
     }));
     const recent = Array.from(seen.values()).sort((a, b) => b.c.at - a.c.at).slice(0, 20);
     $("#checkin-list").innerHTML = recent.length ? recent.map(({ c, rels, st }) => withRel(st, () => {
-      const to = many() && c.by === me ? ` <span class="rel-chip">to ${esc(andList(rels.map(partnerNameOf)))}</span>` : "";
+      const to = multi() && c.by === me ? ` <span class="rel-chip">to ${esc(rels.length > 3 ? `${rels.length} people` : andList(rels.map(partnerNameOf)))}</span>` : "";
       return tagRel(`<li><span>${esc(personName(c.by))}: ${checkinLine(c)}${to}</span><span class="muted">${esc(fmtWhen(c.at))}${c.by === me ? ` <button class="task-action delete" data-delete-checkin="${esc(c.id)}" aria-label="Remove this check-in">×</button>` : ""}</span></li>`);
     })).join("")
       : `<li class="muted">Check-ins show up here.</li>`;
     renderLetters();
     $("#notes-keep").value = state.settings.notesKeep || "forever";
-    const notes = eachRel(() => C.visibleNotes(state, now).map((n) => ({ at: n.at,
-      html: tagRel(`<li><span>${n.clicks ? `<span class="click-chip">🔔${n.clicks > 1 ? ` ×${n.clicks}` : ""}</span>` : `<span aria-hidden="true">${esc(n.emoji)}</span>`} ${n.clicks && !n.text ? "Click!" : esc(n.text)}<br><small class="muted">From ${esc(personName(n.by))}${n.by === me && many() && state.partner ? ` to ${esc(partnerNameOf(state))}` : ""}${n.points ? ` · +${n.points} pts` : ""}</small></span><span class="muted">${esc(fmtWhen(n.at))} <button class="task-action delete" data-delete-note="${esc(n.id)}" aria-label="Remove this note from this phone">×</button></span></li>`) }))).flat()
+    const notes = eachShown(() => C.visibleNotes(state, now).map((n) => ({ at: n.at,
+      html: tagRel(`<li><span>${n.clicks ? `<span class="click-chip">🔔${n.clicks > 1 ? ` ×${n.clicks}` : ""}</span>` : `<span aria-hidden="true">${esc(n.emoji)}</span>`} ${n.clicks && !n.text ? "Click!" : esc(n.text)}<br><small class="muted">${relDot()}From ${esc(personName(n.by))}${n.by === me && multi() && state.partner ? ` to ${esc(partnerNameOf(state))}` : ""}${n.points ? ` · +${n.points} pts` : ""}</small></span><span class="muted">${esc(fmtWhen(n.at))} <button class="task-action delete" data-delete-note="${esc(n.id)}" aria-label="Remove this note from this phone">×</button></span></li>`) }))).flat()
       .sort((a, b) => b.at - a.at).slice(0, 30);
     $("#note-list").innerHTML = notes.length ? notes.map((x) => x.html).join("")
       : `<li class="muted">No notes yet. A little praise goes a long way.</li>`;
   }
 
+  let checkinAll = false;
+  $("#checkin-people").addEventListener("click", (e) => { if (e.target.closest("[data-checkin-all]")) { checkinAll = !checkinAll; renderConnect(); } });
   /** A check-in went to these relationships: save, and tell those partners right away. */
   function afterCheckin(res, rels) {
     const ids = rels.filter((st) => st.partner).map(relOf);
@@ -1523,8 +1767,8 @@
   });
 
   $("#partner-alert-seen").addEventListener("click", () => {
-    const alert = alertRel && C.partnerAlert(alertRel, Date.now());
-    if (alert) storageSet("pup_alert_seen", alert.id);
+    const seen = Array.from(seenAlerts()).concat(unseenAlerts().map((x) => x.a.id));
+    storageSet("pup_alert_seen", JSON.stringify(seen.slice(-40)));
     renderPartnerAlert();
   });
 
@@ -1542,6 +1786,12 @@
   };
   let editingAgreementId = null;
 
+  /** Whether this agreement waits for you to agree to it or acknowledge it. */
+  function agreementNeedsMe(a, now) {
+    if (!state.partner) return false;
+    const st = C.agreementStatus(state, a, now), me = state.deviceId;
+    return C.SHARED_KINDS.includes(a.kind) ? st.waiting.includes(me) : a.createdBy !== me && !st.agreed.includes(me);
+  }
   function agreementCard(a, now) {
     const st = C.agreementStatus(state, a, now);
     const me = state.deviceId, partnerId = state.partner && state.partner.deviceId;
@@ -1571,8 +1821,8 @@
       buttons.push(`<button class="primary small" data-agree="${esc(a.id)}" data-yes="1">Acknowledge</button>`);
     }
     if (C.canEditAgreement(a, me)) buttons.push(`<button class="task-action" data-edit-agreement="${esc(a.id)}" aria-label="Edit ${esc(a.title)}">Edit</button>`);
-    return `<article class="agreement ${st.active ? "" : "inactive"}">
-      <h4>${esc(a.title)}</h4>
+    return `<article class="agreement ${st.active ? "" : "inactive"}${agreementNeedsMe(a, now) ? " needs-me" : ""}">
+      <h4>${esc(a.title)}${agreementNeedsMe(a, now) ? ` <span class="chip-need">Needs you</span>` : ""}</h4>
       ${a.details ? `<p class="agreement-details">${esc(a.details)}</p>` : ""}
       ${a.kind === "consequence" && a.points ? `<p class="task-meta">Costs ${a.points} pts when accepted</p>` : ""}
       ${a.kind === "deduction" ? `<p class="task-meta">Up to ${a.points} pts per deduction</p>` : ""}
@@ -1599,14 +1849,14 @@
       <h4>⚖️ ${esc(q.title)}</h4>
       ${q.details ? `<p class="agreement-details">${esc(q.details)}</p>` : ""}
       ${q.reason ? `<p class="agreement-details">Why: “${esc(q.reason)}”</p>` : ""}
-      <p class="task-meta">${head} · ${esc(fmtWhen(q.at))}${q.points ? ` · ${q.points} pts` : ""} · ${esc(Q_STATUS[q.status])}</p>
+      <p class="task-meta">${relDot()}${head} · ${esc(fmtWhen(q.at))}${q.points ? ` · ${q.points} pts` : ""} · ${esc(Q_STATUS[q.status])}</p>
       ${talk}
       <div class="task-actions">${buttons.join("")}</div>
     </article>`;
   }
 
   function renderConsequences(now) {
-    const rows = eachRel(() => {
+    const rows = eachShown(() => {
       const list = (state.consequences || []).filter((q) => !q.deleted);
       const open = list.filter((q) => q.status === "pending" || q.status === "accepted");
       const recent = list.filter((q) => !open.includes(q) && now - q.updatedAt < 14 * 86400000);
@@ -1622,7 +1872,9 @@
     renderConsequences(now);
     renderReviewPlan();
     if ($("#areview-dialog").open) renderAreview();
-    const live = eachRel(() => state.agreements.filter((a) => !a.deleted).map((a) => ({ kind: a.kind, html: tagRel(agreementCard(a, now)) }))).flat();
+    // What waits for your agreement comes first in each group.
+    const live = eachShown(() => state.agreements.filter((a) => !a.deleted).map((a) => ({ kind: a.kind, needs: agreementNeedsMe(a, now), html: tagRel(agreementCard(a, now)) }))).flat()
+      .sort((a, b) => b.needs - a.needs);
     $("#agreement-groups").innerHTML = live.length ? C.AGREEMENT_KINDS.map((k) => {
       const items = live.filter((a) => a.kind === k);
       return items.length ? `<div class="panel card"><h3>${esc(KIND_INFO[k].title)}</h3><div class="agreement-list">${items.map((a) => a.html).join("")}</div></div>` : "";
@@ -1862,7 +2114,7 @@
     $("#live-toggle").checked = !!s.live;
     $("#live-toggle").disabled = !isPaired && !s.live;
     $("#live-status").textContent = !isPaired ? "Pair with your partner at the top of Settings first."
-      : s.live ? `On. ${partnerNames()}'s clicks and updates arrive as notifications ${remoteInfo() && remoteInfo().on ? `on the same Wi-Fi, and over the internet ${(remoteInfo().lines || []).some((l) => l.connected) ? "within seconds through your relay computer" : "within a few minutes"}` : "while you're on the same Wi-Fi"}.` : "Off. Clicks and updates arrive when you open the app.";
+      : s.live ? `On. ${namesPossessive().replace(/^your/, "Your")} clicks and updates arrive as notifications ${remoteInfo() && remoteInfo().on ? `on the same Wi-Fi, and over the internet ${(remoteInfo().lines || []).some((l) => l.connected) ? "within seconds through your relay computer" : "within a few minutes"}` : "while you're on the same Wi-Fi"}.` : "Off. Clicks and updates arrive when you open the app.";
     $("#live-battery").hidden = !s.live;
     $("#live-battery-hint").hidden = !s.live;
     // Background checks (2.5.9): only matter with Live notifications off, and only reach anything through a relay.
@@ -2275,20 +2527,34 @@
     const hostId = one ? "peer-host" : `peer-host-${id}`;
     const r = remoteInfo();
     const how = r && r.on ? "whenever both phones have the app open, on the same Wi-Fi or over the internet" : "whenever both phones have the app open on the same Wi-Fi";
-    return `<article class="partner-card" data-rel="${esc(id)}">
-        <p>🤝 <strong>${esc(relLabel(st))}</strong> <span class="muted tiny">· paired ${esc(new Date(st.partner.pairedAt || ps.pairedAt || Date.now()).toLocaleDateString())}</span></p>
-        <p class="muted tiny"${ids("sync-msg")} role="status">${esc(msg)}</p>
+    const line = r && r.on && ps.remote ? (ps.remote.line === "online" ? " Connected through the relay ✓" : ps.remote.line === "mailbox" ? " Not connected now: changes wait at the relay." : "") : "";
+    const head = withRel(st, () => `${miniAvatar(id)}<div class="partner-name"><p><strong>${name}</strong> <span class="role-tag">${esc(roleTag(st))}</span></p>
+          <p class="muted tiny"${ids("sync-msg")} role="status">${esc(msg)}${esc(line)}</p></div>`);
+    return `<article class="partner-card" data-rel="${esc(id)}" style="${pcStyle(id)}">
+        <div class="partner-head">${head}</div>
         <div class="row wrap"><button class="primary small" data-sync-now${ids("sync-now")} ${busy ? "disabled" : ""}>${busy ? "Syncing…" : "Sync now"}</button>
-          <button class="danger-outline small" data-unpair${ids("unpair")}>Unlink</button></div>
-        <details class="join-box"><summary>Not syncing?</summary>
+          <button class="danger-outline small" data-unpair${ids("unpair")}>Unlink</button>
+          <button type="button" class="link-button peer-help-toggle" data-peer-help aria-expanded="${helpOpen.has(id)}">Not syncing?</button></div>
+        <div class="peer-help"${helpOpen.has(id) ? "" : " hidden"}>
+          <p class="muted tiny">Paired ${esc(new Date(st.partner.pairedAt || ps.pairedAt || Date.now()).toLocaleDateString())}.</p>
           <p class="muted tiny">Changes go across by themselves ${how}. The phones find each other automatically. If they don't, type ${name}'s address here: it's under "Not syncing?" on their phone.</p>
           <label for="${esc(hostId)}">${name}'s address on this Wi-Fi</label>
           <input id="${esc(hostId)}" class="peer-host" inputmode="decimal" autocomplete="off" placeholder="192.168.1.20" value="${esc(peerAddressText(ps))}">
           <p class="muted tiny">This phone's address: ${esc((syncStatus.addresses || []).join(", ") || "not on Wi-Fi")}</p>
-        </details>
+        </div>
       </article>`;
   }
 
+  const helpOpen = new Set(); // partner cards with "Not syncing?" open
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-peer-help]");
+    if (!b) return;
+    const card = b.closest("[data-rel]"), id = card && card.dataset.rel, box = card && card.querySelector(".peer-help");
+    if (!box) return;
+    box.hidden = !box.hidden;
+    b.setAttribute("aria-expanded", String(!box.hidden));
+    if (box.hidden) helpOpen.delete(id); else helpOpen.add(id);
+  });
   /** Pairing: one in progress, or the ways to start. */
   function pairFlowHtml(intro) {
     const nearby = nearbyHtml();
@@ -2425,6 +2691,7 @@
   }
 
   $("#pair-cta").addEventListener("click", () => { selectTab("settings", false, false); $("#pair-card").scrollIntoView({ block: "start" }); });
+  $("#status-pill").addEventListener("click", () => { selectTab("settings", false, false); $("#pair-card").scrollIntoView({ block: "start" }); });
 
   function startNearby() {
     const r = nativeJson("startNearby", deviceInfo());
@@ -2514,8 +2781,13 @@
           warn.push(`<button class="secondary small" id="remote-off">Only sync on the same Wi-Fi</button>`);
         }
       }
+      // Several partners: one line per connection state ("Sam, Kit & Rex: connected…"), not one per person.
+      const groups = new Map();
       for (const st of rels) {
-        const ps = peerStatus(st.partner.deviceId), pr = ps.remote || {}, name = esc(partnerNameOf(st));
+        const ps = peerStatus(st.partner.deviceId), pr = ps.remote || {};
+        const key = pr.line === "online" ? "online" : pr.line === "mailbox" ? "mailbox" : lineList.some((l) => l.connected) ? "unseen" : "";
+        if (rels.length > 1 && key) { if (!groups.has(key)) groups.set(key, []); groups.get(key).push(partnerNameOf(st)); continue; }
+        const name = esc(partnerNameOf(st));
         let line = "";
         if (pr.line === "online") line = `${name}: connected through the relay now ✓ Changes reach each other in seconds, even with the app closed.`;
         else if (pr.line === "mailbox") line = `${name}: not connected right now. Changes wait for ${name}'s phone at the relay computer.`;
@@ -2523,8 +2795,14 @@
         if (line && pr.lastRoute && ps.lastSync) line += ` Last synced over ${esc(ROUTE_LABEL[pr.lastRoute] || pr.lastRoute)}.`;
         if (line) lines.push(line);
       }
+      const GROUP_LINE = {
+        online: (n, many_) => `${n}: connected through the relay now ✓ Changes reach ${many_ ? "each of you" : "each other"} in seconds, even with the app closed.`,
+        mailbox: (n) => `${n}: not connected right now. Changes wait for them at the relay computer.`,
+        unseen: (n) => `${n}: not seen at the relay yet. Their phone needs this version and the same relay (it learns it at your next sync).`
+      };
+      for (const [key, names] of groups) lines.push(GROUP_LINE[key](esc(names.length > 4 ? `${names.slice(0, 3).join(", ")} & ${names.length - 3} more` : andList(names)), names.length > 1));
       if (r.test) lines.push("Test mode: Wi-Fi is skipped.");
-      const who = partnerNames();
+      const who = namesShort();
       if (!state.settings.live) warn.push(`<p class="remote-warn">⚠️ While Pup Tracker isn't on screen, ${esc(who)} can't reach this phone, so changes wait ${relays.length || lineList.length ? (state.settings.bgCheck !== false ? "at the relay computer until this phone's next background check (about every half hour) or until you open it" : "at the relay computer until you open it") : "until you both have it open"}. To stay in sync when you switch apps or lock the phone, turn on Live notifications.</p><button class="primary small" id="remote-live">Turn on Live notifications</button>`);
       else if (r.exactAlarms === false) warn.push(`<p class="remote-warn">⏰ Allow <strong>Alarms &amp; reminders</strong> for Pup Tracker, so a locked phone wakes up on time to check in with ${esc(who)}.</p><button class="secondary small" id="remote-alarms">Allow alarms</button>`);
     }
@@ -2629,7 +2907,7 @@
   /** Apart, a phone that isn't on screen only answers with Live notifications on: offer it once internet sync is on. */
   async function offerLive() {
     if (!native || state.settings.live || !paired()) return;
-    const name = partnerNames();
+    const name = namesShort();
     if (await ask("Stay in sync while apart?", `Right now your phones only sync while both have Pup Tracker open. With Live notifications on, this phone keeps answering ${name} when you switch apps or lock it: it checks in every few minutes. Android shows a small permanent notification for it, and it uses a little more battery. ${many() ? "They need" : `${name} needs`} it on too.`, "Turn it on")) turnOnLive();
   }
 
@@ -3087,13 +3365,15 @@
   }
 
   function renderRoutines() {
-    const cards = eachRel(() => C.routineBoard(state, Date.now()).map(routineCard)).flat();
-    const manage = allRels().some((st) => withRel(st, canManage));
+    // Several partners: your own routines first, then shared ones, then the ones you oversee.
+    const cards = eachShown(() => { const rank = iAmPup() || R().mode === "solo" ? 0 : iAmOwner() ? 2 : 1; return C.routineBoard(state, Date.now()).map((b) => ({ rank, html: routineCard(b) })); })
+      .flat().sort((a, b) => a.rank - b.rank).map((x) => x.html);
+    const manage = shownRels().some((st) => withRel(st, canManage));
     const panel = $("#routine-panel");
     panel.hidden = !cards.length && !manage;
     $("#add-routine-open").hidden = !manage;
     if (panel.hidden) return;
-    $("#routine-panel-title").textContent = !many() && iAmOwner() ? `${personName(R().pup)}'s routines` : "Routines";
+    $("#routine-panel-title").textContent = !multi() && iAmOwner() ? `${personName(R().pup)}'s routines` : "Routines";
     $("#routine-list").innerHTML = cards.length ? cards.join("")
       : `<p class="muted tiny">A checklist for each morning or evening, with a streak and bonus points${iAmOwner() ? ` for ${esc(personName(R().pup))}` : ""}.</p>`;
   }
@@ -3204,9 +3484,9 @@
   }
 
   function renderGoals() {
-    const goals = eachRel(() => (state.goals || []).filter((g) => !g.deleted).map((g) => ({ g, html: goalCard(g) }))).flat()
+    const goals = eachShown(() => (state.goals || []).filter((g) => !g.deleted).map((g) => ({ g, html: goalCard(g) }))).flat()
       .sort((a, b) => (C.goalFinished(a.g) - C.goalFinished(b.g)) || a.g.createdAt - b.g.createdAt);
-    const manage = allRels().some((st) => withRel(st, canManage));
+    const manage = shownRels().some((st) => withRel(st, canManage));
     $("#add-goal-open").hidden = !manage;
     $("#goal-list").innerHTML = goals.length ? goals.map((x) => x.html).join("")
       : `<p class="muted tiny">${manage ? "Something to work towards in stages, like a new ritual or skill. Each stage can earn points, and reaching the goal earns a trophy." : `Your ${esc(ownerWord().toLowerCase())} can set training goals here.`}</p>`;
@@ -3309,10 +3589,10 @@
     const now = Date.now();
     const me = state.deviceId;
     // Ready to open first, then still sealed, then the rest (newest first).
-    const list = eachRel(() => (state.letters || []).filter((l) => !l.deleted && (l.to === me || l.by === me))
+    const list = eachShown(() => (state.letters || []).filter((l) => !l.deleted && (l.to === me || l.by === me))
       .map((l) => ({ l, rank: l.to === me && !l.openedAt ? (C.letterReady(state, l, now) ? 0 : 1) : 2, html: letterCard(l, now) }))).flat();
     list.sort((a, b) => a.rank - b.rank || b.l.at - a.l.at);
-    $("#letter-intro").textContent = many() ? "Write one of your partners something that stays sealed until a date, or until a training goal is reached."
+    $("#letter-intro").textContent = multi() ? "Write one of your partners something that stays sealed until a date, or until a training goal is reached."
       : state.partner ? `Write ${personName(state.partner.deviceId)} something that stays sealed until a date, or until a training goal is reached.` : "Write something to your future self that stays sealed until a date, or until a training goal is reached.";
     $("#letter-list").innerHTML = list.slice(0, 40).map((x) => x.html).join("");
   }

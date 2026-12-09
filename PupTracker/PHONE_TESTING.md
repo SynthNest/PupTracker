@@ -332,6 +332,27 @@ Restart the relay first (stop-relay.ps1, then start-relay.ps1) so relay.log note
       pings more often on that network).
 - [ ] Settings → Battery → Pup Tracker after a normal day with Live on: note the percentage (compare with 2.5.13).
 
+## 4j. Several partners (2.6.0)
+With 3 or more partners (some you lead, some who lead you, one "we both lead"):
+- [ ] Header pill says "N PARTNERS" and fits; tapping it opens Settings at Your partners.
+- [ ] Home card: one line per person with their role and points; whoever checked in red/yellow or has things waiting
+      is on top. 🔔 on a line clicks that person (repeat taps show ×2, ×3). No more "Click myself (…)" rows.
+- [ ] Row of people under the home card: tap a name: the page says "Showing only X's things", every tab shows only
+      that person, and a new task / reward / note goes to them. Tap again or "Show everyone" to go back. The choice is
+      kept after closing the app.
+- [ ] A partner calls red while you're looking at someone else: the red banner still shows at the top.
+- [ ] Two partners check in (one yellow, then one red later or earlier): the banner shows the red one first and
+      mentions the other; "Seen all" clears both.
+- [ ] Tasks: "Yours to do" has only your tasks and shared ones; "Their tasks" has one folded group per person you lead
+      with counts (open, done today, to check, late); "＋ Task for X" opens the form with X picked.
+- [ ] Bottom tabs show a number when something waits for you (requests, proof to check, agreements, letters).
+- [ ] Rewards: one folded shelf per person with their points. Check-in: red/yellow people first, "Show all" past 5.
+- [ ] Agreements waiting for your OK say "Needs you" and are at the top.
+- [ ] Settings: one short card per partner (role, last sync, relay state, Sync now, Unlink); "Not syncing?" opens
+      the address box. The relay card says e.g. "A, B & C: connected through the relay now ✓" in one line.
+- [ ] Live notification text with many partners stays short ("N partners").
+- [ ] With only one partner, everything looks like 2.5.15 (no people row, no groups).
+
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).
 - [ ] Unzip `PupRelay-2.5.3-windows.zip` into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).

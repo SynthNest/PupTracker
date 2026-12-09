@@ -1828,3 +1828,68 @@ test("2.5.11: the widgets' task-name switch is kept, on unless turned off", () =
   assert.equal(back.settings.widgetNames, false);
   assert.ok(!C.validateData({ profile: s.profile, tasks: [], ledger: [], rewards: [], activity: [], settings: { ...s.settings, widgetNames: "yes" } }).ok);
 });
+
+// ------------------------------------------------------------ several partners: whose task, what waits for you (2.6.0)
+
+test("taskSide: a pup's tasks are theirs on the owner's phone and mine on the pup's; equals share; alone it's mine", () => {
+  const { owner, pup } = ownerPup();
+  const t = C.addTask(owner, task("Walk"), O("2026-03-01T10:00")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:01"));
+  assert.equal(C.taskSide(owner, t, "d-a"), "theirs");
+  assert.equal(C.taskSide(pup, pup.tasks.find((x) => x.id === t.id), "d-b"), "mine");
+  const { a } = linked();
+  const e = C.addTask(a, task("Dishes"), as("d-a", "2026-03-01T10:00")).task;
+  assert.equal(C.taskSide(a, e, "d-a"), "shared");
+  const solo = C.createState({ now: 1, deviceId: "d-s", empty: true });
+  assert.equal(C.taskSide(solo, addT(solo, {}), "d-s"), "mine");
+});
+
+test("todayCounts counts only the sides asked for", () => {
+  const { owner, pup } = ownerPup();
+  const t = C.addTask(owner, task("Walk"), O("2026-03-01T10:00")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:01"));
+  const now = at("2026-03-01T12:00");
+  assert.deepEqual(C.todayCounts(owner, now, "d-a", ["mine", "shared"]), { due: 0, done: 0 });
+  assert.deepEqual(C.todayCounts(owner, now, "d-a", ["theirs"]), { due: 1, done: 0 });
+  C.completeTask(pup, t.id, P("2026-03-01T11:00"));
+  assert.deepEqual(C.todayCounts(pup, now, "d-b", ["mine"]), { due: 1, done: 1 });
+  assert.deepEqual(C.todayCounts(pup, now, "d-b"), { due: 1, done: 1 });
+});
+
+test("attention lists what waits for this person: requests, proof, consequences, agreements, letters, late tasks, alerts", () => {
+  const { owner, pup } = ownerPup();
+  // The pup asks for something, hands in proof and checks in yellow; the owner sets a rule and seals a letter.
+  const proofTask = C.addTask(owner, { ...task("Photo"), proof: { photos: 1, voice: false } }, O("2026-03-01T10:00")).task;
+  const lateTask = C.addTask(owner, { ...task("Late one"), due: "2026-03-01T10:30" }, O("2026-03-01T10:00")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:01"));
+  assert.ok(C.sendRequest(pup, { kind: "permission", text: "May I?" }, P("2026-03-01T10:05")).ok);
+  assert.ok(C.submitProof(pup, proofTask.id, { photos: ["ph-abcdefgh1"] }, P("2026-03-01T10:06")).ok);
+  assert.ok(C.addCheckin(pup, { color: "yellow" }, P("2026-03-01T10:07")).ok);
+  assert.ok(C.saveAgreement(owner, null, { kind: "rule", title: "Bed by 11" }, O("2026-03-01T10:08")).ok);
+  const l = C.saveLetter(owner, null, { body: "Proud of you", opensAt: "2026-03-01T10:20" }, O("2026-03-01T10:09"));
+  assert.ok(l.ok);
+  syncBoth(owner, pup, at("2026-03-01T10:10"));
+  const now = at("2026-03-01T11:00");
+  const kinds = (list) => list.map((x) => x.kind);
+  const forOwner = C.attention(owner, "d-a", now);
+  assert.deepEqual(kinds(forOwner), ["alert", "request", "proof"], "the owner answers, checks, and sees the yellow first");
+  assert.equal(forOwner[0].color, "yellow");
+  assert.equal(forOwner[0].tab, "connect");
+  assert.ok(!forOwner.some((x) => x.kind === "late"), "the pup's late task isn't the owner's to do");
+  const forPup = C.attention(pup, "d-b", now);
+  assert.deepEqual(kinds(forPup), ["agreement", "letter", "late"], "the pup agrees, opens the letter, and does the late task");
+  assert.equal(forPup.find((x) => x.kind === "late").id, lateTask.id);
+  // Answered things drop off; the proof task isn't "late" while it waits to be checked.
+  C.respondAgreement(pup, forPup[0].id, true, P("2026-03-01T11:01"));
+  C.openLetter(pup, l.letter.id, P("2026-03-01T11:02"));
+  assert.deepEqual(kinds(C.attention(pup, "d-b", at("2026-03-01T11:03"))), ["late"]);
+  // A consequence given to the pup waits for them.
+  const a = C.saveAgreement(owner, null, { kind: "consequence", title: "Lines", points: 0 }, O("2026-03-01T11:04")).agreement;
+  syncBoth(owner, pup, at("2026-03-01T11:05"));
+  C.respondAgreement(pup, a.id, true, P("2026-03-01T11:06"));
+  C.addCheckin(pup, { color: "green" }, P("2026-03-01T11:06")); // never after a yellow
+  syncBoth(owner, pup, at("2026-03-01T11:07"));
+  assert.ok(C.giveConsequence(owner, a.id, {}, O("2026-03-01T11:08")).ok);
+  syncBoth(owner, pup, at("2026-03-01T11:09"));
+  assert.ok(kinds(C.attention(pup, "d-b", at("2026-03-01T11:10"))).includes("consequence"));
+});
