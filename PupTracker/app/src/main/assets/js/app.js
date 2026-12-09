@@ -538,7 +538,7 @@
   const ATT_WORDS = {
     request: (n) => `🙋 ${n} request${n > 1 ? "s" : ""}`, proof: (n) => `📸 ${n} to check`, consequence: (n) => `⚖️ ${n > 1 ? `${n} consequences` : "a consequence"} to answer`,
     agreement: (n) => `📜 ${n} agreement${n > 1 ? "s" : ""} to look at`, review: () => "🗓️ review due", letter: (n) => `💌 ${n > 1 ? `${n} letters` : "a letter"} to open`,
-    late: (n) => `⏰ ${n} late`
+    late: (n) => `⏰ ${n} late`, yellow: (n) => `💛 ${n} to decide`
   };
   /** "🙋 1 request · 📸 2 to check" (an alert is shown on its own). */
   function attentionText(list) {
@@ -735,7 +735,7 @@
       const more = list.length > 1 ? ` Also: ${andList(list.slice(1).map((x) => `${withRel(x.st, () => memberName(x.a.by))} (${x.a.color})`))}.` : "";
       $("#partner-alert-text").textContent = (alert.color === "red"
         ? `${who} called red ${fmtWhen(alert.at)}. Please stop and check in with them gently.${needs}${note}`
-        : `${who} checked in yellow ${fmtWhen(alert.at)}: time to slow down and check in.${needs}${note}`) + more;
+        : `${who} checked in yellow ${fmtWhen(alert.at)}: time to slow down and talk.${needs}${note}${C.yellowBoard(state, state.deviceId, Date.now()).decide.length ? " Then say which tasks still need doing (Tasks)." : ""}`) + more;
       $("#partner-alert-seen").textContent = list.length > 1 ? "Seen all" : "Seen";
     });
   }
@@ -778,6 +778,13 @@
         if (mayHandIn) lead = `<button class="task-proof-btn" data-handin="${esc(t.id)}" aria-label="Hand in proof: ${esc(t.title)}">📸</button>`;
       }
     }
+    // After a yellow check-in (2.10.3): still due, can wait, or not decided yet.
+    const ys = done ? "" : C.yellowStatus(state, t, Date.now());
+    if (ys) {
+      const decider = C.canDecideYellow(state, me, C.missTarget(state, t));
+      const txt = ys === "due" ? "Still due" : ys === "wait" ? "Can wait" : decider ? "Decide above" : `${partnerNameOf(state)} will decide after you talk`;
+      proofMeta = `<span class="chip-yellow">💛 ${esc(txt)}</span> ` + proofMeta;
+    }
     if (notYet) {
       lead = `<span class="task-lock" aria-hidden="true">🔒</span>`;
       proofMeta = `<span class="chip-soft">Opens ${esc(opensLabel(opens))}</span> ` + proofMeta;
@@ -800,6 +807,31 @@
         <button class="task-action delete" data-delete="${esc(t.id)}" aria-label="Delete ${esc(t.title)}">×</button>` : ""}
       </div>` : ""}
     </article>`);
+  }
+
+  /** After a partner's yellow check-in: their tasks to decide about, and ones the yellow excused (2.10.3). */
+  function renderYellowPanel() {
+    const now = Date.now();
+    const list = eachShown(() => {
+      const b = C.yellowBoard(state, state.deviceId, now);
+      const miss = (C.missedAgreement(state, now) || {}).points || 0;
+      const card = (x, review) => {
+        const t = x.task, who = memberName(x.checkin.by);
+        const why = x.checkin.note ? `: “${esc(x.checkin.note)}”` : "";
+        return { at: C.toMillis(t.due) || 0, html: tagRel(`<article class="agreement yellow-item">
+          <div>${relDot()}<strong>${esc(t.title)}</strong> <span class="muted tiny">${review ? "was due" : "due"} ${esc(fmtDue(t.due))} · ${t.points} pts</span></div>
+          <p class="agreement-details">${esc(who)} checked in yellow ${esc(fmtWhen(x.checkin.at))}${why}. ${review ? "It was excused. Should it still count?" : "Does it still need doing?"}</p>
+          <div class="task-actions">${review
+            ? `<button class="task-action" data-yellow-wait="${esc(t.id)}">💛 Let it go</button><button class="task-action accent" data-yellow-count="${esc(t.id)}">⏰ Count as missed${miss ? ` (−${miss})` : ""}</button>`
+            : `<button class="task-action" data-yellow-wait="${esc(t.id)}">💛 Can wait</button><button class="task-action accent" data-yellow-due="${esc(t.id)}">✅ Still due</button>`}</div>
+        </article>`) };
+      };
+      return b.decide.map((x) => card(x, false)).concat(b.review.map((x) => card(x, true)));
+    }).flat().sort((a, b) => a.at - b.at);
+    $("#yellow-panel").hidden = !list.length;
+    if (!list.length) return;
+    $("#yellow-panel-title").textContent = `💛 After a yellow check-in (${list.length})`;
+    $("#yellow-list").innerHTML = list.map((x) => x.html).join("");
   }
 
   /** Hand-ins waiting for this person to check, as cards above the task list. */
@@ -888,6 +920,7 @@
   document.addEventListener("click", (e) => { if (e.target.closest("[data-add-task-for]")) openTaskDialog(null); });
 
   function renderTasks() {
+    renderYellowPanel();
     renderProofPanel();
     renderRoutines();
     let { open, done, missed } = mergedTasks();
@@ -1026,7 +1059,7 @@
   }
 
   const ACTIVITY_VERBS = {
-    "task-added": "added", "task-missed": "missed", "task-forgiven": "forgave the missed task", "task-edited": "updated", "task-deleted": "removed", "task-completed": "completed",
+    "task-added": "added", "task-missed": "missed", "task-forgiven": "forgave the missed task", "task-still-due": "said this is still due:", "task-can-wait": "said this can wait:", "task-edited": "updated", "task-deleted": "removed", "task-completed": "completed",
     "task-reopened": "reopened", "reward-added": "added the reward", "reward-edited": "updated the reward",
     "reward-deleted": "removed the reward", "reward-redeemed": "enjoyed", "paused": "paused participation",
     "resumed": "resumed participation", "clicked": "clicked", "self-click": "clicked themselves", "paired": "paired with", "unpaired": "unlinked from",
@@ -1278,6 +1311,21 @@
   });
 
   document.addEventListener("click", async (e) => {
+    const yd = e.target.closest("[data-yellow-due],[data-yellow-wait],[data-yellow-count]");
+    if (yd) {
+      const id = yd.dataset.yellowDue || yd.dataset.yellowWait || yd.dataset.yellowCount, due = !yd.dataset.yellowWait;
+      const t = state.tasks.find((x) => x.id === id);
+      if (!t) return;
+      if (yd.dataset.yellowCount) {
+        const pts = (C.missedAgreement(state, Date.now()) || {}).points || 0;
+        if (!await ask(`Count "${t.title}" as missed?`, `${pts ? `Up to ${pts} points come off, as you both agreed, and` : "It"} it locks. Only if you've talked it through.`, "Count it")) return;
+      }
+      const r = C.decideYellow(state, id, due, ctx());
+      if (!r.ok) { toast(r.reason); return; }
+      save(); renderAll();
+      toast(r.missed ? `Counted as missed${r.points ? `: −${r.points} pts` : ""}` : due ? "Still due. They'll see it on the task 💛" : "It can wait 💛");
+      return;
+    }
     const hi = e.target.closest("[data-handin]");
     if (hi) { openHandIn(hi.dataset.handin); return; }
     const rv = e.target.closest("[data-review]");
@@ -2182,7 +2230,7 @@
 
   const KIND_INFO = {
     rule: { title: "Rules and protocols", hint: "Counts only when both of you agree. Either of you can withdraw at any time." },
-    missed: { title: "Missed tasks", hint: "A task that isn't done a minute after it's due is marked missed and locked, and this many points come off (0–50, never below zero). Only tasks due after you both agree count. Never while the pup is paused or after a yellow or red check-in. Either of you can withdraw at any time, and the owner can forgive a missed task." },
+    missed: { title: "Missed tasks", hint: "A task that isn't done a minute after it's due is marked missed and locked, and this many points come off (0–50, never below zero). Only tasks due after you both agree count. Never while the pup is paused or near a red check-in. Near a yellow one, the owner decides after you talk whether a task is still due (until then it's excused). Either of you can withdraw at any time, and the owner can forgive a missed task." },
     selfclick: { title: "Self-click price", hint: "What one self-click costs the pup (0–50 points). The pup can then click themselves from the home screen. Both of you agree, and either can withdraw." },
     deduction: { title: "Point deductions", hint: "How many points the owner may take off at once, without asking, for a broken rule. Only works while the pup agrees, and never while either of you is paused or after a yellow or red check-in. At most 3 a day." },
     consequence: { title: "Agreed consequences", hint: "Something you both agree, in advance, can follow a broken rule. Only usable when both of you agree to it. The person receiving it can always decline." },

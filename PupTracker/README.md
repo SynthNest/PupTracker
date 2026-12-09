@@ -111,7 +111,8 @@ server and no third-party service**.
 - **Missed tasks** (optional, agreed in Agreements → "Missed tasks", 0–50 points):
   - A task that isn't done a minute after it's due is marked **missed**: it's locked (it can't be ticked any more), the agreed points come off, and a repeating task moves on to its next time. A "missed" notification says so, even with the app closed.
   - Only tasks due after you both agreed count. Points never go below zero.
-  - Never while the pup is paused, or within a day of their yellow or red check-in: those tasks are excused and stay open.
+  - Never while the pup is paused, or within a day of their red check-in: those tasks are excused and stay open.
+  - **After a yellow check-in** (2.10.3) yellow means "slow down and talk": the owner (as equals, the partner) gets a 💛 card in Tasks for each of the pup's tasks due within a day of it, and after talking taps **Still due** or **Can wait**. Undecided tasks are excused, as before; an excused one stays on the card for a week with **Let it go** or **Count as missed** (the agreed points come off and it locks, unless it was done since). The pup sees 💛 "Still due", "Can wait" or "<owner> will decide after you talk" on the task, and a notification when the owner decides. A new yellow means a new talk: its tasks come back to decide. Red still excuses everything.
   - The owner can **Forgive** a missed task: the points come back, and it can still be done late. Either of you can withdraw the agreement at any time. On your own, you can agree with yourself.
   - A tick made in time on one phone wins over a "missed" recorded on the other before they synced.
 - **Proof for tasks** (optional, per task): when setting up a task, ask for up to 5 **photos** and/or a **voice recording**, e.g. photos of the tidied room, or saying daily affirmations.

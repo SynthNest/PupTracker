@@ -2364,3 +2364,31 @@ Existing tasks move only when edited and saved.
 **Verified:** Node 112 (6 new: clock-back lock, routine steps, request merge, forged points + clock flag, forged
 tasks/completions with honest copies still syncing; one old test updated), JVM 134, lint 0. Emulators (API 33): B's automatic time off → gold ⏰ banner on B and, after a sync, "Nebula's
 phone clock is set by hand…" on A; back on → gone on both. Not verified on phones: backup refusal UI, routine 🔒.
+
+## 61. v2.10.3 after a yellow check-in, the owner decides what's still due (2026-12-09)
+**Owner's decision** (from the 2.10.2 audit: a sub could check in yellow daily and never miss): yellow means "slow down
+and talk", not pause. The Dom gets the yellow and decides per task, after talking, whether it still needs finishing.
+Red is unchanged (pauses, excuses everything).
+
+**Core:**
+- Task fields `yellow` ("" | "due" | "wait") and `yellowAt` (validated, kept by `cleanTask`, dropped from a repeat's
+  next copy). Set only by `decideYellow` (owner in owner-pup mode; as equals, the other partner; never yourself).
+- `missExcused(state, who, missAt, now, task)`: paused → "paused"; red near → "called red"; a yellow near excuses
+  unless `task.yellow === "due"` and every near yellow is at or before `yellowAt` (so a new yellow re-opens the
+  question). Callers pass the task (processMissed, reminders' miss notice).
+- `yellowBoard(state, me, now)` → { decide, review }: only with a missed-tasks agreement; decide = undecided tasks of
+  the partner's due within a day of a yellow (deadline not passed); review = tasks a yellow excused (`l-exc-`, title
+  says yellow) in the last week and not decided since. `attention` kind "yellow" (💛 n to decide).
+- Counting an excused one: `decideYellow(…, true)` adds miss `l-mx-<task>` (agreed points, never below 0); `foldLedger`
+  lets an `l-mx-` miss count even though the task was excused (so it locks). A 2.10.2 phone ignores it (excuse wins)
+  until updated.
+- `yellowStatus(state, t, now)` for tags; `alertsFor` sends "💛 <name>: still due / this can wait" (`yd:`).
+
+**UI:** a 💛 panel above Requests in Tasks (Still due / Can wait; for excused ones Let it go / Count as missed with a
+confirm); 💛 chips on task rows; the yellow banner says to talk, then decide. Missed-agreement hint and activity
+verbs updated. Preview seed gives "Nox" a missed agreement.
+
+**Verified:** Node 113 (new: decide / review / count / pup can't decide / red not decidable), JVM and lint below.
+Desktop preview (375 px, real app.js/core.js): the panel with 4 cards for Nox; Still due → chip "💛 Still due";
+Count as missed → confirm → "−5 pts", task moved to Missed, panel 4 → 2; no new console errors. Not verified on
+phones (needs a missed-tasks agreement between two phones).

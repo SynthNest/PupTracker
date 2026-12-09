@@ -2302,3 +2302,42 @@ test("cheating: the owner's phone ignores made-up tasks and inflated completions
   assert.equal(owner.tasks.find((x) => x.id === t.id).points, 10, "the pup can't raise a task");
   assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 10 + 5, "the walk and the step, at their real points");
 });
+
+test("after a yellow check-in the owner decides: still due, can wait, or count an excused one as missed (2.10.3)", () => {
+  const { owner, pup } = missedSetup(); // the pup has 12 pts; a miss costs 5
+  const A = C.addTask(owner, { ...task("Walk"), due: "2026-03-01T20:00" }, O("2026-03-01T10:05")).task;
+  const B = C.addTask(owner, { ...task("Tidy"), due: "2026-03-01T21:00" }, O("2026-03-01T10:05")).task;
+  const D = C.addTask(owner, { ...task("Read"), due: "2026-03-01T16:00" }, O("2026-03-01T10:05")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:06"));
+  assert.ok(C.addCheckin(pup, { color: "yellow", mood: 3 }, P("2026-03-01T15:00")).ok);
+  syncBoth(owner, pup, at("2026-03-01T15:01"));
+  const board = C.yellowBoard(owner, "d-a", at("2026-03-01T15:02"));
+  assert.deepEqual(board.decide.map((x) => x.task.title), ["Read", "Walk", "Tidy"]);
+  assert.ok(C.attention(owner, "d-a", at("2026-03-01T15:02")).some((x) => x.kind === "yellow"));
+  assert.equal(C.yellowBoard(pup, "d-b", at("2026-03-01T15:02")).decide.length, 0, "the pup doesn't decide for themselves");
+  assert.equal(C.decideYellow(pup, A.id, false, P("2026-03-01T15:03")).ok, false);
+  assert.ok(C.decideYellow(owner, A.id, true, O("2026-03-01T15:30")).ok);
+  assert.ok(C.decideYellow(owner, B.id, false, O("2026-03-01T15:30")).ok);
+  syncBoth(owner, pup, at("2026-03-01T15:31"));
+  // "Read" wasn't decided in time: the yellow excuses it, and it waits for review.
+  C.processMissed(pup, P("2026-03-01T21:02"));
+  syncBoth(owner, pup, at("2026-03-01T21:03"));
+  const f = C.foldLedger(owner.ledger);
+  assert.ok(f.failed.has(A.id), "still due: missed");
+  assert.ok(!f.failed.has(B.id) && !f.failed.has(D.id), "can wait / not decided: excused");
+  const rev = C.yellowBoard(owner, "d-a", at("2026-03-01T21:04"));
+  assert.deepEqual(rev.decide.map((x) => x.task.title), []);
+  assert.deepEqual(rev.review.map((x) => x.task.title), ["Read"]);
+  const r = C.decideYellow(owner, D.id, true, O("2026-03-01T21:05"));
+  assert.ok(r.ok && r.missed);
+  syncBoth(owner, pup, at("2026-03-01T21:06"));
+  for (const s of [owner, pup]) assert.equal(C.foldLedger(s.ledger, "d-b").balance, 2, "12 − 5 − 5 on both phones");
+  assert.equal(C.completeTask(pup, D.id, P("2026-03-01T21:10")).reason, "missed", "locked once counted");
+  assert.equal(C.yellowBoard(owner, "d-a", at("2026-03-01T21:07")).review.length, 0);
+  // A red always excuses, and isn't for the owner to decide.
+  const E = C.addTask(owner, { ...task("Run"), due: "2026-03-02T12:00" }, O("2026-03-02T08:00")).task;
+  syncBoth(owner, pup, at("2026-03-02T08:01"));
+  C.addCheckin(pup, { color: "red", mood: 1 }, P("2026-03-02T09:00"));
+  syncBoth(owner, pup, at("2026-03-02T09:01"));
+  assert.ok(!C.yellowBoard(owner, "d-a", at("2026-03-02T09:02")).decide.some((x) => x.task.id === E.id));
+});

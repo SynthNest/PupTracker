@@ -560,3 +560,6 @@ button.status-pill.paused{color:var(--gold)}
 .board-row.away{opacity:.7}
 
 .clock-banner{background:#2f2733;border-color:#6b5a33;color:var(--gold)}
+.chip-yellow{display:inline-block;white-space:nowrap;font-size:10px;padding:1px 6px;border-radius:99px;background:#4a4220;color:#f5d97a}
+.yellow-panel{border-color:#6b5a33}
+.yellow-item .task-actions{gap:8px;flex-wrap:wrap}

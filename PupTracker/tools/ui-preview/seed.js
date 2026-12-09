@@ -73,6 +73,11 @@
     const color = i === 2 ? "yellow" : i === 6 ? "red" : "green";
     log("checkin", C.addCheckin(st, { color, mood: 3, needs: color === "green" ? [] : ["reassurance"], note: color === "green" ? "" : "Rough day", private: false }, by(pid, now - (i + 1) * 40 * M)));
     log("mycheckin", C.addCheckin(st, { color: "green", mood: 4, needs: [], note: "", private: false }, by(me, now - 8 * M)));
+    // A missed-tasks agreement with the one who checked in yellow (2.10.3: the yellow panel shows).
+    if (i === 2) {
+      const g = log("missed-agreement", C.saveAgreement(st, null, { kind: "missed", title: "Missed tasks", details: "", reviewOn: "", points: 5 }, by(me, now - 6 * H)));
+      if (g && g.ok) { C.respondAgreement(st, g.agreement.id, true, by(pid, now - 6 * H)); C.processMissed(st, by(me, now)); }
+    }
     // Notes and clicks.
     if (r.mode !== "owner-pup" || r.owner === pid) st.notes.push({ id: C.newId("n"), at: now - (i + 2) * 11 * M, by: pid, to: me, text: "", emoji: "🐾", points: 0, clicks: 2, updatedAt: now, updatedBy: pid, deleted: false });
     toMe(log("note", C.sendNote(st, { text: `Thinking of you — ${name}`, emoji: "💜" }, by(pid, now - (i + 1) * 23 * M))));

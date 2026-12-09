@@ -364,6 +364,15 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4v. After a yellow check-in (2.10.3)
+- [ ] With a missed-tasks agreement: the sub checks in yellow. The Dom's banner says to talk, then decide; Tasks shows
+      "💛 After a yellow check-in" with the sub's tasks due in the next day. The sub's tasks show "💛 <Dom> will decide".
+- [ ] Dom taps **Still due** on one and **Can wait** on another: the sub gets "💛 <Dom>: still due" / "this can wait",
+      and the tags change. Let the "still due" one pass its deadline: it's missed (points off). The other is excused.
+- [ ] A task nobody decided on passes its deadline: excused, and the Dom's card asks **Let it go** / **Count as missed**.
+      Count it: points come off on both phones and it locks.
+- [ ] The sub calls red instead: nothing to decide, everything is excused as before.
+
 ## 4u. First dates and fair play (2.10.2)
 - [ ] New weekly task on Fri only, due a Saturday: the toast says it starts the next Friday, and the list shows Friday.
       Edit the old "Walk outside of work" and save: it moves to its Friday.

@@ -515,7 +515,8 @@
       } else if (e.type === "miss") {
         handled.add(e.taskId);
         // Done in time (perhaps on the other phone), excused, or already missed: nothing happens.
-        if (done.has(e.taskId) || failed.has(e.taskId) || excused.has(e.taskId)) continue;
+        // A miss after a talk ("l-mx-", 2.10.3) counts even though a yellow excused it first.
+        if (done.has(e.taskId) || failed.has(e.taskId) || (excused.has(e.taskId) && !String(e.id).startsWith("l-mx-"))) continue;
         failed.set(e.taskId, e);
         if (mine(e)) adjusted += e.points;
       } else if (e.type === "excuse") {
@@ -696,7 +697,8 @@
   function addNextOccurrence(state, task, ctx) {
     const nd = nextDue(task, ctx.now);
     if (!nd || state.tasks.some((t) => !t.deleted && t.seriesId === task.seriesId && t.due === nd)) return null;
-    const next = { ...task, id: newId("t"), due: nd, repeat: { ...task.repeat, days: (task.repeat.days || []).slice() }, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
+    const { yellow, yellowAt, ...base } = task; // a decision after a yellow was about this copy only
+    const next = { ...base, id: newId("t"), due: nd, repeat: { ...task.repeat, days: (task.repeat.days || []).slice() }, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
     state.tasks.push(next);
     return next;
   }
@@ -722,12 +724,97 @@
     return r.mode === "solo" ? state.deviceId : null;
   }
 
-  /** A task due while its person is paused, or within a day of their yellow or red check-in, never counts as missed. */
-  function missExcused(state, who, missAt, now) {
+  /**
+   * A task due while its person is paused, or within a day of their red check-in, never counts as missed. Within a day
+   * of a yellow one it doesn't either, unless the owner (or, as equals, the partner) said it's still due after that
+   * yellow (2.10.3: yellow means "slow down and talk", the other person decides what still needs doing).
+   */
+  function missExcused(state, who, missAt, now, task) {
     const m = state.members && state.members[who];
     if (who === state.deviceId ? state.settings.paused : !!(m && m.paused)) return "paused";
-    const hard = (state.checkins || []).some((c) => !c.deleted && c.by === who && (c.color === "yellow" || c.color === "red") && c.at > missAt - 86400000 && c.at <= now);
-    return hard ? "checked in yellow or red" : "";
+    const near = nearCheckins(state, who, missAt, now);
+    if (near.some((c) => c.color === "red")) return "called red";
+    const decided = task && task.yellow === "due" ? (task.yellowAt || 0) : -1;
+    return near.some((c) => c.at > decided) ? "checked in yellow" : "";
+  }
+  /** Someone's yellow and red check-ins from a day before a deadline up to now. */
+  function nearCheckins(state, who, missAt, now) {
+    return (state.checkins || []).filter((c) => !c.deleted && c.by === who && (c.color === "yellow" || c.color === "red") && c.at > missAt - 86400000 && c.at <= now);
+  }
+
+  // ------------------------------------------------------------ after a yellow check-in (2.10.3)
+  const YELLOW_CHOICES = ["", "due", "wait"];
+  /** Who decides about tasks after `who`'s yellow: the owner, or as equals the other partner. Never yourself. */
+  function canDecideYellow(state, by, who) {
+    const r = roles(state);
+    if (r.mode === "owner-pup") return by === r.owner && who === r.pup;
+    return r.mode === "equal" && !!state.partner && by !== who && [state.deviceId, state.partner.deviceId].includes(by);
+  }
+  /**
+   * A task's state after its person's yellow check-in, for a tag: "due" (still due), "wait" (can wait), "pending" (the
+   * other person hasn't decided yet; excused until they do), or "".
+   */
+  function yellowStatus(state, t, now) {
+    if (!t || t.deleted || !state.partner || !missedAgreement(state, now)) return "";
+    const who = missTarget(state, t), missAt = toMillis(t.due) + MISS_GRACE_MS;
+    if (!who || !Number.isFinite(missAt)) return "";
+    const near = nearCheckins(state, who, missAt, now);
+    if (!near.length || near.some((c) => c.color === "red")) return "";
+    if (t.yellow && !near.some((c) => c.at > (t.yellowAt || 0))) return t.yellow;
+    const r = roles(state);
+    return r.mode === "solo" ? "" : "pending";
+  }
+
+  /**
+   * What waits for `me` to decide after a partner's yellow check-in (only with a missed-tasks agreement, since
+   * otherwise a miss costs nothing): `decide`, their tasks due within a day of it that aren't done yet; `review`,
+   * tasks a yellow already excused in the last week. Each: { task, checkin }.
+   */
+  function yellowBoard(state, me, now) {
+    const out = { decide: [], review: [] };
+    if (!state.partner || !missedAgreement(state, now)) return out;
+    const folded = foldLedger(state.ledger);
+    for (const t of state.tasks) {
+      if (t.deleted || folded.done.has(t.id) || folded.failed.has(t.id)) continue;
+      const who = missTarget(state, t);
+      if (!who || !canDecideYellow(state, me, who)) continue;
+      const missAt = toMillis(t.due) + MISS_GRACE_MS;
+      if (!Number.isFinite(missAt)) continue;
+      const exc = state.ledger.find((e) => e.id === "l-exc-" + t.id);
+      if (exc && (now - exc.at > 7 * 86400000 || !/yellow/.test(exc.title || ""))) continue;
+      if (!exc && (folded.handled.has(t.id) || missAt <= now)) continue;
+      const near = nearCheckins(state, who, missAt, exc ? exc.at : now);
+      if (near.some((c) => c.color === "red")) continue;
+      // Waiting for a decision: a yellow newer than the last one decided about (a new yellow, a new talk).
+      const fresh = near.filter((c) => !t.yellow || c.at > (t.yellowAt || 0));
+      if (!fresh.length) continue;
+      (exc ? out.review : out.decide).push({ task: t, checkin: fresh[fresh.length - 1] });
+    }
+    out.decide.sort((a, b) => toMillis(a.task.due) - toMillis(b.task.due));
+    out.review.sort((a, b) => toMillis(a.task.due) - toMillis(b.task.due));
+    return out;
+  }
+  /**
+   * The decision after a yellow: still due (the yellow doesn't excuse it; if it already did, it now counts as missed,
+   * with the agreed points, unless it was done since) or it can wait (excused, nothing more happens).
+   */
+  function decideYellow(state, taskId, due, ctx) {
+    const t = state.tasks.find((x) => x.id === taskId && !x.deleted);
+    if (!t) return { ok: false, reason: "That task is gone." };
+    const who = missTarget(state, t);
+    if (!who || !canDecideYellow(state, ctx.by, who)) return { ok: false, reason: "Only their owner decides this." };
+    t.yellow = due ? "due" : "wait"; t.yellowAt = ctx.now;
+    t.updatedAt = Math.max(ctx.now, t.updatedAt + 1); t.updatedBy = ctx.by;
+    let points = 0;
+    const folded = foldLedger(state.ledger);
+    const a = missedAgreement(state, ctx.now);
+    if (due && a && state.ledger.some((e) => e.id === "l-exc-" + t.id) && !folded.done.has(t.id) && !folded.failed.has(t.id)
+      && !state.ledger.some((e) => e.id === "l-mx-" + t.id)) {
+      points = Math.min(a.points, Math.max(0, foldLedger(state.ledger, who).balance));
+      state.ledger.push({ id: "l-mx-" + t.id, type: "miss", taskId: t.id, title: cleanText(`⏰ Missed (after talking): ${t.title}`, 140), points: points ? -points : 0, at: ctx.now, by: ctx.by, for: who, due: t.due });
+    }
+    addActivity(state, { at: ctx.now, by: ctx.by, type: due ? "task-still-due" : "task-can-wait", ref: t.id, text: t.title });
+    return { ok: true, missed: points > 0 || state.ledger.some((e) => e.id === "l-mx-" + t.id), points };
   }
 
   /**
@@ -752,7 +839,7 @@
       const who = missTarget(state, t);
       if (!who) continue;
       const at = toMillis(t.due) + MISS_GRACE_MS;
-      const why = missExcused(state, who, at, ctx.now);
+      const why = missExcused(state, who, at, ctx.now, t);
       if (why) {
         state.ledger.push({ id: "l-exc-" + t.id, type: "excuse", taskId: t.id, title: cleanText(`Excused (${why}): ${t.title}`, 140), points: 0, at, by: ctx.by, for: who, due: t.due });
         continue;
@@ -1347,7 +1434,7 @@
         });
       }
       // With a missed-task agreement: say so a minute after the deadline (the app records it when it next runs).
-      if (missed && u.who && dueMs >= since && !missExcused(state, u.who, dueMs + MISS_GRACE_MS, now) && !u.handedIn) {
+      if (missed && u.who && dueMs >= since && !missExcused(state, u.who, dueMs + MISS_GRACE_MS, now, state.tasks.find((t) => t.id === u.id)) && !u.handedIn) {
         const pts = missed.points * (u.count || 1);
         out.push({
           id: `${u.id}_miss`, task: u.id, kind: "missed", at: dueMs + MISS_GRACE_MS,
@@ -1514,7 +1601,7 @@
     return { due: due.length, done: due.filter((t) => folded.done.has(t.id)).length };
   }
 
-  const ATTENTION_TAB = { alert: "connect", request: "tasks", proof: "tasks", consequence: "agreements", agreement: "agreements", review: "agreements", letter: "connect", late: "tasks" };
+  const ATTENTION_TAB = { alert: "connect", request: "tasks", proof: "tasks", consequence: "agreements", agreement: "agreements", review: "agreements", letter: "connect", late: "tasks", yellow: "tasks" };
   /**
    * What in one relationship waits for `me` to act, most urgent first: the partner's yellow or red check-in, requests
    * to answer, proof to check, a consequence to accept or decline, agreements to agree to or acknowledge, agreements
@@ -1540,6 +1627,8 @@
     for (const a of agreementsToReview(state, me, now)) if (!asked.has(a.id)) add("review", a.id, a.updatedAt);
     for (const l of state.letters || []) if (!l.deleted && l.to === me && l.by !== me && !l.openedAt && letterReady(state, l, now)) add("letter", l.id, l.at);
     const folded = foldLedger(state.ledger);
+    const yb = yellowBoard(state, me, now);
+    for (const x of yb.decide.concat(yb.review)) add("yellow", x.task.id, x.checkin.at);
     const late = state.tasks.filter((t) => !t.deleted && !folded.done.has(t.id) && !folded.failed.has(t.id)
       && taskSide(state, t, me) !== "theirs" && toMillis(t.due) < now && !pendingSubmission(state, t.id));
     for (const t of late) add("late", t.id, toMillis(t.due));
@@ -1828,12 +1917,17 @@
     }
     for (const e of state.ledger || []) {
       if (e.type === "miss" && e.by === me && now - e.at < 86400000) {
-        const title = String(e.title || "").replace(/^⏰ Missed:\s*/, "");
+        const title = String(e.title || "").replace(/^⏰ Missed( \(after talking\))?:\s*/, "");
         const pts = e.points ? ` (−${Math.abs(e.points)} pts)` : "";
         if (forOf(e) === toId) add("x:" + e.id, e.at, "missed", "⏰ A task was missed", title + pts);
         else if (forOf(e) === me) add("x:" + e.id, e.at, "missed", `⏰ ${name} missed a task`, title + pts);
       }
       if (e.id.startsWith("l-d-") && e.by === me && forOf(e) === toId) add("d:" + e.id, e.at, "deduction", `➖ ${name} took ${Math.abs(e.points)} pts`, String(e.title || "").replace(/^➖\s*/, ""));
+    }
+    // After their yellow check-in: what I said about their tasks (2.10.3).
+    for (const t of state.tasks) {
+      if (t.deleted || !t.yellow || t.updatedBy !== me || now - (t.yellowAt || 0) > 86400000 || missTarget(state, t) !== toId) continue;
+      add(`yd:${t.id}:${t.yellowAt}`, t.yellowAt, "note", t.yellow === "due" ? `💛 ${name}: still due` : `💛 ${name}: this can wait`, t.title);
     }
     for (const x of state.submissions || []) {
       if (x.deleted) continue;
@@ -3037,6 +3131,8 @@
     if (typeof t.deleted !== "boolean") fail(errors, `${path}.deleted`, "must be true/false");
     if (t.assignee !== undefined && (typeof t.assignee !== "string" || (t.assignee && !ID_RE.test(t.assignee)))) fail(errors, `${path}.assignee`, "invalid");
     if (t.routineId !== undefined && (typeof t.routineId !== "string" || !ID_RE.test(t.routineId))) fail(errors, `${path}.routineId`, "invalid");
+    if (t.yellow !== undefined && !YELLOW_CHOICES.includes(t.yellow)) fail(errors, `${path}.yellow`, "unsupported value");
+    if (t.yellowAt !== undefined && (!Number.isFinite(t.yellowAt) || t.yellowAt < 0)) fail(errors, `${path}.yellowAt`, "invalid timestamp");
     return v.value;
   }
 
@@ -3064,7 +3160,7 @@
 
   function cleanTask(t) {
     const v = validateTaskInput(t, { strict: true }).value;
-    return { id: t.id, ...v, ...(t.assignee ? { assignee: t.assignee } : {}), ...(t.routineId ? { routineId: t.routineId } : {}), seriesId: t.seriesId, createdAt: t.createdAt, updatedAt: t.updatedAt, updatedBy: t.updatedBy, deleted: t.deleted };
+    return { id: t.id, ...v, ...(t.assignee ? { assignee: t.assignee } : {}), ...(t.routineId ? { routineId: t.routineId } : {}), ...(t.yellow ? { yellow: t.yellow, yellowAt: t.yellowAt || 0 } : {}), seriesId: t.seriesId, createdAt: t.createdAt, updatedAt: t.updatedAt, updatedBy: t.updatedBy, deleted: t.deleted };
   }
 
   function validateLedgerEntry(e, path, errors) {
@@ -3904,6 +4000,7 @@
     validateData, migrateV1, parseBackup, serializeBackup, applyData, loadState, serializeState,
     BOOK_FORMAT, BOOK_BACKUP_FORMAT, MAX_PARTNERS, relKey, newBook, bookStates, serializeBook, loadBook, addRel, removeRel, shareProfile, serializeBookBackup,
     syncPayload, mergeShared, validateSyncPayload, applyMerge, applyNativeActions,
+    yellowBoard, decideYellow, canDecideYellow, yellowStatus,
     STREAK_BONUS, validateRoutineInput, saveRoutine, deleteRoutine, findRoutine, syncRoutineTasks, routineStreak, processRoutines, routineBoard, routinePerson, daysOff,
     REVIEW_MONTHS, defaultReviewPlan, setReviewPlan, lastReviewed, agreementsToReview, nextReviewAt, keepAgreement,
     validateGoalInput, saveGoal, deleteGoal, findGoal, goalFinished, canMarkGoal, markStage, undoStage,
