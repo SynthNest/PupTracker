@@ -2555,6 +2555,54 @@
     b.setAttribute("aria-expanded", String(!box.hidden));
     if (box.hidden) helpOpen.delete(id); else helpOpen.add(id);
   });
+  // ----------------------------------------------------------------- remote control of your own relay (2.6.1)
+  function renderRelayAdmin() {
+    const relay = callNative("relayAdminRelay");
+    const known = typeof relay === "string" && relay !== "";
+    $("#relay-admin").hidden = relay === undefined; // no bridge (a browser preview)
+    $("#relay-admin-setup").hidden = known;
+    $("#relay-admin-ready").hidden = !known;
+    $("#relay-admin-intro").hidden = known;
+  }
+  function relayAdminSays(text) { $("#relay-admin-msg").textContent = text; }
+  function relayStatusText(j) {
+    let st;
+    try { st = JSON.parse(j); } catch (e) { return "The relay answered."; }
+    if (st.restarting) return "Restarting. Phones reconnect by themselves within a minute or so. Tap Check on it in a moment to see it's back.";
+    const up = Number(st.upMs) || 0, h = Math.floor(up / 3600000), m = Math.floor(up / 60000) % 60;
+    const ran = h >= 48 ? `${Math.floor(h / 24)} days` : h ? `${h} h ${m} min` : `${m} min`;
+    return [`✓ Relay ${st.version || "?"} running for ${ran}.`,
+      `${st.lines || 0} phone line${st.lines === 1 ? "" : "s"} open, ${st.kept || 0} letter${st.kept === 1 ? "" : "s"} waiting for phones that are away.`,
+      st.update ? `It hands out app ${st.update}.` : "",
+      st.canRestart ? "" : "It can't restart itself (started another way)."].filter(Boolean).join(" ");
+  }
+  function onRelayAdmin(d) {
+    $("#relay-admin-save").disabled = $("#relay-admin-status").disabled = $("#relay-admin-restart").disabled = false;
+    if (!d.ok) { relayAdminSays(d.error || "That didn't work."); return; }
+    if (d.command === "save") $("#relay-admin-code").value = "";
+    renderRelayAdmin();
+    relayAdminSays((d.command === "save" ? "Code saved. " : "") + relayStatusText(d.status));
+  }
+  $("#relay-admin-save").addEventListener("click", () => {
+    const code = $("#relay-admin-code").value.trim();
+    if (!code) { relayAdminSays("Type the code from admin-code.txt first."); return; }
+    $("#relay-admin-save").disabled = true;
+    relayAdminSays("Checking the code with the relay…");
+    callNative("relayAdminSave", "", code);
+  });
+  $("#relay-admin-status").addEventListener("click", () => {
+    $("#relay-admin-status").disabled = true;
+    relayAdminSays("Asking the relay…");
+    callNative("relayAdmin", "status");
+  });
+  $("#relay-admin-restart").addEventListener("click", async () => {
+    if (!(await ask("Restart the relay?", "Everyone using it loses the connection for a few seconds; phones reconnect by themselves and letters waiting there are kept. Useful after updating the relay or if it seems stuck.", "Restart"))) return;
+    $("#relay-admin-restart").disabled = true;
+    relayAdminSays("Asking the relay to restart…");
+    callNative("relayAdmin", "restart");
+  });
+  $("#relay-admin-forget").addEventListener("click", () => { callNative("relayAdminForget"); relayAdminSays("Code forgotten on this phone."); renderRelayAdmin(); });
+
   /** Pairing: one in progress, or the ways to start. */
   function pairFlowHtml(intro) {
     const nearby = nearbyHtml();
@@ -2870,7 +2918,7 @@
       const g = $("#relay-guide"), open = g.hidden;
       g.hidden = !open;
       $("#relay-guide-toggle").setAttribute("aria-expanded", String(open));
-      if (open) $("#remote-relay").focus();
+      if (open) { renderRelayAdmin(); $("#remote-relay").focus(); }
     } else if (id === "remote-on") {
       setRemote(true);
     } else if (id === "remote-off") {
@@ -4117,6 +4165,9 @@
         break;
       case "relayCheck":
         onRelayCheck(data);
+        break;
+      case "relayAdmin":
+        onRelayAdmin(data);
         break;
       case "lineChanged":
         refreshSyncStatus();

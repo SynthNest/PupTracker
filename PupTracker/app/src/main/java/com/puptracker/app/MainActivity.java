@@ -780,6 +780,13 @@ public class MainActivity extends Activity {
         /** Ask each relay whether it's there; answers arrive as "relayCheck" events. */
         @JavascriptInterface public void checkRelays() { if (trusted()) lanSync.checkRelays(); }
 
+        /** Remote control of the relay this person runs (2.6.1): answers arrive as "relayAdmin" events. */
+        @JavascriptInterface public void relayAdminSave(String relay, String code) { if (trusted()) lanSync.relayAdminSave(relay, code); }
+        @JavascriptInterface public void relayAdmin(String command) { if (trusted()) lanSync.relayAdmin(command); }
+        @JavascriptInterface public void relayAdminForget() { if (trusted()) lanSync.relayAdminForget(); }
+        /** The relay this phone has the remote-control code for, or "". */
+        @JavascriptInterface public String relayAdminRelay() { return trusted() ? lanSync.relayAdminRelay() : ""; }
+
         @JavascriptInterface public String remoteCode(String peer) { return trusted() ? lanSync.connectionCode(peer) : ""; }
 
         /** { peer } when it was one of the partners' codes, else { error }. */

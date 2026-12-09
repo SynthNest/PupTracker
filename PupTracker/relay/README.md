@@ -58,20 +58,45 @@ Windows (PowerShell), from this folder:
 powershell -ExecutionPolicy Bypass -File start-relay.ps1
 ```
 
-It starts in the background, keeps running after the window closes, and logs to `relay.log` here. `stop-relay.ps1`
-stops it. Any computer with Java can also run it directly: `java src/com/puptracker/relay/PupRelay.java` (add
+It starts in the background, keeps running after the window closes, and logs to `relay.log` here (past 5 MB the
+log becomes `relay.log.1`, so it never grows without end; if Java itself can't start, `relay-start.log` says why).
+`stop-relay.ps1` stops it. Any computer with Java can also run it directly: `java src/com/puptracker/relay/PupRelay.java` (add
 `--port 12345` for another port and `--data some-folder` for where letters wait; Ctrl+C stops it). After updating the
 app to a new version, restart the relay too (stop, then start), so it runs the matching code.
 
 **Connection details in the log (2.5.15).** `start-relay.ps1` runs the relay with `--verbose`, so `relay.log` also
 notes each phone's always-on line: when it opened and from which address, which inboxes it claimed (first 8 hex digits
 only), each letter (handed over now, or kept), and when and why a line was dropped ("phone closed it", "closed by the
-relay", "silent 600 s", "SocketException: Connection reset", ...). That's what shows whether a phone was really
+relay", "silent 600 s", "SocketException: Connection reset", ...). Addresses are cut short (2.6.1): `73.35.x.x`, or the
+first three parts of an IPv6 address, enough to tell Wi-Fi from mobile data but not to point at anyone's home. That's what shows whether a phone was really
 connected when a partner's letter came. `start-relay.ps1 -Quiet` leaves the details out (plain `java ... PupRelay.java`
 does too, unless given `--verbose`). Nothing secret is logged: inboxes are random-looking hashes, letters stay sealed.
 
 Check it from a phone **on mobile data** (not your home Wi-Fi): open `http://[your IPv6 address]:48400/` (or
 `http://your.public.ipv4:48400/`) in the phone's browser. "Relay is running." means phones can reach it (the page deliberately doesn't say what it's for).
+
+## Remote control from your phone (2.6.1)
+Whoever runs the relay can check on it and restart it from the app, for example after updating the relay's code or if
+it seems stuck, without being at the computer.
+
+1. Start the relay with `start-relay.ps1` (2.6.1 or newer). The first start makes **`admin-code.txt`** next to it with a
+   16-character remote-control code. Keep it to yourself (don't send it in a chat); anyone with it can restart the relay
+   (though not read anything, since letters stay sealed).
+2. In the app: Settings → Stay in sync when apart → Set up or test a relay computer → **Run this relay yourself?** Type
+   the code and tap Save. The app checks it with the relay and keeps only a key made from it, locked with the phone's
+   Keystore.
+3. **Check on it** shows the relay's version, how long it has been running, how many phones are connected, how many
+   letters wait, and which app version it hands out. **Restart relay** restarts it: `start-relay.ps1` runs again (it
+   waits for the old relay to stop, then starts the relay with whatever code is in this folder now). Phones lose the
+   connection for a few seconds and reconnect by themselves; waiting letters are kept.
+
+Security: the code never crosses the network. The relay sends a fresh random challenge, the phone answers with an HMAC
+of it made with the code, and the relay signs its answer the same way, so nobody in between can send commands, replay
+an old one or fake the answer. After 5 wrong codes from one address (or 20 in all) in an hour, the relay stops taking
+remote control until the hour is over, so guessing gets nowhere (the code has 80 bits). The only commands are "status"
+and "restart"; the restart runs `start-relay.ps1` from this folder and nothing the phone sends. To change the code,
+delete `admin-code.txt` and restart the relay; phones with the old code then need the new one. A relay started without
+`--admin` (plain `java ... PupRelay.java`, or PupRelay.exe for now) has remote control off.
 
 ## Invite links (2.5.3)
 `http://<relay>/open#puptracker://join?i=…` makes a pairing invite tappable in any messenger. The relay serves a tiny
@@ -94,7 +119,8 @@ folder (`-UpdatesDir` for another folder). Only `latest.json` and `PupTracker-*.
 size, SHA-256, version and signing key before it lets Android ask the person. Restart the relay after updating it.
 
 ## What the relay can and can't see
-- It sees the phones' IP addresses, when they meet and how much they send. It never sees the pairing key or anything
+- It sees the phones' IP addresses, when they meet and how much they send (connections aren't TLS-wrapped, so whoever
+  carries the traffic, like an ISP, sees that much too: who talks to the relay, when and how much, never what). It never sees the pairing key or anything
   inside the sync. It can't change what the phones send without the change being caught.
 - Each pair meets under a token made from its pairing key (an HMAC, which can't be turned back into the key). Someone
   who copied the token could at most take a phone's place at the relay for one meeting; the key check that follows
@@ -109,14 +135,20 @@ size, SHA-256, version and signing key before it lets Android ask the person. Re
   key, and the relay checks it (against a hash the receiving phone registered) before reading the rest. A wrong pass
   closes the connection. The registered inboxes are kept in `mailbox/inboxes.txt` (hashes only), so letters can still
   wait for a phone after the relay restarts.
-- Limits keep strangers from tying it up: 45 seconds to wait for a partner, 2 minutes of silence or 30 minutes or
+- Limits keep strangers from tying it up. Since 2.6.1 "per address" means per IPv4 address or per IPv6 /64 network (a
+  home or a phone gets a whole /64 of addresses, so counting single IPv6 addresses let one person get around every
+  limit): 45 seconds to wait for a partner, 2 minutes of silence or 30 minutes or
   512 MB per joined pair, 400 connections in all and 40 per address, 300 always-on connections, 60 letters a minute
   per connection, 9 MB per letter, 512 MB of waiting letters in all and 64 MB from any one address, 60 new connections
 a minute and 10 always-on connections per address, 64 new inboxes an hour per address, 96 MB of letters being read at
 once, and 30 seconds for a new connection to say whose it is. Besides the
-  letters it keeps nothing on disk except a short log line each time it joins two phones (no addresses).
+  letters it keeps on disk only `relay.log` (at most about 10 MB with `relay.log.1`; addresses cut short) and
+  `admin-code.txt`.
 
 ## Keeping the computer safe
+- Start it from a **normal** PowerShell window, not "Run as administrator". It doesn't need administrator rights, and
+  a program that takes connections from the internet is safer without them. (A relay started as administrator can also
+  only be stopped from an administrator window.)
 - The relay is plain Java with no libraries, reads everything with fixed size limits, and never runs or saves anything
   it receives except sealed letters (which it can't open).
 - Windows asks to let Java through the firewall the first time. That rule lets **every** Java program on the computer
@@ -128,7 +160,8 @@ once, and 30 seconds for a new connection to say whose it is. Besides the
   ```
 
   (Use the path of your own java.exe; the router's port forward should also be only TCP 48400.)
-- After updating the app, restart the relay (stop-relay.ps1, then start-relay.ps1) so it runs the matching code.
+- After updating the app, restart the relay (stop-relay.ps1, then start-relay.ps1, or Restart relay in the app) so it
+  runs the matching code.
 
 ## Limits
 - The computer has to be on. If it's off, the phones fall back to the other ways (Wi-Fi, direct internet).

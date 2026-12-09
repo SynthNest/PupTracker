@@ -311,6 +311,13 @@
           <div class="row"><input id="remote-relay" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="203.0.113.7:48400"><button class="secondary small" id="remote-relay-save">Save</button></div>
           <div class="row wrap"><button class="secondary small" id="remote-relay-check">Check relay</button></div>
           <p class="muted tiny" id="remote-relay-msg" role="status"></p>
+          <div class="relay-admin" id="relay-admin">
+            <h4>Run this relay yourself?</h4>
+            <p class="muted tiny" id="relay-admin-intro">Check on it and restart it from here. Type its remote-control code once: it's in <strong>admin-code.txt</strong> next to start-relay.ps1 on the relay computer. Keep the code to yourself; only a phone with it can restart the relay.</p>
+            <div class="row" id="relay-admin-setup"><input id="relay-admin-code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH-JKLM-NPQR" aria-label="Remote-control code"><button class="secondary small" id="relay-admin-save">Save</button></div>
+            <div class="row wrap" id="relay-admin-ready" hidden><button class="secondary small" id="relay-admin-status">Check on it</button><button class="danger-outline small" id="relay-admin-restart">Restart relay</button><button type="button" class="link-button" id="relay-admin-forget">Forget code</button></div>
+            <p class="muted tiny" id="relay-admin-msg" role="status"></p>
+          </div>
         </div>
       </div>
       <div class="panel card">

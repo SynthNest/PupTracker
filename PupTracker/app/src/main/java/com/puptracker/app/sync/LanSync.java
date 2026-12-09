@@ -1873,6 +1873,75 @@ public final class LanSync {
         });
     }
 
+    // ----------------------------------------------------------------- remote control of your own relay (2.6.1)
+
+    /** The relay this phone has the remote-control code for, or "" (the code itself is kept only as a wrapped key). */
+    public String relayAdminRelay() {
+        SharedPreferences p = prefs();
+        return p.getString("adminKey", null) != null ? p.getString("adminRelay", "") : "";
+    }
+
+    public void relayAdminForget() { prefs().edit().remove("adminRelay").remove("adminKey").apply(); }
+
+    /**
+     * Saves the remote-control code for a relay (one of this phone's, "" = the first), after checking it with the relay.
+     * Reports "relayAdmin" { ok, command: "save", relay, status | error }.
+     */
+    public void relayAdminSave(String relayText, String codeText) {
+        final String code = RelayAdmin.normalizeCode(codeText);
+        List<String> mine = myRelays();
+        String r = relayText == null || relayText.trim().isEmpty() ? (mine.isEmpty() ? null : mine.get(0)) : RemoteLink.relayAddress(relayText.trim());
+        if (r == null) { emit("relayAdmin", "ok", "false", "command", "save", "error", "Save the relay's address first."); return; }
+        if (code == null) { emit("relayAdmin", "ok", "false", "command", "save", "error", "That isn't a remote-control code: it has 16 letters and numbers, like ABCD-EFGH-JKLM-NPQR."); return; }
+        final String relay = r;
+        final byte[] key = RelayAdmin.key(code);
+        handlers.execute(() -> {
+            String[] got = askRelay(relay, key, RelayAdmin.STATUS);
+            if (got[0] == null) { emit("relayAdmin", "ok", "false", "command", "save", "relay", relay, "error", got[1]); return; }
+            String wrapped = wrap(key);
+            if (wrapped == null) { emit("relayAdmin", "ok", "false", "command", "save", "relay", relay, "error", "Couldn't keep the code safely on this phone."); return; }
+            prefs().edit().putString("adminRelay", relay).putString("adminKey", wrapped).apply();
+            emit("relayAdmin", "ok", "true", "command", "save", "relay", relay, "status", got[0]);
+        });
+    }
+
+    /** "status" or "restart" on the relay this phone has the code for. Reports "relayAdmin" { ok, command, relay, status | error }. */
+    public void relayAdmin(final String command) {
+        final byte c = "restart".equals(command) ? RelayAdmin.RESTART : RelayAdmin.STATUS;
+        final String name = c == RelayAdmin.RESTART ? "restart" : "status";
+        final String relay = relayAdminRelay();
+        final byte[] key = unwrap(prefs().getString("adminKey", null));
+        if (relay.isEmpty() || key == null) { emit("relayAdmin", "ok", "false", "command", name, "error", "Type the relay's remote-control code first."); return; }
+        handlers.execute(() -> {
+            String[] got = askRelay(relay, key, c);
+            if (got[0] == null) emit("relayAdmin", "ok", "false", "command", name, "relay", relay, "error", got[1]);
+            else emit("relayAdmin", "ok", "true", "command", name, "relay", relay, "status", got[0]);
+        });
+    }
+
+    /** {answer, null} or {null, what to tell the person}. */
+    private String[] askRelay(String relay, byte[] key, byte command) {
+        List<InetSocketAddress> ts = relayTargets(Collections.singletonList(relay));
+        if (ts.isEmpty()) return new String[]{null, "Couldn't look up " + relay + "."};
+        String err = null;
+        for (InetSocketAddress t : ts) {
+            try {
+                return new String[]{RelayAdmin.ask(t, key, command, 8000), null};
+            } catch (RelayAdmin.Refused e) {
+                switch (e.reason) {
+                    case RelayAdmin.OFF: return new String[]{null, "Remote control isn't turned on at that relay. Start it with the newest start-relay.ps1 (2.6.1 or newer)."};
+                    case RelayAdmin.LOCKED: return new String[]{null, "Too many wrong codes were tried on that relay, so it isn't taking remote control right now. Try again in an hour."};
+                    case RelayAdmin.WRONG: return new String[]{null, "That code isn't right for this relay. It's in admin-code.txt, next to start-relay.ps1 on the relay computer."};
+                    case RelayAdmin.CANT: return new String[]{null, "This relay was started in a way that can't restart itself. Restart it on the computer (stop-relay.ps1, then start-relay.ps1)."};
+                    default: return new String[]{null, "The relay didn't understand. Update the relay to the newest version."};
+                }
+            } catch (IOException e) {
+                if (err == null) err = "No answer from " + relay + " about remote control. Is the relay running, and is it 2.6.1 or newer?";
+            }
+        }
+        return new String[]{null, err};
+    }
+
     /** The partner's internet addresses at this pairing's UDP port, if the partner speaks UDP (2.3 and newer). */
     private List<InetSocketAddress> udpTargets(RemoteLink.Info peer, int port) {
         List<InetSocketAddress> out = new ArrayList<>();
@@ -3433,14 +3502,18 @@ public final class LanSync {
     }
 
     private byte[] loadKey(String peer) {
-        String s = peerPrefs(peer).getString("key", null);
+        byte[] k = unwrap(peerPrefs(peer).getString("key", null));
+        return k != null && k.length == SyncCrypto.KEY_BYTES ? k : null;
+    }
+
+    /** Undoes {@link #wrap}; null if it can't. */
+    private byte[] unwrap(String s) {
         if (s == null || s.indexOf(':') < 0) return null;
         try {
             String[] parts = s.split(":", 2);
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.DECRYPT_MODE, wrappingKey(), new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
-            byte[] k = c.doFinal(Base64.decode(parts[1], Base64.NO_WRAP));
-            return k.length == SyncCrypto.KEY_BYTES ? k : null;
+            return c.doFinal(Base64.decode(parts[1], Base64.NO_WRAP));
         } catch (Exception e) { return null; }
     }
 }
