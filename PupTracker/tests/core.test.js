@@ -971,7 +971,7 @@ test("requests: the pup asks, the owner approves or declines; rewards spend the 
   assert.equal(pup.ledger.find((e) => e.type === "redeem").for, "d-b");
 });
 
-test("a reward approved on one phone but withdrawn on the other gives the points back", () => {
+test("a reward approved on one phone but withdrawn on the other: the approval stands (2.10.2)", () => {
   const { owner, pup } = ownerPup();
   C.sendNote(owner, { text: "Good pup", points: 20 }, O("2026-03-01T10:01"));
   syncBoth(owner, pup, at("2026-03-01T10:02"));
@@ -981,9 +981,11 @@ test("a reward approved on one phone but withdrawn on the other gives the points
   C.withdrawRequest(pup, rq.id, P("2026-03-01T10:06"));
   syncBoth(owner, pup, at("2026-03-01T10:07"));
   syncBoth(owner, pup, at("2026-03-01T10:08"));
+  // 2.10.2: the owner's answer stands (a withdrawal on a phone that hadn't synced can't take the reward back for free).
+  const cost = owner.rewards.find((r) => r.id === "r-starter-playlist").cost;
   for (const s of [owner, pup]) {
-    assert.equal(s.requests[0].status, "withdrawn");
-    assert.equal(C.foldLedger(s.ledger, "d-b").balance, 20);
+    assert.equal(s.requests[0].status, "approved");
+    assert.equal(C.foldLedger(s.ledger, "d-b").balance, 20 - cost);
   }
   assert.deepEqual(owner.ledger, pup.ledger);
 });
@@ -2198,4 +2200,105 @@ test("a repeating task's next copy waits for its day (2.10.1)", () => {
   const dn = C.completeTask(s, d.id, ctx("2026-03-03T07:00")).next;
   assert.equal(dn.due, "2026-03-03T08:00");
   assert.ok(C.completeTask(s, dn.id, ctx("2026-03-03T07:30")).ok);
+});
+
+test("a repeating task's first date is a day it repeats on (2.10.2)", () => {
+  const s = C.createState({ now: at("2026-03-02T08:00"), deviceId: DEV, empty: true });
+  // 2026-03-07 is a Saturday; weekly on Fridays starts on Friday the 13th.
+  const w = C.addTask(s, { title: "Walk", due: "2026-03-07T18:00", points: 10, note: "", repeat: { freq: "weekly", days: [5] } }, ctx("2026-03-02T08:00")).task;
+  assert.equal(w.due, "2026-03-13T18:00");
+  assert.equal(w.repeat.start, "2026-03-13");
+  assert.equal(C.nextDue(w, at("2026-03-13T19:00")), "2026-03-20T18:00");
+  const wd = C.addTask(s, { title: "Desk", due: "2026-03-08T09:00", points: 5, note: "", repeat: { freq: "weekdays" } }, ctx("2026-03-02T08:00")).task;
+  assert.equal(wd.due, "2026-03-09T09:00", "Sunday moves to Monday");
+  const ok = C.addTask(s, { title: "Same", due: "2026-03-06T09:00", points: 5, note: "", repeat: { freq: "weekly", days: [1, 5] } }, ctx("2026-03-02T08:00")).task;
+  assert.equal(ok.due, "2026-03-06T09:00", "already on a chosen day");
+  assert.equal(C.addTask(s, { title: "Daily", due: "2026-03-07T09:00", points: 5, note: "", repeat: { freq: "daily" } }, ctx("2026-03-02T08:00")).task.due, "2026-03-07T09:00");
+  // Editing moves it too; loading or syncing never does.
+  assert.equal(C.updateTask(s, ok.id, { title: "Same", due: "2026-03-07T09:00", points: 5, note: "", repeat: { freq: "weekly", days: [1, 5] } }, ctx("2026-03-02T08:10")).task.due, "2026-03-09T09:00");
+  const raw = { ...w, due: "2026-03-07T18:00" };
+  const st = C.createState({ now: at("2026-03-02T08:00"), deviceId: DEV, empty: true }); st.tasks.push(raw);
+  assert.equal(C.validateData(JSON.parse(C.serializeState(st))).data.tasks[0].due, "2026-03-07T18:00");
+});
+
+test("cheating: a missed task stays locked when the clock is set back; only a real tap's time counts (2.10.2)", () => {
+  const { owner, pup } = missedSetup();
+  const t = C.addTask(owner, task("Walk"), O("2026-03-01T10:05")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:06"));
+  C.processMissed(owner, O("2026-03-01T20:02"));
+  syncBoth(owner, pup, at("2026-03-01T20:03"));
+  assert.equal(C.completeTask(pup, t.id, P("2026-03-01T19:30")).reason, "missed", "clock set back: still locked");
+  assert.ok(C.completeTask(pup, t.id, { ...P("2026-03-01T19:59"), tapped: true }).ok, "a Done tapped before the deadline still counts");
+});
+
+test("cheating: routine steps open on their own day (2.10.2)", () => {
+  const { owner, pup } = ownerPup();
+  C.saveRoutine(owner, null, ROUTINE(), O("2026-03-01T07:00"));
+  C.syncRoutineTasks(owner, O("2026-03-01T07:00"));
+  syncBoth(owner, pup, at("2026-03-01T07:01"));
+  const tomorrow = stepsOn(pup, "2026-03-02").find((s) => !C.needsProof(s));
+  assert.ok(tomorrow, "tomorrow's steps are set out");
+  assert.equal(C.completeTask(pup, tomorrow.id, P("2026-03-01T08:00")).reason, "not-yet");
+  assert.ok(C.completeTask(pup, tomorrow.id, P("2026-03-02T08:00")).ok);
+});
+
+test("cheating: an approved reward request can't be withdrawn on an offline phone for a refund (2.10.2)", () => {
+  const { owner, pup } = ownerPup();
+  C.sendNote(owner, { text: "Earned", points: 50 }, O("2026-03-01T09:00"));
+  syncBoth(owner, pup, at("2026-03-01T09:01"));
+  const rw = owner.rewards.find((r) => !r.deleted && r.cost <= 50);
+  const q = C.sendRequest(pup, { kind: "reward", rewardId: rw.id }, P("2026-03-01T09:02")).request;
+  syncBoth(owner, pup, at("2026-03-01T09:03"));
+  assert.ok(C.answerRequest(owner, q.id, true, {}, O("2026-03-01T09:04")).ok);
+  assert.ok(C.withdrawRequest(pup, q.id, P("2026-03-01T09:10")).ok, "the pup's phone hadn't synced yet");
+  syncBoth(owner, pup, at("2026-03-01T09:11"));
+  for (const s of [owner, pup]) {
+    assert.equal(s.requests.find((x) => x.id === q.id).status, "approved");
+    assert.equal(C.summary(s, at("2026-03-01T09:12")).balance, 50 - rw.cost);
+  }
+});
+
+test("cheating: the owner's phone ignores points a pup's phone gave itself; honest bonuses still count (2.10.2)", () => {
+  const { owner, pup } = ownerPup();
+  C.saveRoutine(owner, null, ROUTINE(), O("2026-03-01T07:00"));
+  syncBoth(owner, pup, at("2026-03-01T07:01"));
+  const r = owner.routines[0];
+  // Forged: a plain bonus, a forgive, a refund of nothing, a huge streak bonus. Honest: a streak bonus.
+  pup.ledger.push({ id: "l-fake1", type: "adjust", points: 500, at: at("2026-03-01T08:00"), by: "d-b", for: "d-b", title: "free" });
+  pup.ledger.push({ id: "l-fg-fake", type: "forgive", taskId: "t-x", points: 100, at: at("2026-03-01T08:00"), by: "d-b", for: "d-b", title: "Forgiven" });
+  pup.ledger.push({ id: "l-qr-nothing", type: "adjust", points: 80, at: at("2026-03-01T08:00"), by: "d-b", for: "d-b", title: "↩️" });
+  pup.ledger.push({ id: `l-rb-${r.id.slice(3)}-20260301-7`, type: "adjust", points: 9999, at: at("2026-03-01T08:00"), by: "d-b", for: "d-b", title: "🔥" });
+  pup.ledger.push({ id: `l-rb-${r.id.slice(3)}-20260222-7`, type: "adjust", points: 10, at: at("2026-03-01T08:00"), by: "d-b", for: "d-b", title: "🔥 7 days" });
+  syncBoth(owner, pup, at("2026-03-01T08:01"));
+  assert.equal(C.summary(owner, at("2026-03-01T08:02")).balance, 10, "only the real streak bonus");
+  // The pup's clock setting reaches the owner.
+  pup.settings.clockManual = true;
+  syncBoth(owner, pup, at("2026-03-09T08:03")); // after the test pair's own last update
+  assert.equal(owner.members["d-b"].clockManual, true);
+});
+
+test("cheating: the owner's phone ignores made-up tasks and inflated completions; honest copies sync (2.10.2)", () => {
+  const { owner, pup } = ownerPup();
+  owner.partner.pairedAt = at("2026-03-01T09:00"); pup.partner.pairedAt = at("2026-03-01T09:00");
+  const t = C.addTask(owner, { ...task("Walk"), points: 10, repeat: { freq: "daily", interval: 1 } }, O("2026-03-01T09:05")).task;
+  C.saveRoutine(owner, null, ROUTINE(), O("2026-03-01T09:05"));
+  C.syncRoutineTasks(owner, O("2026-03-01T09:05"));
+  syncBoth(owner, pup, at("2026-03-01T09:06"));
+  // Honest: the pup ticks the task (its next copy is made on the pup's phone) and a routine step.
+  const done = C.completeTask(pup, t.id, P("2026-03-01T10:00"));
+  assert.ok(done.ok && done.next);
+  const step = stepsOn(pup, "2026-03-01").find((s) => !C.needsProof(s));
+  assert.ok(C.completeTask(pup, step.id, P("2026-03-01T08:30")).ok);
+  // Forged: a task out of nowhere, a completion of it, a raised task, an inflated completion.
+  pup.tasks.push({ ...t, id: "t-fake", seriesId: "s-fake", points: 100, updatedBy: "d-b", createdAt: at("2026-03-01T10:01"), updatedAt: at("2026-03-01T10:01") });
+  pup.ledger.push({ id: "l-fake-c", type: "complete", taskId: "t-fake", title: "x", points: 100, at: at("2026-03-01T10:02"), by: "d-b", for: "d-b" });
+  const nx = pup.tasks.find((x) => x.id === done.next.id);
+  Object.assign(nx, { points: 100, proof: null });
+  const raised = pup.tasks.find((x) => x.id === t.id); Object.assign(raised, { points: 90, updatedAt: at("2026-03-01T10:03"), updatedBy: "d-b" });
+  pup.ledger.find((e) => e.type === "complete" && e.taskId === step.id).points = 99;
+  syncBoth(owner, pup, at("2026-03-01T10:05"));
+  assert.ok(!owner.tasks.some((x) => x.id === "t-fake"), "no made-up task");
+  assert.equal(owner.tasks.find((x) => x.id === done.next.id).points, 10, "the next copy is worth what the series is");
+  assert.equal(owner.tasks.find((x) => x.id === t.id).points, 10, "the pup can't raise a task");
+  assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 10 + 5, "the walk and the step, at their real points");
 });

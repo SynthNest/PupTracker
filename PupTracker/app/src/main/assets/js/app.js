@@ -1117,10 +1117,30 @@
     settingsChanged(e.target.value === "off" ? "Activity won't be kept" : "Saved");
   });
 
+  /** Partners whose phone clock is set by hand (2.10.2): times on what they tick could be made up. */
+  function renderClockBanner() {
+    const names = allRels().filter((st) => st.partner && (st.members[st.partner.deviceId] || {}).clockManual).map(partnerNameOf);
+    const mine = state.settings.clockManual === true;
+    $("#clock-banner").hidden = !names.length && !mine;
+    $("#clock-banner-text").textContent = names.length
+      ? `${andList(names)}'s phone clock is set by hand, so the times on what they tick may not be real. Ask them to turn on automatic time.`
+      : "This phone's clock is set by hand. Your partners are told. Turn on automatic date and time in Android settings.";
+  }
+  /** Read whether this phone sets its time automatically, and share it with partners if that changed. */
+  function checkClock() {
+    const auto = callNative("clockIsAutomatic");
+    if (auto === undefined) return; // an older Android side, or a browser
+    const manual = auto === false || auto === "0" || auto === 0;
+    let changed = false;
+    for (const st of allRels()) if ((st.settings.clockManual === true) !== manual) { st.settings.clockManual = manual; changed = true; }
+    if (changed) { save(); if (paired()) queueAutoSync(true); }
+  }
+
   function renderAll() {
     if (focusId && !focusRel()) { focusId = ""; storageSet("pup_focus", ""); } // they were unlinked
     const f = focusRel();
     if (f) state = f; // what you add or change goes to the person shown
+    renderClockBanner();
     renderPeopleBar();
     $("#focus-note").hidden = !f;
     if (f) { $("#focus-text").textContent = `Showing only ${partnerNameOf(f)}'s things.`; $("#focus-note").style.setProperty("--pc", personColor(f.partner.deviceId)); }
@@ -1250,7 +1270,8 @@
       return;
     }
     if (!editingTaskId && taskFromRequestId) { C.answerRequest(state, taskFromRequestId, true, {}, ctx()); }
-    toast(editingTaskId ? "Task updated" : taskFromRequestId ? "Added from the request 🐾" : "New task added 🐾");
+    const moved = res.task && res.task.due !== input.due ? ` · starts ${fmtDue(res.task.due)}, the first day it repeats on` : "";
+    toast((editingTaskId ? "Task updated" : taskFromRequestId ? "Added from the request 🐾" : "New task added 🐾") + moved);
     editingTaskId = null; taskFromRequestId = null;
     $("#task-dialog").close();
     save(); renderAll();
@@ -2710,10 +2731,14 @@
     if (f) importText(await f.text());
   });
 
+  /** A sub can't restore a backup into a relationship their owner leads (2.10.2): an edited file could add points. */
+  function mayImportInto(st) { const r = C.roles(st); return !(st.partner && r.mode === "owner-pup" && r.pup === st.deviceId); }
+  const OWNER_KEEPS = "What you share with your owner comes back from their phone when you sync, so a backup can't be restored into it.";
   async function importText(text) {
     let obj = null;
     try { obj = JSON.parse(text); } catch (e) { obj = null; }
     if (obj && obj.format === C.BOOK_BACKUP_FORMAT) { importBook(obj); return; }
+    if (!mayImportInto(state)) { await ask("Your owner keeps this safe", OWNER_KEEPS, "OK", { alertOnly: true }); return; }
     const res = C.parseBackup(text, ctx());
     if (!res.ok) {
       await ask("Couldn't import that file", "Nothing was changed. " + res.errors.slice(0, 3).join(" · "), "OK", { alertOnly: true });
@@ -2733,12 +2758,16 @@
     const order = Array.isArray(obj.order) ? obj.order : [];
     for (const id of order) {
       const st = book.rels[id], part = obj.rels && obj.rels[id];
-      if (!st || !part) continue;
+      if (!st || !part || !mayImportInto(st)) continue; // a relationship you're the sub in comes back from your owner
       const res = C.parseBackup(JSON.stringify(part), ctx());
       if (res.ok) found.push({ st, data: res.data });
     }
     if (!found.length && !paired() && obj.solo) { const res = C.parseBackup(JSON.stringify(obj.solo), ctx()); if (res.ok) found.push({ st: book.solo, data: res.data }); }
-    if (!found.length) { await ask("Nothing to import", "That backup is from relationships this phone doesn't have. Pair with those partners first.", "OK", { alertOnly: true }); return; }
+    if (!found.length) {
+      const blocked = order.some((id) => book.rels[id] && !mayImportInto(book.rels[id]));
+      await ask(blocked ? "Your owner keeps this safe" : "Nothing to import", blocked ? OWNER_KEEPS : "That backup is from relationships this phone doesn't have. Pair with those partners first.", "OK", { alertOnly: true });
+      return;
+    }
     const names = andList(found.map((x) => partnerNameOf(x.st) || "you"));
     if (!await ask("Import this backup?", `It replaces what you share with ${names}.`, "Import", { danger: true })) return;
     for (const x of found) { C.applyData(x.st, x.data, Date.now()); if (x.st.partner) dirty.add(relOf(x.st)); }
@@ -2750,7 +2779,8 @@
     const msg = paired() ? `All tasks, points and rewards on this phone go back to the demo set. Shared tasks will come back from ${many() ? "your partners" : "your partner"} on the next sync.` : "All tasks, points, rewards and settings on this phone go back to the demo set. This can't be undone unless you have a backup.";
     if (!await ask("Reset to demo data?", msg, "Reset", { danger: true })) return;
     const reset = (old) => {
-      const fresh = C.createState({ now: Date.now(), deviceId: old.deviceId });
+      // Paired: no demo tasks (2.10.2), they'd sync to the partner as new tasks with points.
+      const fresh = C.createState({ now: Date.now(), deviceId: old.deviceId, empty: !!old.partner });
       fresh.partner = old.partner; fresh.members = { ...old.members, ...fresh.members };
       if (old.partner && !C.roleLock(fresh)) fresh.profile.role = old.profile.role; // your role with each partner stays
       C.settleRoles(fresh, Date.now()); // a reset keeps the locked roles
@@ -4348,7 +4378,7 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
       if (!st) { told.push("That task is gone."); continue; }
       withRel(st, () => {
         const t = state.tasks.find((x) => x.id === a.taskId && !x.deleted);
-        const res = C.completeTask(state, a.taskId, { now: widgetAt(a), by: state.deviceId });
+        const res = C.completeTask(state, a.taskId, { now: widgetAt(a), by: state.deviceId, tapped: true });
         if (res.ok) {
           told.push(`✓ ${state.settings.widgetNames !== false ? t.title : "Done"}${res.points ? ` +${res.points} pts` : ""}`);
           if (st.partner) send.add(relOf(st));
@@ -4576,6 +4606,7 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
         checkCopiedInvite();
         break;
       case "resume":
+        checkClock();
         takeInbox(); setTimeout(takeShared, 300);
         applyPendingActions(); applyWidgetActions(); takeOpenRequest(); checkMissed(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync(true); fetchProofMedia(false);
         resumeUpdates(); setTimeout(autoCheckUpdates, 3000);
@@ -4725,6 +4756,7 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
   applyWidgetActions();
   takeOpenRequest();
   checkMissed();
+  checkClock();
   renderAll();
   save({ noSync: true });
   pruneProofMedia();

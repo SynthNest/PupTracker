@@ -570,6 +570,12 @@ public class MainActivity extends Activity {
 
         // --- home-screen widgets (2.5.11)
         @JavascriptInterface public boolean isHeadless() { return false; }
+
+        /** Whether the phone takes its time from the network (2.10.2): a clock set by hand is shown to partners. */
+        @JavascriptInterface public boolean clockIsAutomatic() {
+            if (!trusted()) return true;
+            return android.provider.Settings.Global.getInt(getContentResolver(), android.provider.Settings.Global.AUTO_TIME, 1) != 0;
+        }
         @JavascriptInterface public void setWidgetData(String json) {
             if (trusted() && json != null && json.length() <= 100_000) Widgets.setData(MainActivity.this, json);
         }

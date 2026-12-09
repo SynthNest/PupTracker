@@ -558,3 +558,5 @@ button.status-pill.paused{color:var(--gold)}
 .board-pts{flex:none;text-align:right;font-weight:800;font-size:18px;color:var(--gold)}
 .board-pts small{display:block;font-size:10px;font-weight:600;color:var(--muted)}
 .board-row.away{opacity:.7}
+
+.clock-banner{background:#2f2733;border-color:#6b5a33;color:var(--gold)}
