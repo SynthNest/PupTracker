@@ -317,6 +317,12 @@
             <div class="row" id="relay-admin-setup"><input id="relay-admin-code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH-JKLM-NPQR" aria-label="Remote-control code"><button class="secondary small" id="relay-admin-save">Save</button></div>
             <div class="row wrap" id="relay-admin-ready" hidden><button class="secondary small" id="relay-admin-status">Check on it</button><button class="danger-outline small" id="relay-admin-restart">Restart relay</button><button type="button" class="link-button" id="relay-admin-forget">Forget code</button></div>
             <p class="muted tiny" id="relay-admin-msg" role="status"></p>
+            <div class="relay-lock" id="relay-lock" hidden>
+              <p class="relay-lock-state" id="relay-lock-state"></p>
+              <p class="muted tiny" id="relay-lock-seen"></p>
+              <div class="row wrap"><button class="secondary small" id="relay-lock-toggle"></button><button class="secondary small" id="relay-lock-copy">Share address with key</button></div>
+              <p class="muted tiny">Private means only phones that know the relay's key may use it; everyone else is turned away before anything else happens. Your phone got the key from the relay just now, and your partners' phones get it from yours at the next sync, so nobody has to type it. Letters were already locked end to end either way: the relay can't read them, private or not.</p>
+            </div>
           </div>
         </div>
       </div>

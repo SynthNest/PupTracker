@@ -363,12 +363,14 @@ public final class RelayLine {
         List<InetSocketAddress> list = targets.get();
         if (list == null || list.isEmpty()) return "no relay address";
         Socket s = null;
+        InetSocketAddress at = null;
         for (InetSocketAddress a : list) {
             if (a.isUnresolved()) continue;
             Socket t = new Socket();
             try {
                 t.connect(a, connectTimeoutMs);
                 s = t;
+                at = a;
                 break;
             } catch (IOException e) {
                 RelayLink.close(t);
@@ -376,6 +378,9 @@ public final class RelayLine {
             synchronized (lock) { if (closed) return ""; }
         }
         if (s == null) return "unreachable";
+        try { RelayKey.prove(s, at, 15_000); }
+        catch (RelayKey.Refused e) { RelayLink.close(s); return e.reason == RelayKey.PRIVATE ? "private relay" : "wrong relay key"; }
+        catch (IOException e) { RelayLink.close(s); throw e; }
         s.setTcpNoDelay(true);
         s.setKeepAlive(true);
         s.setSoTimeout(20_000);
@@ -394,7 +399,10 @@ public final class RelayLine {
         try { first = in.read(); }
         catch (SocketTimeoutException e) { return "relay needs updating"; }
         if (first < 0) return "relay needs updating"; // a 2.4 relay doesn't know lines: it waits for a meeting and closes
-        if (first == PupRelayCodes.NO) return "relay is full";
+        if (first == PupRelayCodes.NO) {
+            int why = in.read();
+            return why == RelayKey.PRIVATE ? "private relay" : why == RelayKey.WRONG_KEY ? "wrong relay key" : "relay is full";
+        }
         if (first != 'H') return "not a Pup Tracker relay";
         int len = in.readInt();
         if (len < 1 || len > 64) return "not a Pup Tracker relay";

@@ -96,7 +96,44 @@ an old one or fake the answer. After 5 wrong codes from one address (or 20 in al
 remote control until the hour is over, so guessing gets nowhere (the code has 80 bits). The only commands are "status"
 and "restart"; the restart runs `start-relay.ps1` from this folder and nothing the phone sends. To change the code,
 delete `admin-code.txt` and restart the relay; phones with the old code then need the new one. A relay started without
-`--admin` (plain `java ... PupRelay.java`, or PupRelay.exe for now) has remote control off.
+`--admin` (plain `java ... PupRelay.java`) has remote control off. PupRelay.exe has it on since 2.7: its window shows
+the code (Show / Copy), and a restart from the phone restarts the relay inside the same window.
+
+## Private relay: the relay key (2.7)
+Every relay has a **relay key**, a 16-character code in **`relay-key.txt`** next to `start-relay.ps1` (PupRelay.exe:
+in its `data` folder and in its window under "Who may use it"). The first start makes it. Below the key the file says
+`private: no` or `private: yes`.
+
+- **Open** (the default, as before 2.7): any Pup Tracker phone that knows the address may use the relay. Letters were
+  always sealed end to end, so even then nobody can read anything; open only means strangers could use your relay as a
+  meeting point.
+- **Private**: only phones that prove they know the key get in. Everyone else is turned away right after connecting,
+  before anything else happens. Turn it on from your phone (Run this relay yourself? → **Make it private**), in
+  PupRelay.exe (tick **Private**), or by writing `private: yes` in the file and restarting the relay. Turning it on
+  disconnects phones that are connected without the key; the ones that know it come straight back.
+
+How phones get the key, without anyone typing it: the owner's phone gets it with every remote-control answer (sealed:
+XOR with an HMAC of that answer's fresh challenge made with the remote-control key, so it's never readable on the
+wire). Each phone then tells its partners the keys of its relays, inside the encrypted address exchange of a sync and,
+for partners who only ever meet through the relay, in a sealed "where I am" letter when both are online. Invites carry
+the key of the inviting phone's relay, so a new partner can reach a private relay to pair. To let a phone in by hand,
+type the address with the key in the app's relay box: `203.0.113.7:48400#ABCD-EFGH-JKLM-NPQR` (PupRelay.exe: **Copy
+address with key**; the app: **Share address with key**). Only give it to people you'd let use your relay.
+
+On the wire: the phone sends `PUPKEY01`, the relay answers with a random 16-byte challenge, the phone answers with an
+HMAC of it made with the key (SHA-256 of "PUPRELAYKEY1" and the code), and the relay says yes or no. Then the usual
+protocol follows on the same connection. 20 wrong answers from one address (or IPv6 /64) in an hour stop it taking
+answers from there until the hour is over (80-bit key: guessing gets nowhere anyway). The plain page, invite links
+(`/open`), app updates (`/pup-update/`) and remote control stay open to everyone, so an old phone can always update and
+the owner can always switch private off again.
+
+Before switching on: phones on Pup Tracker older than 2.7 can't prove a key, so they stop syncing through a private
+relay until they update (same-Wi-Fi sync and app updates keep working). "Check on it" in the app and PupRelay.exe's
+window show how many connections use the key right now and how many networks used it with and without the key in the
+last day.
+
+To change the key: delete `relay-key.txt` and restart the relay. Phones then need the new one: the owner's phone gets
+it at the next "Check on it", partners from the owner's phone; others need the new address#KEY.
 
 ## Invite links (2.5.3)
 `http://<relay>/open#puptracker://join?i=…` makes a pairing invite tappable in any messenger. The relay serves a tiny

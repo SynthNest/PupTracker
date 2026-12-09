@@ -364,9 +364,25 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4l. Private relay (2.7)
+The relay must run 2.7 (start-relay.ps1 or PupRelay.exe 2.7.0); relay-key.txt is next to it (PupRelay.exe: data folder).
+Both phones on 2.7.0, remote-control code saved on the owner's phone (4k).
+- [ ] Run this relay yourself? → Check on it: a box under it says "🔓 Open…" and "Right now: N connections with the
+      key, M without". After a minute or so, M should drop to 0 (both phones reconnect with the key).
+- [ ] Make it private → the warning → Make it private: "🔒 It's private now." Within a few seconds both phones show
+      "Connected to … ✓ 🔒" under Stay in sync when apart. A check-in from the partner still arrives.
+- [ ] Partner's phone: Check relay says "answered (… ms), and this phone has its key 🔒".
+- [ ] A phone with an older app (or a third test phone without the key): its relay line says the relay is private and
+      it has no key; App updates still finds the update.
+- [ ] Share address with key → the share sheet shows `address#ABCD-…`. On a phone without the key, paste that into
+      the relay box → Save → Check relay: ✓ with the key.
+- [ ] Open it to everyone → "🔓 It's open…" again.
+- [ ] PupRelay.exe: the "Who may use it" section shows the same: Private ticked, the key, Copy address with key, the
+      remote-control code (Show / Copy).
+
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).
-- [ ] Unzip `PupRelay-2.5.3-windows.zip` into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).
+- [ ] Unzip `PupRelay-2.7.0-windows.zip` into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).
 - [ ] Click **Set it up for me**, then Yes on the Windows prompt. Firewall shows ✓ Allowed.
 - [ ] Router: ✓ forwarded, or "Couldn't find automatic setup" → **Do it myself…** shows this computer's address and the
       router's page. If the router didn't say the public address, type it in the box and click **Use it**.

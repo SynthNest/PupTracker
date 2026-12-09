@@ -47,7 +47,7 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
 - `app/src/main/assets/index.html`, `styles.css`: one page, dark purple/pink puppy look (keep it).
 - `app/src/main/java/com/puptracker/app/`:
   - `MainActivity` (`Bridge`, every method checks `trusted()`); `SyncHub` (one `LanSync`).
-  - `sync/`: `LanSync` (pairing, Wi-Fi sync, internet punch, relay lines, mailbox), `RelayLink`/`RelayLine`, `UdpLink`,
+  - `sync/`: `LanSync` (pairing, Wi-Fi sync, internet punch, relay lines, mailbox), `RelayLink`/`RelayLine`, `RelayAdmin` (owner remote control), `RelayKey` (private relays, 2.7), `UdpLink`,
     `RemotePair`, `RemoteLink`, `SyncCrypto`, `SyncProtocol`, `Mailbox`.
   - Widgets (2.5.11): `ClickerWidget`, `TasksWidget`, `CheckinWidget`, `WidgetTapReceiver` (not exported),
     `WidgetRunner` (headless WebView when the app is closed), `Widgets`, `WidgetPickActivity`.

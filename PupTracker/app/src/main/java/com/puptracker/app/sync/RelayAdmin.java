@@ -24,12 +24,12 @@ public final class RelayAdmin {
 
     public static final String ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     public static final int CODE_LENGTH = 16;
-    public static final byte STATUS = 's', RESTART = 'r';
+    public static final byte STATUS = 's', RESTART = 'r', PRIVATE = 'p', OPEN = 'o'; // private/open: 2.7
     /** Why a relay said no. */
     public static final int OFF = 1, LOCKED = 2, WRONG = 3, CANT = 4, UNKNOWN = 5;
 
     private static final byte[] MAGIC = ascii("PUPADMN1"), KEY_LABEL = ascii("PUPADMINKEY1"),
-            ASK_LABEL = ascii("PUPADMIN1"), OK_LABEL = ascii("PUPADMOK1");
+            ASK_LABEL = ascii("PUPADMIN1"), OK_LABEL = ascii("PUPADMOK1"), KEY_WRAP_LABEL = ascii("PUPKEYWRAP1");
 
     private static byte[] ascii(String s) { return s.getBytes(StandardCharsets.US_ASCII); }
 
@@ -94,9 +94,30 @@ public final class RelayAdmin {
             if (!MessageDigest.isEqual(mac, RemoteLink.hmac(key, SyncProtocol.concat(OK_LABEL, challenge, cmd, body)))) {
                 throw new IOException("the answer wasn't signed by the relay");
             }
-            return new String(body, StandardCharsets.UTF_8);
+            String json = new String(body, StandardCharsets.UTF_8);
+            // 2.7: the relay's key comes sealed for this answer (XOR with an HMAC of its challenge); open it here.
+            String code = unseal(json, key, challenge);
+            int end = json.lastIndexOf('}');
+            if (code != null && end > 0) json = json.substring(0, end) + ",\"keyCode\":\"" + code + "\"}";
+            return json;
         } catch (GeneralSecurityException e) {
             throw new IOException(e);
         }
+    }
+
+    private static String unseal(String json, byte[] key, byte[] challenge) throws GeneralSecurityException {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"key\":\"([0-9a-f]{32})\"").matcher(json);
+        if (!m.find()) return null;
+        String hex = m.group(1);
+        byte[] pad = RemoteLink.hmac(key, SyncProtocol.concat(KEY_WRAP_LABEL, challenge));
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < CODE_LENGTH; i++) sb.append((char) ((Integer.parseInt(hex.substring(2 * i, 2 * i + 2), 16) ^ pad[i]) & 0xff));
+        return normalizeCode(sb.toString());
+    }
+
+    /** The relay's own key in an answer from {@link #ask} (normalized), or null. */
+    public static String relayKeyIn(String json) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"keyCode\":\"([A-Z0-9]{16})\"").matcher(json == null ? "" : json);
+        return m.find() ? normalizeCode(m.group(1)) : null;
     }
 }

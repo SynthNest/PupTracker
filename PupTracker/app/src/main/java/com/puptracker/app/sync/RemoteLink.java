@@ -340,12 +340,14 @@ public final class RemoteLink {
         public int udpPort;                 // 0: the phone can't meet over UDP (before 2.3)
         public final List<String> addrs = new ArrayList<>();
         public final List<String> relays = new ArrayList<>(); // relay computers this phone uses (2.4), "host:port"
+        /** Keys of those relays this phone knows (2.7): "host:port" → 16-character code. Older phones ignore them. */
+        public final java.util.Map<String, String> relayKeys = new java.util.TreeMap<>();
         public String endpoint = "";
         public long at;
 
         /** Same places, ignoring when it was written. */
         public boolean samePlaces(Info o) {
-            return o != null && port == o.port && punchPort == o.punchPort && udpPort == o.udpPort && addrs.equals(o.addrs) && relays.equals(o.relays) && endpoint.equals(o.endpoint);
+            return o != null && port == o.port && punchPort == o.punchPort && udpPort == o.udpPort && addrs.equals(o.addrs) && relays.equals(o.relays) && relayKeys.equals(o.relayKeys) && endpoint.equals(o.endpoint);
         }
         /** Nothing to reach this phone by: no address, no public address, no relay. */
         public boolean isEmpty() { return addrs.isEmpty() && endpoint.isEmpty() && relays.isEmpty(); }
@@ -359,6 +361,9 @@ public final class RemoteLink {
         for (String a : i.addrs) sb.append("addr ").append(a).append('\n');
         if (!i.endpoint.isEmpty()) sb.append("endpoint ").append(i.endpoint).append('\n');
         for (String r : i.relays) sb.append("relay ").append(r).append('\n');
+        for (java.util.Map.Entry<String, String> e : i.relayKeys.entrySet()) {
+            if (i.relays.contains(e.getKey())) sb.append("relaykey ").append(e.getKey()).append(' ').append(e.getValue()).append('\n');
+        }
         sb.append("at ").append(i.at).append('\n');
         return sb.toString();
     }
@@ -387,6 +392,12 @@ public final class RemoteLink {
                     }
                     case "endpoint": if (parseEndpoint(v, 1) != null) i.endpoint = v; break;
                     case "relay": { String r = relayAddress(v); if (r != null && i.relays.size() < MAX_RELAYS && !i.relays.contains(r)) i.relays.add(r); break; }
+                    case "relaykey": { // 2.7: "relaykey host:port CODE"
+                        int sp2 = v.lastIndexOf(' ');
+                        String r = sp2 > 0 ? relayAddress(v.substring(0, sp2)) : null, c = sp2 > 0 ? RelayKey.normalize(v.substring(sp2 + 1)) : null;
+                        if (r != null && c != null && i.relayKeys.size() < MAX_RELAYS) i.relayKeys.put(r, c);
+                        break;
+                    }
                     case "at": i.at = Long.parseLong(v); break;
                     default: break;
                 }

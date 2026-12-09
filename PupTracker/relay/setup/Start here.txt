@@ -13,6 +13,14 @@ locked with their own key: this computer passes it along but can't read it. No a
 4. Copy the address it shows. On one phone: Settings > Stay in sync when apart > Relay computer. Paste it, tap Save,
    then Check relay (on mobile data, not your home Wi-Fi). Your partner's phone gets it by itself when you pair.
 
+5. (Recommended) Make it yours: on your own phone, under the relay address, open "Run this relay yourself?" and type
+   the Remote-control code PupRelay shows (click Show). From then on you can check on the relay, restart it, and make
+   it private from your phone.
+6. (Recommended, once your phones have Pup Tracker 2.7 or newer) Tick "Private" in PupRelay, or tap "Make it private"
+   on your phone. Then only phones that know this relay's key can use it at all. Your phones learn the key by
+   themselves (yours from the relay, your partners' from yours when you sync), so nobody has to type it. To let
+   someone in by hand, click "Copy address with key" and send them that.
+
 After that it runs quietly: look for the paw icon by the clock. Leave the computer on.
 If your router doesn't allow automatic setup, the window shows the steps to do it by hand.
 

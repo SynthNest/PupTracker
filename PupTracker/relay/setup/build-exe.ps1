@@ -1,8 +1,8 @@
 # Builds PupRelay.exe: the relay plus its setup window, with its own small Java inside, so the person running it doesn't
 # need to install anything. Needs a JDK 17 or newer (it has jlink and jpackage); nothing is downloaded.
-#   powershell -ExecutionPolicy Bypass -File build-exe.ps1 [-Jdk C:\path\to\jdk] [-Version 2.5.3]
+#   powershell -ExecutionPolicy Bypass -File build-exe.ps1 [-Jdk C:\path\to\jdk] [-Version 2.7.0]
 # Result: ..\..\dist\PupRelay-<version>-windows.zip (unzip anywhere, double-click PupRelay.exe).
-param([string]$Jdk = "", [string]$Version = "2.5.3")
+param([string]$Jdk = "", [string]$Version = "2.7.0")
 $ErrorActionPreference = "Stop"
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
