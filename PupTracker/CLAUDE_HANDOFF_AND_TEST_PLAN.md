@@ -2089,3 +2089,15 @@ screen → B's keyless line dropped and came back with the key within 2 s (keyed
 both ways; B's Check relay: "has its key 🔒". Emulators set back to the real relay, test relay stopped, C: cleaned.
 **Not verified:** real Samsung phones, the real relay (still runs the old code; the owner restarts it), PupRelay.exe
 on a second PC with Set it up for me.
+
+## 51. v2.7.1 old "clicked you" messages came back on every app open (2026-12-08)
+**Report (owner):** the little message at the bottom ("so-and-so clicked you ×N", "New note from …") showed every time
+the app opened, even for things hours old.
+**Cause:** notes removed on this phone (`hideNote`) or older than its "Keep for" (`notesKeep`) are only taken out by
+`pruneNotes`, which ran when saving (`persist`). Every partner sync merges the partner's full note list back in, and
+`announceIncoming` compares against the notes from before the merge, so those notes looked new: a toast each time
+(most syncs happen right when the app opens, from `takeInbox` and the first sync).
+**Fix:** `applyMerge` ends with `pruneNotes(state, now)`, so removed/expired notes never reappear, not even between the
+merge and the save. Test "notes removed here or past Keep for don't come back with a sync, even for a moment" (fails
+without the fix). Node 98.
+**Not verified on a phone:** the app path is mergeInto → applyMerge → announceIncoming, the same calls the test makes.

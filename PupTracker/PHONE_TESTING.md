@@ -364,6 +364,10 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4m. No repeated messages (2.7.1)
+- [ ] Remove a few kind notes / clicks (or set Keep for to 1 day), close the app, have your partner sync, open the app:
+      no "clicked you" or "New note" message for the old ones. A new click from your partner still shows one, once.
+
 ## 4l. Private relay (2.7)
 The relay must run 2.7 (start-relay.ps1 or PupRelay.exe 2.7.0); relay-key.txt is next to it (PupRelay.exe: data folder).
 Both phones on 2.7.0, remote-control code saved on the owner's phone (4k).

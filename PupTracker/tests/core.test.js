@@ -1796,6 +1796,26 @@ test("each phone removes kind notes on its own, whoever sent them, and they don'
   assert.equal(C.hideNote(b, "nope").ok, false);
 });
 
+test("notes removed here or past Keep for don't come back with a sync, even for a moment (2.7.1)", () => {
+  const { a, b } = linked();
+  const removed = C.sendNote(a, { text: "Clicks", clicks: 3 }, as("d-a", "2026-03-01T10:00")).note;
+  const old = C.sendNote(a, { text: "Old" }, as("d-a", "2026-03-01T11:00")).note;
+  syncBoth(a, b, at("2026-03-01T11:10"));
+  assert.ok(C.hideNote(b, removed.id).ok);
+  b.settings.notesKeep = "1d";
+  const later = at("2026-03-03T09:00");
+  const fresh = C.sendNote(a, { text: "New" }, as("d-a", "2026-03-03T08:55")).note;
+  // What the app does when a partner's sync arrives: merge, then look for notes it hadn't got.
+  const before = new Set(b.notes.map((n) => n.id));
+  const v = C.validateSyncPayload(C.syncPayload(a, later));
+  assert.ok(v.ok);
+  C.applyMerge(b, C.mergeShared(b, v.data), later);
+  const arrived = b.notes.filter((n) => !before.has(n.id)).map((n) => n.id);
+  assert.deepEqual(arrived, [fresh.id], "only the really new note counts as new");
+  assert.ok(!b.notes.some((n) => n.id === removed.id || n.id === old.id));
+  assert.equal(a.notes.length, 3, "the partner keeps theirs");
+});
+
 test("kind notes are kept for the chosen time on this phone (2.5.10)", () => {
   const { a, b } = linked();
   const old = C.sendNote(a, { text: "Last week" }, as("d-a", "2026-03-01T10:00")).note;
