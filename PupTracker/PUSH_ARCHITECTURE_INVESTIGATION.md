@@ -22,9 +22,12 @@ API 33 emulators today, **[inf]** engineering inference, **[phone]** needs a rea
   that only the relay's pings wake it, and remember what each network tolerates. Then measure on your Samsung before and
   after.
 - **New fact from today's test [emu]:** with Live on, a letter reached a phone in **forced deep Doze**. Android reported
-  the app's network as "blocked by Doze, but allowed because of the foreground service" (effective: not blocked). The
-  delivery delay (~100-110 s) was **the same with the receiver awake** (103 s), so the delay is on the sender's side, not
-  caused by Doze. That's worth a separate look (section 9).
+  the app's network as "blocked by Doze, but allowed because of the foreground service" (effective: not blocked).
+- **Correction (later the same day):** the "~100 s delay" first reported here was a measuring mistake (it timed a
+  field that only changes for relay letters). Timed by the receiver's saved file and notification, a check-in arrived
+  in under a second over Wi-Fi, dozing or not. The real problem found instead: a **half-open relay line** (the relay
+  had dropped a phone's line while the phone's end still looked open), so letters waited at the relay until the phone
+  noticed, up to ~25 minutes in the background. Fixed in 2.5.15 (handoff section 47).
 
 ## 1. The existing system (what it actually does)
 
@@ -186,11 +189,8 @@ Pass criteria:
 
 1. **How much battery Live costs on your Samsung today** (Settings → Battery). If it's already small, items 1-2 are
    polish. If it's large, the diary shows whether pings, alarms or something else dominate.
-2. **Sender-side delay** **[emu]**: about 100 s from tapping Save on A until B merged, whether B was dozing or awake.
-   - Seen with A on the 2.5.14 release build (paused relationship). The 2.5.9 test saw delivery within a minute.
-   - The cause isn't known yet: the quick local-Wi-Fi try, the page's auto-sync timing, or how the emulators' network
-     reaches the relay. On real phones this may be faster.
-   - Worth debugging with debug builds on both emulators, because it's the delay people actually feel.
+2. ~~Sender-side delay~~ **Answered:** not real (a measuring mistake; under a second over Wi-Fi). The delay people
+   could feel was half-open relay lines, fixed in 2.5.15 (see the correction at the top).
 3. How long your carrier and home router keep a quiet connection (decides whether pings can go past 25 min).
 4. Whether Samsung keeps the FGS and its network alive over several days with "Unrestricted" battery.
 5. Whether a swiped-away Live notification on your Android version keeps the service running **[phone]**.
@@ -209,7 +209,7 @@ the relay's hello. Rollback: the debug switch, or reinstalling the previous APK 
   the phones.
 - Next steps, in order: the line diary and the watchdog alarm (PoC), then a measured night on your Samsung, then
   per-network memory if network switches show up as a cost.
-- Separately, the ~100 s sender delay deserves a look because it's the delay people actually notice.
+- The watchdog alarm shipped in 2.5.15, together with the half-open line fixes.
 
 Sources: [FGS service types](https://developer.android.com/develop/background-work/services/fgs/service-types),
 [FGS timeouts (Android 15)](https://developer.android.com/develop/background-work/services/fgs/timeout),

@@ -56,7 +56,8 @@ server and no third-party service**.
     open it again so they can switch it back on. The app never changes the setting itself.
 - **Live notifications** (optional, in Settings): your partner's clicks, notes, requests, answers, consequences, deductions, new tasks, hand-ins and their answers, proposed agreements and yellow/red check-ins arrive as phone notifications, even with the app closed.
   - The phone keeps listening for the partner on the local Wi-Fi, so Android shows a small permanent "Live notifications are on" notification and it uses a little battery.
-  - Works only on the same Wi-Fi. The notification text follows your privacy setting, and quiet hours make them silent (except yellow and red).
+  - Works on the same Wi-Fi, and apart too when you use a [relay computer](#relay-computer-optional-24): the phone keeps one quiet connection to it, and the relay pings it every 8 to 25 minutes. The notification text follows your privacy setting, and quiet hours make them silent (except yellow and red).
+  - **Connection fixes (2.5.15):** a router or mobile network can forget that connection without either end hearing it close. Before, the phone could take up to about 25 minutes to notice, and letters waited at the relay meanwhile. Now the phone checks just after each ping is due (about 1.5 minutes late at most) without waking any more often, starts over at once when a letter gets no answer (and sends it again), and reconnects straight away when it switches between Wi-Fi and mobile data.
 - **Navigation:** a bar at the bottom with Tasks, Rewards, Check-in, Agreements, and More (Progress, Profile, Settings).
   - **Profile:** your name, picture, avatar, collar or ring, badge, accent theme, and your role.
   - **Settings:** pairing, taking a break, sounds, reminders, Live notifications and your data.

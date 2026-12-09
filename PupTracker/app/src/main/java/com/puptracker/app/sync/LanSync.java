@@ -1348,21 +1348,26 @@ public final class LanSync {
         Thread me = Thread.currentThread();
         while (!me.isInterrupted()) {
             long target = nextSlot(System.currentTimeMillis());
+            boolean watch;
             // Wait for the slot a second at a time: the cadence can speed up meanwhile (app opened, sync queued), and
-            // after the phone slept, the clock check notices at once.
+            // after the phone slept, the clock check notices at once. A line watchdog's time may also move later (a
+            // ping came).
             while (true) {
                 long now = System.currentTimeMillis();
                 synchronized (this) {
                     if (punchThread != me) return;
                     long t = nextSlot(now);
-                    if (t < target) target = t;
+                    watch = watchdogSlot;
+                    if (t < target || watch) target = t;
                     if (foreground) cancelWake(); else if (wakeScheduledFor != target) scheduleWake(target);
                     if (now >= target) break;
                     try { wait(Math.min(1000, target - now)); } catch (InterruptedException e) { return; }
                 }
             }
-            if (System.currentTimeMillis() - target > 3000) continue; // slept through it: wait for the next one
-            if (com.puptracker.app.BuildConfig.DEBUG) Log.d(TAG, "slot " + target + (foreground ? " (in front)" : " (background)") + " late " + (System.currentTimeMillis() - target) + " ms");
+            // Slept through a meeting: wait for the next one. (A late line check is still worth doing.)
+            if (!watch && System.currentTimeMillis() - target > 3000) continue;
+            if (watch) lastLineCheck = System.currentTimeMillis();
+            if (com.puptracker.app.BuildConfig.DEBUG) Log.d(TAG, (watch ? "line check " : "slot ") + target + (foreground ? " (in front)" : " (background)") + " late " + (System.currentTimeMillis() - target) + " ms");
             try { runWindow(target + WINDOW_OPEN_MS); }
             catch (RuntimeException e) { Log.w(TAG, "punch window failed: " + e.getClass().getSimpleName()); }
             long after = System.currentTimeMillis();
@@ -1370,15 +1375,54 @@ public final class LanSync {
         }
     }
 
-    /** The next meeting slot: on the half minute in front or with a sync waiting, else every 2 or 6 minutes. */
+    /**
+     * The next meeting slot: on the half minute in front or with a sync waiting, else every 2 or 6 minutes.
+     *
+     * <p>When letters reach every partner and nothing waits, in the background, there's nothing to meet for: the slot
+     * only looks after the relay lines. Since 2.5.15 it's a watchdog rather than a clock: it comes just after the
+     * relay's next ping should have arrived (each ping that does arrive moves it later, see lineHeard), so a healthy line
+     * never wakes the phone by itself, and one that died in silence is found about a minute and a half after its missed
+     * ping instead of up to a quarter of an hour later. A line that is down still gets a slot every 15 minutes.
+     */
     long nextSlot(long now) {
         boolean waiting;
         synchronized (remoteLock) { waiting = !pending.isEmpty(); }
         long every = slotEvery(foreground, waiting, now - lastActiveAt);
-        if (!waiting && allCovered()) every = LINE_CHECK_MS; // letters reach everyone: slots only look after the lines
+        watchdogSlot = false;
+        if (!waiting && allCovered()) {
+            long due = lineDeadline();
+            if (due > 0) { watchdogSlot = true; return Math.max(due, lastLineCheck + LINE_RECHECK_MS); }
+            every = LINE_CHECK_MS; // letters reach everyone: slots only look after the lines
+        }
         long start = now - now % every;
         if (now - start > 1500) start += every;
         return start;
+    }
+
+    private static final long PING_GRACE_MS = 90_000;   // a ping may come this much after its time before the line is checked
+    private static final long LINE_RECHECK_MS = 30_000; // a line being checked isn't checked again sooner than this
+    /** Whether the slot nextSlot gave last is a watchdog (not a meeting on the clock). Guarded by this. */
+    private boolean watchdogSlot;
+    private volatile long lastLineCheck;
+
+    /** When the first connected line should have heard the relay again (0: a line is down, or there's none). */
+    private synchronized long lineDeadline() {
+        long due = Long.MAX_VALUE;
+        for (RelayLine l : lines.values()) {
+            if (!l.isConnected()) return 0;
+            due = Math.min(due, l.lastHeard() + l.pingMinutes() * 60_000L + PING_GRACE_MS);
+        }
+        return due == Long.MAX_VALUE ? 0 : due;
+    }
+
+    /** A relay ping came: move the watchdog's alarm later (the phone is awake for the ping anyway, briefly). */
+    private void lineHeard() {
+        synchronized (this) {
+            if (foreground || punchThread == null || !punchThread.isAlive()) return;
+            long t = nextSlot(System.currentTimeMillis());
+            if (watchdogSlot && t != wakeScheduledFor) scheduleWake(t);
+            notifyAll(); // the punch thread takes the new time
+        }
     }
 
     static long slotEvery(boolean foreground, boolean waiting, long sinceActive) {
@@ -1421,6 +1465,10 @@ public final class LanSync {
     public synchronized long wakeHoldFor(long slot) {
         if (punchThread == null || !punchThread.isAlive()) return 0;
         long now = System.currentTimeMillis();
+        // A meeting that's late is missed; a line check that's late is still worth doing (2.5.15): long enough for a
+        // line's check to hear back from the relay (RelayLine.kickWaitMs) or give up on it.
+        boolean watch = watchdogSlot && slot == wakeScheduledFor;
+        if (watch && now > slot + 2000) { notifyAll(); return 18_000; }
         if (now > slot + 2000) return 0;
         notifyAll(); // the punch thread checks the clock now
         // Letters reach everyone and nothing waits: the slot only looks after the lines. Stay awake a few seconds
@@ -1428,6 +1476,7 @@ public final class LanSync {
         boolean waiting;
         synchronized (remoteLock) { waiting = !pending.isEmpty(); }
         if (!waiting && allCovered() && !linesNeedKick(now)) return Math.max(1000, slot + 4000 - now);
+        if (watch) return Math.max(18_000, slot + 18_000 - now);
         return Math.min(75_000, slot + WINDOW_OPEN_MS + 3000 - now);
     }
 
@@ -1964,7 +2013,7 @@ public final class LanSync {
         Network def = defaultNetwork();
         boolean moved = def != null && !def.equals(lastNetwork);
         if (def != null) lastNetwork = def;
-        if (moved) { kickLines(true); lookAgain(); } // connections on the old network are gone
+        if (moved) { moveLines(); lookAgain(); } // connections on the old network are gone (or should be)
         if (now.equals(lastSeenInfo)) return;
         lastSeenInfo = now;
         if (!moved) kickLines(true);
@@ -2316,11 +2365,17 @@ public final class LanSync {
             byte[] blob = Mailbox.seal(key, inbox, slot, new Mailbox.Letter(kind, nextSeq(peer), System.currentTimeMillis(), me, peer, payload), random);
             if (blob.length > MAX_LETTER) return -1;
             for (RelayLine l : ls) {
-                try {
-                    int st = l.post(inbox, pass, slot != Mailbox.SLOT_NOW, slot, blob, 25_000);
-                    if (st > 0) best = Math.max(best, 0) | st;
-                } catch (IOException e) {
-                    Log.w(TAG, "letter not posted: " + e.getMessage());
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        int st = l.post(inbox, pass, slot != Mailbox.SLOT_NOW, slot, blob, POST_WAIT_MS);
+                        if (st > 0) best = Math.max(best, 0) | st;
+                        break;
+                    } catch (IOException e) {
+                        Log.w(TAG, "letter not posted: " + e.getMessage());
+                        // The connection was dead though it looked open (the line starts over by itself): once more on
+                        // the fresh one, instead of leaving the letter for the next sync (2.5.15).
+                        if (attempt > 0 || !l.awaitConnected(RECONNECT_WAIT_MS)) break;
+                    }
                 }
             }
         } catch (java.security.GeneralSecurityException e) {
@@ -2385,6 +2440,8 @@ public final class LanSync {
                 try { letterWork.execute(() -> ringIfWaiting(peer)); } catch (RuntimeException ignored) { }
             }
         }
+
+        @Override public void onPing(RelayLine line) { lineHeard(); }
 
         @Override public void onLetter(final RelayLine line, final String inboxHex, final byte[] id, final int slot, final byte[] blob) {
             final PowerManager.WakeLock wl = awake("line", 60_000);
@@ -2457,6 +2514,8 @@ public final class LanSync {
     }
 
     private static final long REDELIVER_MS = 45_000;
+    private static final long POST_WAIT_MS = 20_000;     // the relay answers a letter within a second or two
+    private static final long RECONNECT_WAIT_MS = 12_000;
     private volatile boolean letterMissed; // a letter couldn't be taken: the relay still keeps it
     private final Map<RelayLine, Integer> redeliverTries = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Set<RelayLine> redelivering = Collections.synchronizedSet(new java.util.HashSet<RelayLine>());
@@ -2531,6 +2590,13 @@ public final class LanSync {
      * missed the relay's ping and then doesn't answer was dropped in silence by the network: it asks for pings more
      * often from then on (RelayLine.diedInSilence), until the next change of network.
      */
+    /** Another network became the default: every line connects again over it, starting with the usual pings (2.5.15). */
+    private void moveLines() {
+        List<RelayLine> ls;
+        synchronized (this) { ls = new ArrayList<>(lines.values()); }
+        for (RelayLine l : ls) { l.resetPing(); l.reconnect(); }
+    }
+
     private void kickLines(boolean all) {
         List<RelayLine> ls;
         synchronized (this) { ls = new ArrayList<>(lines.values()); }

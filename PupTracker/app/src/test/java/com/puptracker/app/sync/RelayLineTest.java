@@ -63,6 +63,8 @@ public class RelayLineTest {
         @Override public void onState(RelayLine line, boolean connected, String problem) { states.add(connected); }
         @Override public void onPresence(RelayLine line, String inbox, boolean present) { presence.add(inbox + (present ? "+" : "-")); }
         @Override public void onLetter(RelayLine line, String inbox, byte[] id, int slot, byte[] blob) { letters.add(new Object[]{inbox, id, slot, blob}); }
+        final java.util.concurrent.atomic.AtomicInteger pings = new java.util.concurrent.atomic.AtomicInteger();
+        @Override public void onPing(RelayLine line) { pings.incrementAndGet(); }
     }
 
     private byte[] claimOf(String id) throws GeneralSecurityException { return Mailbox.claim(key, id); }
@@ -538,6 +540,54 @@ public class RelayLineTest {
             assertEquals(8, l.pingMinutes());
             assertEquals(RelayLine.MAX_PING_MINUTES, l.pingCeiling());
         }
+    }
+
+    @Test public void aLetterNobodyAnswersStartsTheLineOverAndCanGoAgain() throws Exception {
+        registerB();
+        try (Middle mid = new Middle(port)) {
+            Heard h = new Heard();
+            RelayLine l = new RelayLine("test", () -> Collections.singletonList(new InetSocketAddress(InetAddress.getLoopbackAddress(), mid.ss.getLocalPort())), 8, h);
+            l.setInterest(Collections.singletonList(Mailbox.interest(key, idA)), Collections.singletonList(inboxOf(idB)));
+            open.add(l);
+            l.start();
+            assertEquals(Boolean.TRUE, h.states.poll(5, TimeUnit.SECONDS));
+            // A router forgot the connection; the phone still thinks it's open (2.5.15: seen with the owner's relay).
+            mid.swallow = true;
+            byte[] blob = letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "hi");
+            try { l.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, blob, 1500); fail("no answer"); }
+            catch (IOException expected) { }
+            assertEquals("the dead connection is given up at once", Boolean.FALSE, h.states.poll(5, TimeUnit.SECONDS));
+            mid.swallow = false;
+            assertTrue(l.awaitConnected(10_000));
+            assertEquals(RelayLine.KEPT, l.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, blob, 5000));
+        }
+    }
+
+    @Test public void movingNetworksConnectsAgainQuietly() throws Exception {
+        try (Middle mid = new Middle(port)) {
+            Heard h = new Heard();
+            RelayLine l = new RelayLine("test", () -> Collections.singletonList(new InetSocketAddress(InetAddress.getLoopbackAddress(), mid.ss.getLocalPort())), 8, h);
+            l.setInterest(Collections.singletonList(Mailbox.interest(key, idA)), Collections.singletonList(inboxOf(idB)));
+            open.add(l);
+            l.start();
+            assertEquals(Boolean.TRUE, h.states.poll(5, TimeUnit.SECONDS));
+            assertEquals(Integer.valueOf(8), mid.pings.poll(5, TimeUnit.SECONDS));
+            l.reconnect();
+            assertEquals("a new connection", Integer.valueOf(8), mid.pings.poll(5, TimeUnit.SECONDS));
+            assertEquals(Boolean.TRUE, h.states.poll(5, TimeUnit.SECONDS));
+            assertFalse("nobody is told it was down", h.states.contains(Boolean.FALSE));
+            waitFor(l::isConnected);
+        }
+    }
+
+    @Test public void eachRelayPingIsReported() throws Exception {
+        relay.pingMinuteMs = 100;
+        relay.pingCheckMs = 20;
+        Heard h = new Heard();
+        RelayLine l = line(idA, idB, h);
+        l.growAfter = 0;
+        waitFor(() -> h.pings.get() >= 3);
+        assertTrue(l.isConnected());
     }
 
     @Test public void aLetterThatWasntTakenComesAgainWhenAskedFor() throws Exception {

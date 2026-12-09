@@ -63,6 +63,13 @@ stops it. Any computer with Java can also run it directly: `java src/com/puptrac
 `--port 12345` for another port and `--data some-folder` for where letters wait; Ctrl+C stops it). After updating the
 app to a new version, restart the relay too (stop, then start), so it runs the matching code.
 
+**Connection details in the log (2.5.15).** `start-relay.ps1` runs the relay with `--verbose`, so `relay.log` also
+notes each phone's always-on line: when it opened and from which address, which inboxes it claimed (first 8 hex digits
+only), each letter (handed over now, or kept), and when and why a line was dropped ("phone closed it", "closed by the
+relay", "silent 600 s", "SocketException: Connection reset", ...). That's what shows whether a phone was really
+connected when a partner's letter came. `start-relay.ps1 -Quiet` leaves the details out (plain `java ... PupRelay.java`
+does too, unless given `--verbose`). Nothing secret is logged: inboxes are random-looking hashes, letters stay sealed.
+
 Check it from a phone **on mobile data** (not your home Wi-Fi): open `http://[your IPv6 address]:48400/` (or
 `http://your.public.ipv4:48400/`) in the phone's browser. "Relay is running." means phones can reach it (the page deliberately doesn't say what it's for).
 

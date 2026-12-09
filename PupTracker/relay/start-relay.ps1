@@ -1,8 +1,10 @@
 # Starts the Pup Tracker relay on this computer, in the background, and keeps a log in relay.log next to this script.
 # Messages waiting for a phone that's offline (sealed; the relay can't read them) are kept in the mailbox folder here.
 # Run it again any time: it says so if the relay is already running. stop-relay.ps1 stops it.
-#   powershell -ExecutionPolicy Bypass -File start-relay.ps1 [-Port 48400] [-Java C:\path\to\java.exe]
-param([int]$Port = 48400, [string]$Java = "")
+# relay.log also notes each phone line (opened, inboxes claimed, letters, dropped and why: 2.5.15), to help find
+# connection problems; -Quiet leaves those details out.
+#   powershell -ExecutionPolicy Bypass -File start-relay.ps1 [-Port 48400] [-Java C:\path\to\java.exe] [-Quiet]
+param([int]$Port = 48400, [string]$Java = "", [switch]$Quiet)
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $source = Join-Path $here "src\com\puptracker\relay\PupRelay.java"
@@ -23,7 +25,7 @@ if ($running) { Write-Host "The relay is already running (process $($running.Pro
 
 # Started through WMI so it keeps running after this window (or the program that ran this script) closes.
 # -XX:-UsePerfData and the temp folder keep Java from writing anything outside this folder.
-$line = "cmd.exe /c `"`"$Java`" -Xmx256m -XX:-UsePerfData `"-Djava.io.tmpdir=$here`" `"$source`" --port $Port --data `"$(Join-Path $here "mailbox")`" --updates `"$(Join-Path $here "updates")`" >> `"$log`" 2>&1`""
+$line = "cmd.exe /c `"`"$Java`" -Xmx256m -XX:-UsePerfData `"-Djava.io.tmpdir=$here`" `"$source`" --port $Port --data `"$(Join-Path $here "mailbox")`" --updates `"$(Join-Path $here "updates")`"$(if ($Quiet) { "" } else { " --verbose" }) >> `"$log`" 2>&1`""
 $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $line; CurrentDirectory = $here }
 if ($r.ReturnValue -ne 0) { Write-Host "Couldn't start the relay (error $($r.ReturnValue))."; exit 1 }
 Start-Sleep -Seconds 4
