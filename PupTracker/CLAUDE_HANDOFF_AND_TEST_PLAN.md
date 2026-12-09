@@ -2296,3 +2296,26 @@ JVM and lint (below). UI checked in the desktop preview (tools/ui-preview, 375 p
 core.js: the Dom's board (switch, explanation, 🥇 Lavender 23 / 🥈 Rex 23 by tasks), Lavender's board (You first),
 Leave → board hidden and Join offered again; saving on the hub refreshes the rows with no console errors. Not
 verified on phones (needs three paired phones).
+
+## 59. v2.10.1 a repeat's next copy waits for its day; proof photos from the camera only (2026-12-09)
+**Owner's report (Samsung screenshot):** after a repeating task is completed, its next copy can be ticked straight
+away (free points); and proof photos should only be live pictures, not uploads.
+
+**Repeats (core.js `opensAt`):** for a task in a repeating series, find the previous copy (same `seriesId`, latest due
+before this one); the next copy opens at the start of the day after the later of that copy's due time and its
+completion, but never later than the start of its own due day (so a late finish doesn't lock today's copy). One-off
+tasks, routine steps (repeat none) and a series' first copy are always open. `completeTask` refuses with reason
+`not-yet` (+ `opensAt`), `submitProof` refuses too. UI: 🔒 instead of the checkbox and "Opens tomorrow / Sat / Dec 12";
+toasts for list, widget and notification taps; the Up next widget skips copies whose `opens` is in the future (it
+redraws every 30 min). A partner still on 2.10.0 could still tick early on their phone.
+
+**Proof photos:** the hand-in has only 📷 Take a photo; `takeProofPhoto` refuses anything but "camera" (gallery code
+removed), so a gallery pick can't be made even by an old page.
+
+**Verified:** Node 106 (new: daily, weekly, late finish), JVM and lint (below). Desktop preview (375 px): ticking
+"Morning stretch" (daily) showed tomorrow's copy with 🔒 "Opens tomorrow"; the hand-in shows only "📷 Take a photo".
+Not verified on a phone: the camera path itself (unchanged), the widget after midnight.
+
+Noticed, not changed: a weekly task can be saved with a due date on a day that isn't one of its chosen days (the
+owner's "Walk outside of work" says Weekly · Fri but is due Sat, Dec 12); its first copy keeps that date, later ones
+follow the chosen days.

@@ -740,6 +740,14 @@
     });
   }
 
+  /** "tomorrow", "Sat" or "Dec 12" for when a task opens. */
+  function opensLabel(ms) {
+    const d = new Date(ms), now = new Date(), tm = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    if (d.toDateString() === tm.toDateString()) return "tomorrow";
+    if (ms - now.getTime() < 6 * 86400000) return d.toLocaleDateString([], { weekday: "short" });
+    return d.toLocaleDateString([], { month: "short", day: "numeric" });
+  }
+
   function taskRow(t, done) {
     const label = C.repeatLabel(t.repeat);
     const dueMs = C.toMillis(t.due);
@@ -747,6 +755,9 @@
     const me = state.deviceId;
     let lead = `<input class="task-check" type="checkbox" id="chk-${esc(t.id)}" data-id="${esc(t.id)}" ${done ? "checked" : ""} aria-label="${done ? "Mark not done" : "Mark complete"}: ${esc(t.title)}">`;
     let proofMeta = "", proofActions = "";
+    // The next copy of a repeating task waits for its day (2.10.1).
+    const opens = done ? 0 : C.opensAt(state, t);
+    const notYet = opens > Date.now();
     if (done && C.needsProof(t)) {
       const sub = C.latestSubmission(state, t.id);
       if (sub && sub.status === "approved" && (sub.photos.length || sub.audio)) proofActions = `<button class="task-action" data-review="${esc(sub.id)}" aria-label="See what was handed in for ${esc(t.title)}">📸</button>`;
@@ -766,6 +777,10 @@
         if (sub && sub.status === "returned") proofMeta += `<span class="chip-back">↩️ Sent back${sub.reply ? `: ${esc(sub.reply)}` : ""}</span> `;
         if (mayHandIn) lead = `<button class="task-proof-btn" data-handin="${esc(t.id)}" aria-label="Hand in proof: ${esc(t.title)}">📸</button>`;
       }
+    }
+    if (notYet) {
+      lead = `<span class="task-lock" aria-hidden="true">🔒</span>`;
+      proofMeta = `<span class="chip-soft">Opens ${esc(opensLabel(opens))}</span> ` + proofMeta;
     }
     const titleEl = lead.startsWith("<input") ? `<label class="task-title" for="chk-${esc(t.id)}">` : `<span class="task-title"${lead.includes("data-handin") ? ` data-handin="${esc(t.id)}"` : ""}>`;
     // A routine step: its time and routine are shown on the routine card, and it's changed through the routine.
@@ -1286,8 +1301,9 @@
     }
     if (e.target.checked) {
       const r = C.completeTask(state, id, ctx());
-      if (r.ok) { playSound(); toast(r.next ? `Good job! +${r.points} pts · next one is ready 🐾` : `Good job! +${r.points} pts 🐾`); if (t && t.routineId) setTimeout(checkRoutines, 1800); }
+      if (r.ok) { playSound(); const opens = r.next ? C.opensAt(state, r.next) : 0; toast(r.next ? `Good job! +${r.points} pts · ${opens > Date.now() ? `the next one opens ${opensLabel(opens)}` : "next one is ready"} 🐾` : `Good job! +${r.points} pts 🐾`); if (t && t.routineId) setTimeout(checkRoutines, 1800); }
       else if (r.reason === "missed") toast("That task was missed, so it's locked.");
+      else if (r.reason === "not-yet") toast(`🔒 Not yet: this one opens ${opensLabel(r.opensAt)}.`);
       else if (r.reason === "proof") { openHandIn(id); }
     } else {
       const r = C.reopenTask(state, id, ctx());
@@ -1373,7 +1389,6 @@
   }
 
   $("#handin-camera").addEventListener("click", () => callNative("takeProofPhoto", "camera"));
-  $("#handin-gallery").addEventListener("click", () => callNative("takeProofPhoto", "gallery"));
   $("#handin-dialog").addEventListener("click", (e) => {
     const drop = e.target.closest("[data-drop-photo]");
     if (drop && draft) {
@@ -4279,7 +4294,7 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
         if (r.mode === "owner-pup" && (t.assignee || r.pup) !== me) return;
         const proof = C.needsProof(t) && !C.canSkipProof(state, me);
         tasks.push({ id: t.id, title: names ? t.title : routine ? "Routine step" : "Task", routine: names ? routine : "", due: C.toMillis(t.due) || 0,
-          points: t.points, proof: proof ? 1 : 0, waiting: proof && C.pendingSubmission(state, t.id) ? 1 : 0, who: many() ? partnerNameOf(state) : "" });
+          points: t.points, proof: proof ? 1 : 0, waiting: proof && C.pendingSubmission(state, t.id) ? 1 : 0, who: many() ? partnerNameOf(state) : "", opens: C.opensAt(state, t) });
       };
       C.visibleTasks(state).open.forEach((t) => add(t, ""));
       for (const b of C.routineBoard(state, now)) {
@@ -4338,7 +4353,7 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
           told.push(`✓ ${state.settings.widgetNames !== false ? t.title : "Done"}${res.points ? ` +${res.points} pts` : ""}`);
           if (st.partner) send.add(relOf(st));
           if (t.routineId) routine = true;
-        } else told.push(res.reason === "proof" ? "📷 That one needs proof: tap 📷 to hand it in." : res.reason === "missed" ? "That task was missed, so it's locked." : res.reason === "already-done" ? "Already done ✓" : "Couldn't finish that task.");
+        } else told.push(res.reason === "proof" ? "📷 That one needs proof: tap 📷 to hand it in." : res.reason === "missed" ? "That task was missed, so it's locked." : res.reason === "already-done" ? "Already done ✓" : res.reason === "not-yet" ? `🔒 Not yet: that one opens ${opensLabel(res.opensAt)}.` : "Couldn't finish that task.");
       });
     }
     if (told.length) callNative("widgetResult", "task", told.join(" · "));

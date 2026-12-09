@@ -2173,3 +2173,29 @@ test("pack board: only for a group of people the hub leads (2.10)", () => {
   assert.ok(!C.setPackBoard(hub, g.id, true, as("d-h", "2026-03-01T10:01")).ok);
   void hb; void b; void c;
 });
+
+test("a repeating task's next copy waits for its day (2.10.1)", () => {
+  const s = C.createState({ now: at("2026-03-02T08:00"), deviceId: DEV, empty: true });
+  const t = C.addTask(s, { title: "Water", due: "2026-03-02T18:00", points: 10, note: "", repeat: { freq: "daily" } }, ctx("2026-03-02T08:00")).task;
+  assert.equal(C.opensAt(s, t), 0, "the first one is open");
+  const r = C.completeTask(s, t.id, ctx("2026-03-02T09:00"));
+  assert.ok(r.ok && r.next);
+  assert.equal(r.next.due, "2026-03-03T18:00");
+  assert.equal(C.opensAt(s, r.next), at("2026-03-03T00:00"));
+  const early = C.completeTask(s, r.next.id, ctx("2026-03-02T21:00"));
+  assert.equal(early.reason, "not-yet", "tomorrow's can't be done tonight");
+  assert.equal(early.opensAt, at("2026-03-03T00:00"));
+  assert.ok(C.completeTask(s, r.next.id, ctx("2026-03-03T07:00")).ok, "it can in the morning");
+  // Weekly on Saturdays: open from the Sunday after the last one.
+  const w = C.addTask(s, { title: "Walk", due: "2026-03-07T18:00", points: 10, note: "", repeat: { freq: "weekly", days: [6] } }, ctx("2026-03-02T08:00")).task;
+  const wn = C.completeTask(s, w.id, ctx("2026-03-04T10:00")).next;
+  assert.equal(wn.due, "2026-03-14T18:00");
+  assert.equal(C.opensAt(s, wn), at("2026-03-08T00:00"));
+  assert.equal(C.completeTask(s, wn.id, ctx("2026-03-07T20:00")).reason, "not-yet");
+  assert.ok(C.completeTask(s, wn.id, ctx("2026-03-10T10:00")).ok, "any day of its week");
+  // Done late: today's next copy is open at once (never after the start of its own day).
+  const d = C.addTask(s, { title: "Stretch", due: "2026-03-01T08:00", points: 5, note: "", repeat: { freq: "daily" } }, ctx("2026-03-01T07:00")).task;
+  const dn = C.completeTask(s, d.id, ctx("2026-03-03T07:00")).next;
+  assert.equal(dn.due, "2026-03-03T08:00");
+  assert.ok(C.completeTask(s, dn.id, ctx("2026-03-03T07:30")).ok);
+});

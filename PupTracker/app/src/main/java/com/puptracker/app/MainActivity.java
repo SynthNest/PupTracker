@@ -633,12 +633,20 @@ public class MainActivity extends Activity {
 
         // ------------------------------------------------------------- task proof (photos, voice)
 
-        /** source "camera" or "gallery". The finished photo arrives as "proofPhoto" { ok, id }. */
+        /**
+         * Proof photos are taken live with the camera (2.10.1: the owner's rule, no gallery picks, so an old photo
+         * can't be handed in). source is kept for older pages; anything but "camera" is refused.
+         * The finished photo arrives as "proofPhoto" { ok, id }.
+         */
         @JavascriptInterface public void takeProofPhoto(String source) {
             if (!trusted()) return;
             final boolean camera = "camera".equals(source);
             runOnUiThread(() -> {
-                if (camera) {
+                if (!camera) {
+                    JSONObject r = new JSONObject();
+                    try { r.put("ok", false); r.put("error", "Proof photos must be taken with the camera."); } catch (JSONException ignored) { }
+                    sendEvent("proofPhoto", r);
+                } else {
                     CaptureProvider.shotFile(MainActivity.this).delete();
                     Uri out = CaptureProvider.shotUri(MainActivity.this);
                     Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, out)
@@ -647,16 +655,8 @@ public class MainActivity extends Activity {
                     try { startActivityForResult(i, REQ_PROOF_CAMERA); }
                     catch (ActivityNotFoundException e) {
                         JSONObject r = new JSONObject();
-                        try { r.put("ok", false); r.put("error", "No camera app found. Choose a photo instead."); } catch (JSONException ignored) { }
+                        try { r.put("ok", false); r.put("error", "No camera app found. Proof photos need the camera."); } catch (JSONException ignored) { }
                         sendEvent("proofPhoto", r);
-                    }
-                } else {
-                    Intent i = Build.VERSION.SDK_INT >= 33 ? new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*")
-                            : new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
-                    try { startActivityForResult(i, REQ_PROOF_PICK); }
-                    catch (ActivityNotFoundException e) {
-                        try { startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), REQ_PROOF_PICK); }
-                        catch (ActivityNotFoundException ignored) { }
                     }
                 }
             });

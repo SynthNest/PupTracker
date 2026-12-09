@@ -66,7 +66,7 @@ server and no third-party service**.
 - **Avatars:** pick a premade look (owner looks such as 👑 🦁 🐉 🗝️, or pup looks), a style (a collar for pups or a glowing ring for owners by default), a colour and a small badge. You can also **use your own photo**: it is picked with Android's photo picker (no storage permission), cropped to a small square on the phone, and shared only with your paired partner.
 - **Separate points:** every point belongs to one person. In owner/pup mode only the pup earns and spends points.
 - **Tasks:** create, edit and delete tasks with a due date and time, points and a note. Input is validated, and titles and notes are shown as plain text.
-- **Repeats:** daily, weekdays, weekly on chosen days (every N weeks), or monthly. A repeat can have an end date. Completing a task late skips the missed slots, and completing the same occurrence twice never creates two next occurrences.
+- **Repeats:** daily, weekdays, weekly on chosen days (every N weeks), or monthly. A repeat can have an end date. The next copy waits for its day (2.10.1): finishing today's daily task shows tomorrow's with 🔒 "Opens tomorrow", and a weekly one opens the day after the last one was due. Completing a task late skips the missed slots, and completing the same occurrence twice never creates two next occurrences.
 - **Points ledger:** points come from an append-only ledger, each entry belonging to one person, of completions, reopens, redemptions and adjustments. A double tap or two partners completing the same task can't award points twice.
 - **Rewards:** add, edit and delete your own rewards and redeem them with points. Redemption history appears under Progress.
 - **Check-ins (traffic light):**
@@ -119,6 +119,7 @@ server and no third-party service**.
   - The owner can still tick a proof task directly (say they saw it done), after a confirmation.
   - Handed in by the deadline counts as on time: it's never counted as missed, however long the check takes.
   - On your own, handing in completes the task. As equals, the other person checks it.
+  - Proof photos are taken live with the camera (2.10.1): there's no "choose a photo", so an old picture can't be handed in.
   - Photos never go to the gallery and the app never uploads anything: the files stay in the app's private storage on the pup's phone and are copied to the owner's phone directly over your Wi-Fi, encrypted. They're deleted 30 days after being checked; backups contain only the record, not the files.
   - The microphone is only used while you're recording, and Android asks first. Leaving the app stops a recording.
 - **Routines** (Tasks → Routines; set up by the owner, or by you on your own): a checklist for the morning or evening, on the days you choose, all due by one time.

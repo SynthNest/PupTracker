@@ -632,6 +632,9 @@
     if (folded.done.has(id)) return { ok: false, reason: "already-done" };
     // Locked once missed, unless this completion happened before the deadline (a "Done" tapped on a notification).
     if (folded.failed.has(id) && ctx.now >= folded.failed.get(id).at) return { ok: false, reason: "missed" };
+    // The next copy of a repeating task waits for its day (2.10.1).
+    const opens = opensAt(state, task, folded);
+    if (opens && ctx.now < opens) return { ok: false, reason: "not-yet", opensAt: opens };
     // A task that needs proof is done when its proof is approved; only an owner can tick it straight away.
     if (needsProof(task) && !ctx.proofOk && !canSkipProof(state, ctx.by)) return { ok: false, reason: "proof" };
     const pend = pendingSubmission(state, id);
@@ -641,6 +644,29 @@
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-completed", ref: id, text: task.title });
     const next = addNextOccurrence(state, task, ctx);
     return { ok: true, next, points: task.points };
+  }
+
+  /**
+   * When a repeating task's next copy can be done (2.10.1): from the day after the one before it was due (or done,
+   * if later), and never later than the start of its own day. Finishing today's daily task doesn't let tomorrow's be
+   * ticked straight away. 0 = any time (a one-off task, or the first of a series). folded: foldLedger(ledger), optional.
+   */
+  function opensAt(state, task, folded) {
+    if (!task || !task.seriesId || !task.repeat || task.repeat.freq === "none") return 0;
+    const due = toMillis(task.due);
+    if (!Number.isFinite(due)) return 0;
+    let prev = null;
+    for (const t of state.tasks || []) {
+      if (t.deleted || t.id === task.id || t.seriesId !== task.seriesId) continue;
+      const d = toMillis(t.due);
+      if (Number.isFinite(d) && d < due && (!prev || d > prev.d)) prev = { t, d };
+    }
+    if (!prev) return 0;
+    const f = folded || foldLedger(state.ledger);
+    const doneEntry = f.done.get(prev.t.id);
+    const after = Math.max(prev.d, doneEntry ? doneEntry.at : 0);
+    const a = new Date(after), own = new Date(due);
+    return Math.min(new Date(a.getFullYear(), a.getMonth(), a.getDate() + 1).getTime(), new Date(own.getFullYear(), own.getMonth(), own.getDate()).getTime());
   }
 
   /** A routine's next occurrence after this one is done or missed (unless it already exists). */
@@ -814,6 +840,8 @@
     const folded = foldLedger(state.ledger);
     if (folded.done.has(taskId)) return no("This task is already done.");
     if (folded.failed.has(taskId)) return no("This task was missed, so it's locked.");
+    const opens = opensAt(state, task, folded);
+    if (opens && ctx.now < opens) return no("This one isn't open yet: it can be done from " + new Date(opens).toDateString() + ".");
     if (pendingSubmission(state, taskId)) return no("This is already waiting to be checked.");
     const i = input || {};
     const photos = Array.from(new Set((Array.isArray(i.photos) ? i.photos : []).filter((x) => typeof x === "string" && PHOTO_ID_RE.test(x))));
@@ -3751,7 +3779,7 @@
     COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,
     canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
-    defaultRepeat, normalizeRepeat, nextDue, repeatLabel,
+    defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt,
     createState, defaultSettings, defaultProfile, touchMember,
     foldLedger, isDone, visibleTasks,
     validateTaskInput, addTask, updateTask, deleteTask, completeTask, reopenTask,
