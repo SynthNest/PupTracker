@@ -2111,3 +2111,65 @@ test("group chats: leaving, removing someone and ending the group (2.9)", () => 
   assert.equal(C.endGroup([b], gid, as("d-b", "2026-03-01T10:11")).ok, false, "only the hub ends a group");
   assert.equal(C.chatList(hub, "d-h", t("10:12")).filter((x) => x.kind === "group").length, 0);
 });
+
+test("pack board: the hub starts it, each member opts in, numbers come only from the hub (2.10)", () => {
+  const { hb, hc, b, c, hub } = groupOf();
+  const t = (s) => at("2026-03-01T" + s); // a Sunday
+  const sync = (s) => { syncBoth(hb, b, t(s)); syncBoth(hc, c, t(s)); C.relayGroups(hub, "d-h", t(s)); syncBoth(hb, b, t(s)); syncBoth(hc, c, t(s)); };
+  const g = C.createGroup(hub, { name: "Pack", members: ["d-b", "d-c"] }, as("d-h", "2026-03-01T10:00")).group;
+  sync("10:01");
+  C.answerGroup([b], g.id, "joined", as("d-b", "2026-03-01T10:02"));
+  C.answerGroup([c], g.id, "joined", as("d-c", "2026-03-01T10:02"));
+  sync("10:03");
+  assert.equal(C.packBoard(hub, g.id, "d-h", t("10:03")).allowed, true, "the hub leads both");
+  assert.ok(!C.setPackBoard([b], g.id, true, as("d-b", "2026-03-01T10:04")).ok, "only the hub");
+  assert.ok(C.setPackBoard(hub, g.id, true, as("d-h", "2026-03-01T10:04")).ok);
+  assert.ok(C.alertsFor(hb, "d-b", t("10:04")).some((x) => x.id.startsWith("gb:" + g.id + ":")), "members are asked");
+  sync("10:05");
+  assert.deepEqual(C.packBoard([b], g.id, "d-b", t("10:05")), { on: true, allowed: false, mine: "", hub: false, rows: [] }, "nothing shown before joining it");
+  // Points: Bee 5 (a bonus), Cat a 10-point task and a 3-point bonus.
+  C.sendNote(hb, { text: "Good", points: 5 }, as("d-h", "2026-03-01T10:06"));
+  const task = C.addTask(hc, { title: "Walk", due: "2026-03-01T18:00", points: 10, note: "", repeat: "none" }, as("d-h", "2026-03-01T10:06")).task;
+  assert.ok(C.completeTask(hc, task.id, as("d-c", "2026-03-01T10:07")).ok);
+  C.sendNote(hc, { text: "Nice", points: 3 }, as("d-h", "2026-03-01T10:07"));
+  C.answerPackBoard([b], g.id, "in", as("d-b", "2026-03-01T10:08"));
+  C.answerPackBoard([c], g.id, "out", as("d-c", "2026-03-01T10:08"));
+  sync("10:09");
+  assert.deepEqual(C.packBoard([b], g.id, "d-b", t("10:09")).rows.map((r) => [r.name, r.week, r.rank]), [["Bee", 5, 1]], "Cat said no: not on Bee's board");
+  assert.deepEqual(C.packBoard([c], g.id, "d-c", t("10:09")).rows, [], "and Cat sees nothing");
+  assert.ok(!JSON.stringify(c.chats).includes('"week"'), "no numbers reach someone who stayed out");
+  C.answerPackBoard([c], g.id, "in", as("d-c", "2026-03-01T10:10"));
+  sync("10:11");
+  const rows = C.packBoard([b], g.id, "d-b", t("10:11")).rows;
+  assert.deepEqual(rows.map((r) => [r.name, r.week, r.tasks, r.rank]), [["Cat", 13, 1, 1], ["Bee", 5, 0, 2]]);
+  assert.equal(rows[0].balance, 13);
+  // Bee can't make up numbers: the hub ignores a member's copy of the group.
+  b.chats[0].board.rows[0].week = 999; b.chats[0].updatedAt += 10;
+  sync("10:12");
+  assert.equal(C.packBoard(hub, g.id, "d-h", t("10:12")).rows.find((r) => r.id === "d-b").week, 5);
+  // Someone on a break (red / paused) shows last, without a place.
+  hc.members = hc.members || {}; hc.members["d-c"] = { ...(hc.members["d-c"] || {}), name: "Cat", paused: true };
+  assert.deepEqual(C.packBoard(hub, g.id, "d-h", t("10:13")).rows.map((r) => [r.name, r.rank, r.away]), [["Bee", 1, false], ["Cat", 0, true]]);
+  hc.members["d-c"].paused = false;
+  // A fresh start each Monday.
+  assert.equal(C.packStats(hc, "d-c", at("2026-03-02T09:00")).week, 0);
+  assert.equal(C.packStats(hc, "d-c", at("2026-03-02T09:00")).balance, 13, "the balance stays");
+  // Leaving the board takes it away again; switching it off clears it for everyone.
+  C.answerPackBoard([b], g.id, "out", as("d-b", "2026-03-01T10:14"));
+  sync("10:15");
+  assert.deepEqual(C.packBoard([b], g.id, "d-b", t("10:15")).rows, []);
+  assert.deepEqual(C.packBoard([c], g.id, "d-c", t("10:15")).rows.map((r) => r.name), ["Cat"]);
+  C.setPackBoard(hub, g.id, false, as("d-h", "2026-03-01T10:16"));
+  sync("10:17");
+  assert.equal(C.packBoard([c], g.id, "d-c", t("10:17")).on, false);
+  assert.deepEqual(c.chats[0].board.rows, []);
+});
+
+test("pack board: only for a group of people the hub leads (2.10)", () => {
+  const { hb, hc, b, c, hub } = groupOf();
+  hc.partner.role = "organizer"; // Cat leads too ("we both lead")
+  const g = C.createGroup(hub, { name: "Pack", members: ["d-b", "d-c"] }, as("d-h", "2026-03-01T10:00")).group;
+  assert.equal(C.packBoard(hub, g.id, "d-h", at("2026-03-01T10:01")).allowed, false);
+  assert.ok(!C.setPackBoard(hub, g.id, true, as("d-h", "2026-03-01T10:01")).ok);
+  void hb; void b; void c;
+});

@@ -85,6 +85,12 @@ server and no third-party service**.
     Your phone passes messages between them (no server), so it should be on with Live notifications for them to arrive
     quickly; it only passes on what each person wrote themselves. Only you can change or end the group. Clicks and
     points stay in one-to-one chats. Everyone in a group needs 2.9.
+  - **Pack leaderboard (2.10):** in a group of people you lead, 🏆 → **Leaderboard on**. Each sub is asked and
+    decides (Join / No thanks) and can leave any time. Those who join see each other ranked by points this week
+    (🥇🥈🥉, ties go to more tasks), with tasks done this week, their streak and points to spend. Nobody sees the board
+    unless they joined it, and they only see others who joined. It starts fresh every Monday. Someone on red or
+    paused shows as "taking a break", without a place. The numbers come from the Dom's phone, so nobody can change
+    their own. Everyone needs 2.10.
   - Each phone keeps messages for as long as its owner picks (**Messages stay on this phone for**: 1 day to Always).
 - **Agreements:**
   - **Rules and protocols** count only when both partners agree to the current wording. Any change asks for fresh agreement, and either person can withdraw at any time.

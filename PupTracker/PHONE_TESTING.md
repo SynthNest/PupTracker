@@ -364,6 +364,18 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4s. Pack leaderboard (2.10)
+- [ ] Dom with two subs (Dom leads both): make a group, both join. 🏆 in the group → Leaderboard on. Each sub gets
+      "🏆 <Dom> started a pack leaderboard" and a gold bar in the chat; tapping either opens the board.
+- [ ] Sub 1 joins, sub 2 taps No thanks: sub 1 sees only themselves; sub 2 sees nothing; the Dom sees sub 1 and
+      "Not on it: <sub 2>".
+- [ ] Sub 2 joins. Do a task each (and a bonus): after syncing, both see the same order with 🥇/🥈, points this week,
+      tasks, streak and points to spend.
+- [ ] A sub calls red: they show "🌙 Taking a break" at the bottom, no place. Back to green: back in the ranking.
+- [ ] Leave the leaderboard: you stop seeing it and the others stop seeing you. Dom switches it off: gone for all.
+- [ ] A group with someone who leads too ("we both lead"): the Dom can't switch the leaderboard on.
+- [ ] Monday: points and tasks this week start from 0; points to spend don't change.
+
 ## 4r. Messages: chats, reactions, groups (2.9)
 - [ ] Check-in → 💬 Messages: one row per partner with the last message, time and an unread count; the Check-in tab
       badge counts unread messages too. After updating, old notes count as read.
