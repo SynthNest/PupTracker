@@ -75,6 +75,11 @@ public final class LanSync {
         void onSyncEvent(String type, JSONObject data);
         /** Merge a partner's payload into that relationship's data (runs the web app) and return our merged payload. */
         String mergeFromPartner(String peer, String payloadJson) throws Exception;
+        /**
+         * Location sharing (2.11): a partner's phone asks where this phone is (the sender is checked already). Return
+         * the answer JSON, or null to say nothing.
+         */
+        default String onLocationAsk(String peer, String json) { return null; }
     }
 
     public static final int DEFAULT_PORT = 47391;
@@ -97,6 +102,8 @@ public final class LanSync {
     private final boolean allowLoopback;
     private final SecureRandom random = new SecureRandom();
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    /** Location questions and answers (2.11): apart from syncs, so a slow sync never holds them up. */
+    private final ExecutorService locIo = Executors.newSingleThreadExecutor();
     private final ExecutorService handlers = Executors.newFixedThreadPool(2);
     private final Object mergeLock = new Object();
 
@@ -762,6 +769,10 @@ public final class LanSync {
             return reply;
         }
         @Override public byte[] onMedia(String id) { return proofFiles(ctx).read(id); }
+        @Override public String onLocation(String json) {
+            String p = peer;
+            return p == null ? null : listener.onLocationAsk(p, json);
+        }
         @Override public void onFresh() { markFresh(peer); }
         @Override public boolean onKnock(byte[] frame) {
             if (!lan || knock != null || !remoteOn()) return false;
@@ -2635,6 +2646,71 @@ public final class LanSync {
         return best;
     }
 
+    // ----------------------------------------------------------------- location sharing (2.11)
+
+    private static final int LOCATION_LAN_MS = 2_500;
+
+    /**
+     * Ask a partner's phone where it is. On the same Wi-Fi straight to it; otherwise as a relay letter that is never
+     * kept (it reaches the partner only if their phone is on the line now). The answer comes as a "location" event
+     * { peer, json, via }; "away" when the partner's phone can't be reached now. Whether to answer is the partner's
+     * phone's own decision (its own sharing switch); nothing here can make it answer.
+     */
+    public boolean askLocation(final String peer, final String json) {
+        if (json == null || json.length() > SyncProtocol.MAX_LOCATION_JSON) return false;
+        final byte[] key;
+        final InetAddress addr;
+        final int port;
+        synchronized (this) {
+            if (!isPeer(peer)) return false;
+            key = loadKey(peer);
+            SharedPreferences p = peerPrefs(peer);
+            addr = parseAllowedHost(p.getString("peerHost", ""));
+            port = p.getInt("peerPort", DEFAULT_PORT);
+        }
+        if (key == null) return false;
+        locIo.execute(() -> {
+            try {
+                if (addr != null && !remoteTestMode) {
+                    try (Socket s = connect(addr, port, LOCATION_LAN_MS * 2, LOCATION_LAN_MS)) {
+                        byte[] k = useFresh(peer, false) ? SyncProtocol.freshKey(s.getInputStream(), s.getOutputStream(), key, random) : key;
+                        String answer;
+                        try { answer = SyncProtocol.location(s.getInputStream(), s.getOutputStream(), k, json, random); }
+                        finally { if (k != key) SyncCrypto.wipe(k); }
+                        emit("location", "peer", peer, "json", answer, "via", "wifi");
+                        return;
+                    } catch (Exception e) {
+                        Log.w(TAG, "location over wifi failed: " + e.getClass().getSimpleName());
+                    }
+                }
+                int st = covered(peer) ? postLetter(peer, Mailbox.LOCATION, Mailbox.SLOT_NOW, json) : -1;
+                if (st <= 0 || (st & RelayLine.NOW) == 0) emit("location", "peer", peer, "json", "{\"away\":1}", "via", st > 0 ? "relay" : "none");
+            } finally {
+                SyncCrypto.wipe(key);
+            }
+        });
+        return true;
+    }
+
+    /** Send a location answer to a partner who is looking (a newer fix): through the relay, never kept. */
+    public void pushLocation(final String peer, final String json) {
+        if (json == null || json.length() > SyncProtocol.MAX_LOCATION_JSON || !isPeer(peer)) return;
+        locIo.execute(() -> { if (covered(peer)) postLetter(peer, Mailbox.LOCATION, Mailbox.SLOT_NOW, json); });
+    }
+
+    /** A location letter: a question (answered with a letter back) or an answer (told to the page). */
+    private void takeLocationLetter(String peer, String payload) {
+        if (payload == null || payload.length() > SyncProtocol.MAX_LOCATION_JSON) return;
+        boolean ask;
+        try { ask = new JSONObject(payload).optInt("ask", 0) == 1; } catch (JSONException e) { return; }
+        if (ask) {
+            String answer = listener.onLocationAsk(peer, payload);
+            if (answer != null) postLetter(peer, Mailbox.LOCATION, Mailbox.SLOT_NOW, answer);
+        } else {
+            emit("location", "peer", peer, "json", payload, "via", "relay");
+        }
+    }
+
     /** syncNow's way through the relay: true when the letter is on its way (and the page was told). */
     private boolean syncByLetter(String peer, String payloadJson) {
         if (!covered(peer)) return false;
@@ -2730,6 +2806,7 @@ public final class LanSync {
             else if (l.kind == Mailbox.TEST_BACK) { LinkedBlockingQueue<Boolean> q = testAnswers.get(peer); if (q != null) q.offer(true); }
             else if (l.kind == Mailbox.MEET) meetNow(peer);
             else if (l.kind == Mailbox.PLACES) { storePeerInfo(peer, l.payload, false); sendPlacesByLetter(peer); }
+            else if (l.kind == Mailbox.LOCATION) takeLocationLetter(peer, l.payload);
             return;
         }
         SharedPreferences p = peerPrefs(peer);

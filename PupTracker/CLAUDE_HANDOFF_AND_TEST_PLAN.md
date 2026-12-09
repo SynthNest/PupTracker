@@ -2392,3 +2392,51 @@ verbs updated. Preview seed gives "Nox" a missed agreement.
 Desktop preview (375 px, real app.js/core.js): the panel with 4 cards for Nox; Still due → chip "💛 Still due";
 Count as missed → confirm → "−5 pts", task moved to Missed, panel 4 → 2; no new console errors. Not verified on
 phones (needs a missed-tasks agreement between two phones).
+
+## 62. v2.11.0 Tracker: consensual location sharing (2026-12-09)
+**Owner's ask:** ethical, fully consensual GPS tracking: an agreement all parties make and can leave any time, people
+always know GPS is on ("GPS: Live" next to the partners pill and on the Live notification), opening the tracker pings
+the other phone, subs can look too if the agreement allows, opens Google Maps (owner chose Maps; checked first that a
+`geo:` intent needs no API key or account; Google's docs say so). Decisions: each person opts in to share their own
+location; red/break keeps sharing; a notification every time someone starts looking. Tracker lives in More.
+
+**Consent model (core.js):** agreement kind `location` (shared, both agree). `settings.shareLocation` per relationship,
+switched only by the person (`setShareLocation`; on needs `locationAgreement`). `touchMember` turns it off whenever the
+agreement isn't active (withdrawn, or wording changed), so re-agreeing never re-shares by itself. The member record
+carries `locShare` so the partner knows. `sharesLocation(state, who, now)`.
+
+**Older phones:** a 2.10 phone rejects a whole sync with an unknown agreement kind, so `NEWER_KINDS` agreements travel
+in `data.agreementsMore` (ignored by old phones; new phones validate them with the rest, skipping kinds they don't know).
+
+**Transport (no sync change):**
+- Same Wi-Fi: new request type `'L'` in `SyncProtocol` (`location()` client, `Host.onLocation`, JSON ≤ 4 KB, opened
+  with the pairing/session key like media; older phones close the connection, which reads as "away").
+- Apart: relay letters of kind `Mailbox.LOCATION` in slot 0 (never kept, only delivered if the partner's line is up,
+  sealed, freshness- and replay-checked by the existing letter code; old phones ignore the kind; the relay needs no
+  change). A question letter is answered with a letter; newer fixes are pushed while someone looks.
+- `LanSync.askLocation(peer, json)` (Wi-Fi first with 2.5 s timeouts, then relay; own executor `locIo` so syncs don't
+  hold it up), `pushLocation`, `takeLocationLetter`; events `location {peer, json, via}`. Listener default
+  `onLocationAsk` → `SyncHub` → `LocationShare.ask`.
+
+**LocationShare (Java):** the page mirrors who this person shares with (`setLocationShares`); a question from anyone
+else gets `{"off":1}`. On a question: remember the watcher (45 s), notify "📍 <name> is looking at your location"
+(once per 5 min per partner; CH_PARTNER), tell the page/Live notification. Answers `noperm` (no permission, or only
+"while using" with the app closed), `gpsoff`, or `{fix:{lat,lng,acc,age,gps}}` + `wait` while no fresh fix. GPS
+(`GPS_PROVIDER`, 3 s) runs only while someone watches; until its first fix, Android's cached last-known fixes are used
+(no new request to anyone). Fix kept in memory only, forgotten 3 min after the last question. Permissions:
+FINE/COARSE/BACKGROUND in the manifest; `requestLocationPermission("while"|"always")`, `openAppSettings`.
+`openMap(lat,lng,label)`: `geo:0,0?q=lat,lng(label)` to Google Maps, falling back to any maps app.
+
+**UI:** More → 📍 Tracker: a card per partner (agreement state / Make one; own switch; "👀 looking now"; Find, spot
+age and accuracy, Open in Google Maps, Stop looking; permission hints). Polling every 10 s while the tab is shown and
+visible, looks end after 15 min; the first fix opens Maps. Header `#gps-pill` (GPS on / GPS: Live), Live notification
+suffix. Agreement kind text, activity verbs.
+
+**Verified:** Node 115 (2 new: consent rules, old-phone payload split), JVM 135 (new: location over Wi-Fi with the key
+only; a non-answering phone closes), lint 0 errors. Emulators (API 33, through the real relay, fake GPS): A made the
+agreement, B agreed and switched on; A → Find: B notified "📍 Pup is looking at your location", B's pill "GPS: Live",
+Live notification "Connected · 📍 GPS: Live"; Google Maps opened on A with pin "Nebula" at 48.8584, 2.2945 (Maps'
+first-run sign-in skipped, nothing accepted). B's app closed + moved: A's newest spot 48.8606, 2.3376. Stop looking:
+B back to "GPS on", GPS unregistered ~45 s after the last question. B switched off while A looked: A shows "isn't
+sharing". Not verified: Samsung battery limits, real GPS indoors, the Wi-Fi path between real phones (emulators can't
+reach each other directly), the permission dialogs (granted with adb here).

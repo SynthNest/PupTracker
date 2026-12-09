@@ -364,6 +364,19 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4w. Tracker: location sharing (2.11)
+- [ ] More → Tracker on both phones: "No location-sharing agreement yet" → **Make one** → Agreements opens with
+      "Location sharing" filled in → Add. The other phone agrees.
+- [ ] Phone B: tick **Share my location with A**. Android asks for location (allow), then the app offers "Allow all the
+      time" (choose it). The top bar shows **📍 GPS on**; the Live notification says "Connected · 📍 GPS on".
+- [ ] Phone A: **📍 Find B**. B gets "📍 A is looking at your location", B's top bar turns **📍 GPS: Live**. Within
+      ~15 s Google Maps opens on A with a pin named B at B's spot. Back in Pup Tracker: "Spot just now · ±… m".
+- [ ] Close Pup Tracker on B (Live notifications on), walk somewhere, and on A tap **Open in Google Maps**: the newer
+      spot. Try it apart (B on mobile data): it should still work through the relay.
+- [ ] A taps **Stop looking**: within a minute B's tags go back to "GPS on" and Android's location icon goes away.
+- [ ] B unticks sharing while A looks: A shows "B isn't sharing their location with you".
+- [ ] B withdraws from the agreement: B's switch is off and stays off after agreeing again.
+
 ## 4v. After a yellow check-in (2.10.3)
 - [ ] With a missed-tasks agreement: the sub checks in yellow. The Dom's banner says to talk, then decide; Tasks shows
       "💛 After a yellow check-in" with the sub's tasks due in the next day. The sub's tasks show "💛 <Dom> will decide".

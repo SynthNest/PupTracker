@@ -34,6 +34,7 @@ public class LiveService extends Service {
     private int mode = NONE;
     private boolean listening;
     private boolean shownReachable = true;
+    private String shownGps = "";
     private android.os.PowerManager.WakeLock wakeLock;
 
     private static boolean liveWanted(Context c) { return LiveAlerts.isOn(c) && SyncHub.lanSync(c).isPaired(); }
@@ -92,7 +93,7 @@ public class LiveService extends Service {
         int want = wanted(this);
         if (want == NONE) { letSleep(); stopSelf(); return; }
         boolean reachable = want != LIVE || SyncHub.lanSync(this).reachableNow();
-        if (want != mode || reachable != shownReachable) {
+        if (want != mode || reachable != shownReachable || !LocationShare.status(this).equals(shownGps)) {
             mode = want;
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             try { if (nm != null) nm.notify(NOTIFICATION_ID, notification(want)); } catch (RuntimeException ignored) { }
@@ -133,11 +134,14 @@ public class LiveService extends Service {
     private Notification notification(int want) {
         boolean pairing = want == PAIRING;
         shownReachable = pairing || SyncHub.lanSync(this).reachableNow();
+        shownGps = LocationShare.status(this);
+        // Location sharing (2.11): "Connected · 📍 GPS on", or "GPS: Live" while someone is looking.
+        String gps = shownGps.isEmpty() || pairing ? "" : " · " + getString("live".equals(shownGps) ? R.string.live_gps_live : R.string.live_gps_on);
         return LiveAlerts.builder(this, LiveAlerts.CH_LIVE)
                 .setSmallIcon(R.drawable.ic_stat_paw)
                 .setColor(0xFFE6A4EF)
                 .setContentTitle(getString(pairing ? R.string.pair_wait_title : R.string.live_on_title))
-                .setContentText(pairing ? getString(R.string.pair_wait_text) : getString(shownReachable ? R.string.live_connected : R.string.live_out_of_sync))
+                .setContentText(pairing ? getString(R.string.pair_wait_text) : getString(shownReachable ? R.string.live_connected : R.string.live_out_of_sync) + gps)
                 .setOngoing(true)
                 .setShowWhen(false)
                 .setContentIntent(LiveAlerts.openApp(this, 2))

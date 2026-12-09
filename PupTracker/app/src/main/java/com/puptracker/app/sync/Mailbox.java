@@ -30,6 +30,8 @@ public final class Mailbox {
     public static final byte SYNC = 'S', REPLY = 'R', TEST = 'T', TEST_BACK = 'U', MEET = 'M';
     /** Where the sending phone can be reached and the keys of its relays (2.7; RemoteLink.format). Older phones ignore it. */
     public static final byte PLACES = 'P';
+    /** Location sharing (2.11): a question or an answer, only ever in slot 0 (never kept). Older phones ignore it. */
+    public static final byte LOCATION = 'L';
 
     private static final byte[] POST_LABEL = ascii("PUPPOST1"), POST_CHECK_LABEL = ascii("PUPPOSTH");
     private static final byte[] CLAIM_LABEL = ascii("PUPCLAIM1"), INBOX_LABEL = ascii("PUPIN1"), KEY_LABEL = ascii("PUPMAILKEY1"), AAD_LABEL = ascii("PUPMB1");

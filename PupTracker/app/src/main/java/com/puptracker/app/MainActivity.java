@@ -55,6 +55,7 @@ public class MainActivity extends Activity {
     private static final int REQ_PROOF_CAMERA = 54;
     private static final int REQ_PROOF_PICK = 55;
     private static final int REQ_MIC = 42;
+    private static final int REQ_LOCATION = 43;
     private static final int MAX_RECORDING_MS = 3 * 60 * 1000;
     private static final int MAX_FILE_BYTES = 10 * 1024 * 1024;
     private static final Pattern FILE_NAME = Pattern.compile("^[A-Za-z0-9._-]{1,80}\\.json$");
@@ -288,6 +289,10 @@ public class MainActivity extends Activity {
             JSONObject d = new JSONObject();
             try { d.put("granted", grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED); } catch (JSONException ignored) { }
             sendEvent("notificationPermission", d);
+        } else if (requestCode == REQ_LOCATION) {
+            JSONObject d = new JSONObject();
+            try { d.put("state", LocationShare.permission(this)); } catch (JSONException ignored) { }
+            sendEvent("locationPermission", d);
         } else if (requestCode == REQ_MIC) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) beginRecording();
             else recordingEvent("denied", "The app needs the microphone to record. You can allow it in Android's app settings.");
@@ -570,6 +575,79 @@ public class MainActivity extends Activity {
 
         // --- home-screen widgets (2.5.11)
         @JavascriptInterface public boolean isHeadless() { return false; }
+
+        // ------------------------------------------------------------- location sharing (2.11)
+
+        /** The partners this person shares their location with (the page works it out from the agreements). */
+        @JavascriptInterface public void setLocationShares(String jsonArray) { if (trusted()) LocationShare.setShares(MainActivity.this, jsonArray); }
+
+        /** "none", "foreground" or "always", and whether location is on in Android's settings. */
+        @JavascriptInterface public String locationState() {
+            if (!trusted()) return "{}";
+            try {
+                JSONObject o = new JSONObject();
+                o.put("permission", LocationShare.permission(MainActivity.this));
+                o.put("on", LocationShare.locationOn(MainActivity.this));
+                o.put("status", LocationShare.status(MainActivity.this));
+                o.put("watching", new org.json.JSONArray(LocationShare.watching()));
+                o.put("askAlways", Build.VERSION.SDK_INT >= 29);
+                return o.toString();
+            } catch (JSONException e) { return "{}"; }
+        }
+
+        /** Ask Android for location: "while" (while using the app) or "always" (also when it's closed). */
+        @JavascriptInterface public void requestLocationPermission(String which) {
+            if (!trusted()) return;
+            runOnUiThread(() -> {
+                if ("always".equals(which) && Build.VERSION.SDK_INT >= 29) requestPermissions(new String[]{Manifest.permission.ACCESS_BACKGROUND_LOCATION}, REQ_LOCATION);
+                else requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOCATION);
+            });
+        }
+
+        /** Android's page for this app's permissions (to switch location to "Allow all the time" by hand). */
+        @JavascriptInterface public void openAppSettings() {
+            if (!trusted()) return;
+            runOnUiThread(() -> {
+                try { startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))); }
+                catch (RuntimeException ignored) { }
+            });
+        }
+
+        /** Android's location settings (location is switched off). */
+        @JavascriptInterface public void openLocationSettings() {
+            if (!trusted()) return;
+            runOnUiThread(() -> {
+                try { startActivity(new Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)); }
+                catch (RuntimeException ignored) { }
+            });
+        }
+
+        /** Ask a partner's phone where it is; the answer comes as a "location" event. */
+        @JavascriptInterface public boolean askLocation(String peer, String json) {
+            return trusted() && SyncHub.lanSync(MainActivity.this).askLocation(peer, json);
+        }
+
+        /**
+         * Show a spot in the person's maps app (Google Maps if it's there, else whatever handles map links): only the
+         * coordinates and a name go to it, no key or account. Returns false when no app can show it.
+         */
+        @JavascriptInterface public boolean openMap(double lat, double lng, String label) {
+            if (!trusted() || Double.isNaN(lat) || Double.isNaN(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return false;
+            String name = LocationShare.cleanName(label).replaceAll("[()]", "");
+            Uri uri = Uri.parse("geo:0,0?q=" + lat + "," + lng + "(" + Uri.encode(name) + ")");
+            final boolean[] ok = {false};
+            final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+            runOnUiThread(() -> {
+                Intent i = new Intent(Intent.ACTION_VIEW, uri).setPackage("com.google.android.apps.maps");
+                try { startActivity(i); ok[0] = true; }
+                catch (android.content.ActivityNotFoundException e) {
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); ok[0] = true; }
+                    catch (android.content.ActivityNotFoundException e2) { ok[0] = false; }
+                } finally { done.countDown(); }
+            });
+            try { done.await(3, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+            return ok[0];
+        }
 
         /** Whether the phone takes its time from the network (2.10.2): a clock set by hand is shown to partners. */
         @JavascriptInterface public boolean clockIsAutomatic() {

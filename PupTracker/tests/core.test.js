@@ -2341,3 +2341,44 @@ test("after a yellow check-in the owner decides: still due, can wait, or count a
   syncBoth(owner, pup, at("2026-03-02T09:01"));
   assert.ok(!C.yellowBoard(owner, "d-a", at("2026-03-02T09:02")).decide.some((x) => x.task.id === E.id));
 });
+
+test("location sharing: both agree, then each switches on their own; withdrawing turns it off (2.11)", () => {
+  const { owner, pup } = ownerPup();
+  assert.equal(C.setShareLocation(pup, true, P("2026-03-01T10:00")).ok, false, "not without the agreement");
+  const g = C.saveAgreement(owner, null, { kind: "location", title: "Share where we are" }, O("2026-03-01T10:00")).agreement;
+  assert.ok(g, "the owner proposes it");
+  syncBoth(owner, pup, at("2026-03-01T10:01"));
+  assert.equal(C.locationAgreement(pup, at("2026-03-01T10:01")), null, "not until both agree");
+  C.respondAgreement(pup, g.id, true, P("2026-03-01T10:02"));
+  C.respondAgreement(owner, g.id, true, O("2026-03-01T10:02"));
+  syncBoth(owner, pup, at("2026-03-01T10:03"));
+  assert.ok(C.locationAgreement(owner, at("2026-03-01T10:03")));
+  // Agreeing doesn't share anything: each person switches it on.
+  assert.equal(C.sharesLocation(owner, "d-b", at("2026-03-01T10:03")), false);
+  assert.ok(C.setShareLocation(pup, true, P("2026-03-01T10:04")).ok);
+  syncBoth(owner, pup, at("2026-03-01T10:05"));
+  assert.equal(C.sharesLocation(owner, "d-b", at("2026-03-01T10:05")), true, "the owner sees the pup shares");
+  assert.equal(C.sharesLocation(pup, "d-a", at("2026-03-01T10:05")), false, "the owner didn't switch theirs on");
+  // The pup withdraws from the agreement: their sharing goes off and stays off.
+  C.respondAgreement(pup, g.id, false, P("2026-03-01T11:00"));
+  syncBoth(owner, pup, at("2026-03-01T11:01"));
+  assert.equal(pup.settings.shareLocation, false);
+  assert.equal(C.sharesLocation(owner, "d-b", at("2026-03-01T11:01")), false);
+  C.respondAgreement(pup, g.id, true, P("2026-03-01T12:00"));
+  syncBoth(owner, pup, at("2026-03-01T12:01"));
+  assert.equal(C.sharesLocation(owner, "d-b", at("2026-03-01T12:01")), false, "agreeing again doesn't switch it back on");
+});
+
+test("location agreements travel apart, so a 2.10 phone still syncs; unknown future kinds are skipped (2.11)", () => {
+  const { owner } = ownerPup();
+  C.saveAgreement(owner, null, { kind: "location", title: "Share where we are" }, O("2026-03-01T10:00"));
+  C.saveAgreement(owner, null, { kind: "rule", title: "Be kind" }, O("2026-03-01T10:00"));
+  const p = JSON.parse(JSON.stringify(C.syncPayload(owner, at("2026-03-01T10:01"))));
+  assert.deepEqual(p.data.agreements.map((a) => a.kind), ["rule"], "what a 2.10 phone reads has only kinds it knows");
+  assert.deepEqual(p.data.agreementsMore.map((a) => a.kind), ["location"]);
+  const v = C.validateSyncPayload(p);
+  assert.ok(v.ok);
+  assert.deepEqual(v.data.agreements.map((a) => a.kind).sort(), ["location", "rule"]);
+  p.data.agreementsMore.push({ ...p.data.agreementsMore[0], id: "g-future", kind: "teleport" });
+  assert.ok(C.validateSyncPayload(p).ok, "a kind from a later version doesn't break the sync");
+});
