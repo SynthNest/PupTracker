@@ -23,5 +23,11 @@ node_modules/
 # App updates the relay hands out (publish-update.ps1)
 relay/updates/
 
+# The relay's own files: letters waiting, logs, and its remote-control code (secret)
+relay/mailbox/
+relay/*.log
+relay/*.log.1
+relay/admin-code.txt
+
 # Private notes for Claude on this PC (home addresses etc.): never commit
 CLAUDE.local.md

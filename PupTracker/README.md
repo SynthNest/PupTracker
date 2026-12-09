@@ -393,6 +393,12 @@ out, never a name or a device id) and it keeps undelivered letters, still sealed
 and kind, at most 30 days, 512 MB in all). It can't read, change or move them between inboxes without the phones
 noticing. Each letter carries a counter, so an old letter is never taken twice.
 
+### Remote control of your relay (2.6.1)
+If you run the relay computer, Settings → Stay in sync when apart → Set up or test a relay computer → **Run this relay
+yourself?** lets you check on it and restart it from your phone. Type the code from `admin-code.txt` (next to
+`start-relay.ps1`) once. The code never crosses the network (challenge and answer, signed both ways), wrong guesses lock
+remote control for the hour, and the only commands are "status" and "restart". See `relay/README.md`.
+
 ## Requirements and limitations
 - Android 6.0 (API 23) or newer, with an up-to-date **Android System WebView** (Chrome 80 or newer recommended). If the WebView is too old, the app shows a message asking you to update it.
 - Reminders arrive at the exact minute where Android allows it. On Android 14 and newer, that needs **Alarms & reminders** to be allowed for the app; Settings in the app shows a button for it. Without it, reminders can be a minute or two late.

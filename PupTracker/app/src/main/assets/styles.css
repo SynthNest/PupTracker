@@ -464,3 +464,6 @@ button.status-pill.paused{color:var(--gold)}
 .person[data-rel]{border-left:4px solid var(--pc,var(--line))}
 #checkin-people .people-more{grid-column:1/-1}
 .notes-list{max-height:70vh;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--field-line) transparent}
+.relay-admin{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);display:grid;gap:8px}
+.relay-admin h4{margin:0}
+.relay-admin p{margin:0}

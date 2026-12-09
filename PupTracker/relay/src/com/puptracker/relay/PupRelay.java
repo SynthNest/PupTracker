@@ -133,7 +133,7 @@ public final class PupRelay {
         while (!closed) {
             Socket s;
             try { s = server.accept(); } catch (IOException e) { if (closed) return; continue; }
-            String addr = s.getInetAddress().getHostAddress();
+            String addr = addrKey(s.getInetAddress());
             boolean ok;
             synchronized (lock) {
                 int n = perAddress.getOrDefault(addr, 0);
@@ -174,6 +174,7 @@ public final class PupRelay {
         String start = new String(hello, 0, 4, StandardCharsets.US_ASCII);
         if (start.equals("GET ") || start.equals("HEAD")) { webPage(s, in, start.equals("GET ")); return; }
         if (start.equals("PUPL")) { handleLine(s, in); return; }
+        if (start.equals("PUPA")) { handleAdmin(s, in); return; }
         while (got < HELLO_LEN) { int n = in.read(hello, got, HELLO_LEN - got); if (n < 0) return; got += n; }
         for (int i = 0; i < MAGIC.length; i++) if (hello[i] != MAGIC[i]) return;
         String token = hex(hello, 7, TOKEN_LEN);
@@ -562,18 +563,18 @@ public final class PupRelay {
         while (got < rest.length) { int n = in.read(rest, got, rest.length - got); if (n < 0) return; got += n; }
         for (int i = 4; i < LINE_MAGIC.length; i++) if (rest[i - 4] != LINE_MAGIC[i]) return;
         int minutes = Math.max(1, Math.min(30, rest[rest.length - 1] & 0xff));
-        Line line = new Line(s, s.getInetAddress().getHostAddress(), minutes * pingMinuteMs);
+        Line line = new Line(s, addrKey(s.getInetAddress()), minutes * pingMinuteMs);
         synchronized (lock) {
             int fromHere = 0;
             for (Line l : lines) if (l.addr.equals(line.addr)) fromHere++;
             if (lines.size() >= maxLines || fromHere >= maxLinesPerAddress) {
-                vlog("line refused from " + line.addr + ": full (" + lines.size() + " lines, " + fromHere + " from there)");
+                vlog("line refused from " + masked(line.addr) + ": full (" + lines.size() + " lines, " + fromHere + " from there)");
                 refuse(s, NO_FULL);
                 return;
             }
             lines.add(line);
         }
-        vlog("line " + line.id + " opened from " + line.addr + ", pings every " + minutes + " min");
+        vlog("line " + line.id + " opened from " + masked(line.addr) + ", pings every " + minutes + " min");
         ensurePinger();
         String why = "relay stopping";
         try {
@@ -897,6 +898,166 @@ public final class PupRelay {
         return b;
     }
 
+    // ================================================================= remote control by the relay's owner (2.6.1)
+    //
+    // Whoever runs the relay can check on it and restart it from their phone. They type the relay's remote-control
+    // code (16 characters, kept in admin-code.txt next to the relay) into the app once. The code never crosses the
+    // network: the relay sends a fresh random challenge and the phone answers with an HMAC of it, made with a key from
+    // the code; the relay signs its answer the same way, so the phone knows it's the real relay. Wrong answers are
+    // counted: after a few, the relay stops taking remote control for the rest of the hour.
+    //
+    // phone → relay: "PUPADMN1"
+    // relay → phone: 'H' version(1) | challenge(32)    or 'X' reason (ADMIN_OFF, ADMIN_LOCKED)
+    // phone → relay: command(1) | HMAC(key, "PUPADMIN1" | challenge | command)      's' status, 'r' restart
+    // relay → phone: 'O' | length(2) | JSON | HMAC(key, "PUPADMOK1" | challenge | command | JSON)
+    //                or 'X' reason (ADMIN_WRONG, ADMIN_CANT, ADMIN_UNKNOWN)
+
+    public static final String VERSION = "2.6.1";
+    public static final byte[] ADMIN_MAGIC = "PUPADMN1".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] ADMIN_KEY_LABEL = "PUPADMINKEY1".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] ADMIN_ASK_LABEL = "PUPADMIN1".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] ADMIN_OK_LABEL = "PUPADMOK1".getBytes(StandardCharsets.US_ASCII);
+    public static final String ADMIN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    public static final int ADMIN_CODE_LENGTH = 16; // 80 bits
+    public static final byte ADMIN_OFF = 1, ADMIN_LOCKED = 2, ADMIN_WRONG = 3, ADMIN_CANT = 4, ADMIN_UNKNOWN = 5;
+    public int maxAdminFailsPerHour = 20;          // all addresses together
+    public int maxAdminFailsPerAddress = 5;        // per address (or IPv6 /64), per hour
+    private volatile byte[] adminKey;              // null: remote control is off
+    /** What "restart" does; null when this relay can't restart itself (then the app says to do it on the computer). */
+    public volatile Runnable restartAction;
+    private final long startedAt = System.currentTimeMillis();
+    private long adminHour;                                        // guarded by lock
+    private int adminFails;                                        // guarded by lock
+    private final Map<String, Integer> adminFailsFrom = new HashMap<>(); // guarded by lock
+
+    /** Turns on remote control with this code ("ABCD-EFGH-…", dashes and case don't matter). */
+    public PupRelay adminCode(String code) {
+        String c = normalizeAdminCode(code);
+        if (c == null) throw new IllegalArgumentException("not a remote-control code");
+        adminKey = adminKey(c);
+        return this;
+    }
+
+    public static String normalizeAdminCode(String input) {
+        if (input == null) return null;
+        StringBuilder sb = new StringBuilder();
+        for (char ch : input.trim().toUpperCase(java.util.Locale.ROOT).toCharArray()) {
+            if (ch == '-' || ch == ' ') continue;
+            if (ADMIN_ALPHABET.indexOf(ch) < 0) return null;
+            sb.append(ch);
+        }
+        return sb.length() == ADMIN_CODE_LENGTH ? sb.toString() : null;
+    }
+
+    public static String newAdminCode(SecureRandom random) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < ADMIN_CODE_LENGTH; i++) {
+            if (i > 0 && i % 4 == 0) sb.append('-');
+            sb.append(ADMIN_ALPHABET.charAt(random.nextInt(ADMIN_ALPHABET.length())));
+        }
+        return sb.toString();
+    }
+
+    /** The key both sides make from a (normalized) code. */
+    public static byte[] adminKey(String normalizedCode) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            md.update(ADMIN_KEY_LABEL);
+            return md.digest(normalizedCode.getBytes(StandardCharsets.US_ASCII));
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
+    static byte[] hmac(byte[] key, byte[]... parts) {
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"));
+            for (byte[] p : parts) mac.update(p);
+            return mac.doFinal();
+        } catch (java.security.GeneralSecurityException e) { throw new IllegalStateException(e); }
+    }
+
+    /** Reads the remote-control code from this file, or makes a new one and writes it there. */
+    public static String adminCodeFile(File f) throws IOException {
+        if (f.isFile()) {
+            for (String l : java.nio.file.Files.readAllLines(f.toPath(), StandardCharsets.US_ASCII)) {
+                if (normalizeAdminCode(l) != null) return l.trim();
+            }
+        }
+        String code = newAdminCode(new SecureRandom());
+        String text = code + "\r\n\r\nThe remote-control code of this Pup Tracker relay. To check on the relay or restart it from your\r\n"
+                + "phone: Pup Tracker > Settings > Stay in sync when apart > Set up or test a relay computer > Run this relay.\r\n"
+                + "Keep it to yourself. Delete this file and restart the relay to get a new code (the old one stops working).\r\n";
+        java.nio.file.Files.write(f.toPath(), text.getBytes(StandardCharsets.US_ASCII));
+        return code;
+    }
+
+    private void handleAdmin(Socket s, InputStream in) throws IOException {
+        byte[] rest = new byte[ADMIN_MAGIC.length - 4];
+        new java.io.DataInputStream(in).readFully(rest);
+        for (int i = 4; i < ADMIN_MAGIC.length; i++) if (rest[i - 4] != ADMIN_MAGIC[i]) return;
+        String addr = addrKey(s.getInetAddress());
+        OutputStream out = s.getOutputStream();
+        byte[] key = adminKey;
+        if (key == null) { out.write(new byte[]{NO, ADMIN_OFF}); out.flush(); return; }
+        synchronized (lock) {
+            long hour = System.currentTimeMillis() / 3_600_000;
+            if (hour != adminHour) { adminHour = hour; adminFails = 0; adminFailsFrom.clear(); }
+            if (adminFails >= maxAdminFailsPerHour || adminFailsFrom.getOrDefault(addr, 0) >= maxAdminFailsPerAddress) {
+                out.write(new byte[]{NO, ADMIN_LOCKED}); out.flush(); return;
+            }
+        }
+        byte[] challenge = new byte[32];
+        random.nextBytes(challenge);
+        out.write(concat(new byte[]{'H', 1}, challenge));
+        out.flush();
+        byte[] ask = new byte[33];
+        new java.io.DataInputStream(in).readFully(ask);
+        byte[] command = {ask[0]};
+        if (!java.security.MessageDigest.isEqual(java.util.Arrays.copyOfRange(ask, 1, 33), hmac(key, ADMIN_ASK_LABEL, challenge, command))) {
+            synchronized (lock) { adminFails++; adminFailsFrom.merge(addr, 1, Integer::sum); }
+            log("remote control: wrong code from " + masked(addr));
+            out.write(new byte[]{NO, ADMIN_WRONG}); out.flush();
+            return;
+        }
+        String json;
+        Runnable restart = null;
+        if (command[0] == 's') json = statusJson();
+        else if (command[0] == 'r') {
+            restart = restartAction;
+            if (restart == null) { out.write(new byte[]{NO, ADMIN_CANT}); out.flush(); return; }
+            json = "{\"restarting\":true}";
+        } else { out.write(new byte[]{NO, ADMIN_UNKNOWN}); out.flush(); return; }
+        byte[] body = json.getBytes(StandardCharsets.UTF_8);
+        out.write(new byte[]{'O', (byte) (body.length >>> 8), (byte) body.length});
+        out.write(body);
+        out.write(hmac(key, ADMIN_OK_LABEL, challenge, command, body));
+        out.flush();
+        log("remote control: " + (restart != null ? "restart" : "status") + " asked from " + masked(addr));
+        if (restart != null) {
+            final Runnable r = restart;
+            Thread t = new Thread(() -> { try { Thread.sleep(500); } catch (InterruptedException ignored) { } r.run(); }, "relay-restart");
+            t.start();
+        }
+    }
+
+    /** What the owner's phone shows: version, how long it's been running, phones on it, letters waiting. */
+    String statusJson() {
+        int lineCount, kept, inboxCount; long keptB;
+        synchronized (lock) { lineCount = lines.size(); kept = this.kept.size(); keptB = keptBytes; inboxCount = inboxes.size(); }
+        String update = "";
+        File dir = updatesDir;
+        if (dir != null) {
+            try {
+                String j = new String(java.nio.file.Files.readAllBytes(new File(dir, "latest.json").toPath()), StandardCharsets.UTF_8);
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"versionName\"\\s*:\\s*\"([0-9A-Za-z._-]{1,40})\"").matcher(j);
+                if (m.find()) update = m.group(1);
+            } catch (IOException | RuntimeException ignored) { }
+        }
+        return "{\"version\":\"" + VERSION + "\",\"upMs\":" + (System.currentTimeMillis() - startedAt) + ",\"lines\":" + lineCount
+                + ",\"connections\":" + open.get() + ",\"joins\":" + matches.get() + ",\"kept\":" + kept + ",\"keptBytes\":" + keptB
+                + ",\"inboxes\":" + inboxCount + ",\"canRestart\":" + (restartAction != null) + ",\"update\":\"" + update + "\"}";
+    }
+
     /**
      * /open (2.5.3): makes an invite tappable in any messenger. Messengers only turn web addresses into links, so the
      * invite goes out as {@code http://relay/open#app-link}: the part after # never leaves the phone (browsers don't
@@ -973,7 +1134,49 @@ public final class PupRelay {
         }
     }
 
-    private void log(String m) {
+    /**
+     * The relay's log file (2.6.1, --log): appended to, and when it passes 5 MB it becomes name.1 (the one before is
+     * deleted), so a relay that runs for months doesn't fill the disk.
+     */
+    public static final class LogFile extends OutputStream {
+        private final File f;
+        private final long max;
+        private final OutputStream fallback;
+        private OutputStream o;
+        private long size;
+        public LogFile(File f, long max) { this(f, max, null); }
+        /** fallback: where to write when the file can't be (say, another program holds it), instead of losing it. */
+        public LogFile(File f, long max, OutputStream fallback) { this.f = f; this.max = max; this.fallback = fallback; }
+        private void openIfNeeded() throws IOException {
+            if (o != null) return;
+            size = f.length();
+            o = new java.io.FileOutputStream(f, true);
+        }
+        @Override public synchronized void write(int b) throws IOException { write(new byte[]{(byte) b}, 0, 1); }
+        @Override public synchronized void write(byte[] b, int off, int len) throws IOException {
+            try {
+                openIfNeeded();
+                o.write(b, off, len);
+            } catch (IOException e) {
+                if (o != null) { try { o.close(); } catch (IOException ignored) { } o = null; }
+                if (fallback == null) throw e;
+                fallback.write(b, off, len);
+                fallback.flush();
+                return;
+            }
+            size += len;
+            if (size > max) {
+                o.close();
+                o = null;
+                File old = new File(f.getPath() + ".1");
+                if (old.exists() && !old.delete()) return;
+                if (!f.renameTo(old)) size = 0; // couldn't: carry on in the same file
+            }
+        }
+        @Override public synchronized void flush() throws IOException { if (o != null) o.flush(); else if (fallback != null) fallback.flush(); }
+    }
+
+    void log(String m) {
         if (!quiet) System.out.println(LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")) + "  " + m);
     }
 
@@ -984,6 +1187,25 @@ public final class PupRelay {
     public volatile boolean verbose;
     private void vlog(String m) { if (verbose) log(m); }
     private static String shortInbox(String inbox) { return inbox.length() > 8 ? inbox.substring(0, 8) : inbox; }
+
+    /**
+     * Who a connection's limits count against (2.6.1): an IPv4 address, or for IPv6 the first half (the /64 network).
+     * One home or phone gets a whole /64, so counting single IPv6 addresses let one person slip past every limit.
+     */
+    public static String addrKey(InetAddress a) {
+        if (!(a instanceof java.net.Inet6Address)) return a.getHostAddress();
+        byte[] b = a.getAddress();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 8; i += 2) sb.append(Integer.toHexString(((b[i] & 0xff) << 8) | (b[i + 1] & 0xff))).append(':');
+        return sb.append(":/64").toString();
+    }
+
+    /** An address for the log, cut short (2.6.1): enough to tell networks apart, not to point at someone's home. */
+    public static String masked(String key) {
+        if (key.indexOf(':') >= 0) { String[] g = key.split(":"); return g.length >= 3 ? g[0] + ":" + g[1] + ":" + g[2] + ":…" : "IPv6"; }
+        String[] o = key.split("\\.");
+        return o.length == 4 ? o[0] + "." + o[1] + ".x.x" : "?";
+    }
 
     static String hex(byte[] b, int off, int len) {
         StringBuilder sb = new StringBuilder(len * 2);
@@ -1005,19 +1227,64 @@ public final class PupRelay {
         File data = new File("mailbox");
         File updates = new File("updates");
         boolean verbose = false;
+        File logFile = null, adminFile = null, restartWith = null;
         for (int i = 0; i < args.length; i++) {
             if ("--port".equals(args[i]) && i + 1 < args.length) port = Integer.parseInt(args[++i]);
             else if ("--data".equals(args[i]) && i + 1 < args.length) data = new File(args[++i]);
             else if ("--updates".equals(args[i]) && i + 1 < args.length) updates = new File(args[++i]);
             else if ("--verbose".equals(args[i])) verbose = true;
-            else { System.err.println("Usage: java PupRelay.java [--port " + DEFAULT_PORT + "] [--data mailbox-folder] [--updates updates-folder] [--verbose]"); System.exit(2); }
+            else if ("--log".equals(args[i]) && i + 1 < args.length) logFile = new File(args[++i]);
+            else if ("--admin".equals(args[i]) && i + 1 < args.length) adminFile = new File(args[++i]);
+            else if ("--restart-with".equals(args[i]) && i + 1 < args.length) restartWith = new File(args[++i]);
+            else {
+                System.err.println("Usage: java PupRelay.java [--port " + DEFAULT_PORT + "] [--data mailbox-folder] [--updates updates-folder] [--verbose]"
+                        + " [--log relay.log] [--admin admin-code.txt] [--restart-with start-relay.ps1]");
+                System.exit(2);
+            }
+        }
+        if (logFile != null) {
+            java.io.PrintStream ps = new java.io.PrintStream(new LogFile(logFile, 5L << 20, System.out), true, "UTF-8");
+            System.setOut(ps);
+            System.setErr(ps);
         }
         // "::" listens on IPv6 and IPv4 together.
         PupRelay r = new PupRelay(new InetSocketAddress(InetAddress.getByName("::"), port));
         r.verbose = verbose;
         r.keepIn(data);
         r.serveUpdatesFrom(updates);
-        r.log("Pup Tracker relay listening on port " + r.port() + " (IPv6 and IPv4). Leave this running; Ctrl+C stops it.");
+        if (adminFile != null) {
+            r.adminCode(adminCodeFile(adminFile));
+            r.log("Remote control is on: the code is in " + adminFile.getAbsolutePath());
+        }
+        if (restartWith != null && adminFile != null) {
+            // Restart = start-relay.ps1 again (it waits for this process to end, then starts the relay as usual, with
+            // whatever relay code is there now), then this one stops. Windows only, like start-relay.ps1.
+            final File script = restartWith.getAbsoluteFile();
+            final int p = port;
+            final boolean v = verbose;
+            r.restartAction = () -> {
+                long pid;
+                try { // ProcessHandle by name: this file is also compiled into the Android app's tests, where it's missing
+                    Class<?> ph = Class.forName("java.lang.ProcessHandle");
+                    pid = (Long) ph.getMethod("pid").invoke(ph.getMethod("current").invoke(null));
+                } catch (ReflectiveOperationException | RuntimeException e) { r.log("Couldn't restart: " + e); return; }
+                List<String> cmd = new ArrayList<>(java.util.Arrays.asList("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                        "-File", script.getPath(), "-WaitFor", String.valueOf(pid), "-Port", String.valueOf(p),
+                        "-Java", new File(System.getProperty("java.home"), "bin" + File.separator + "java.exe").getPath()));
+                if (!v) cmd.add("-Quiet");
+                try {
+                    new ProcessBuilder(cmd).directory(script.getParentFile()).redirectErrorStream(true)
+                            .redirectOutput(new File(script.getParentFile(), "relay-restart.log")).start();
+                } catch (IOException e) {
+                    r.log("Couldn't restart: " + e.getMessage());
+                    return;
+                }
+                r.log("Restarting (asked from the app).");
+                r.close();
+                System.exit(0);
+            };
+        }
+        r.log("Pup Tracker relay " + VERSION + " listening on port " + r.port() + " (IPv6 and IPv4). Leave this running; Ctrl+C stops it.");
         r.acceptLoop();
     }
 }

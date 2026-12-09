@@ -1978,3 +1978,59 @@ partner): installs and opens, tab badge shows, people row hidden; its WebView (1
 (sticky, flex gap, line-clamp, 8-digit hex). **Not verified:** several real partners on phones (emulators only have
 one pairing; the owner's Samsung with 3 partners is the real test, PHONE_TESTING 4j); TalkBack reading of the new rows.
 
+## 49. v2.6.1 relay security review; remote control of the relay from the owner's phone (2026-12-08)
+**Why:** a partner of the owner was uneasy about the relay. The owner asked for a security review of the relay and the
+app, fixes for what's found, and (if possible) a way to restart the relay from their phone. The owner allowed
+restarting the real relay for this change (they were away from home).
+**Review (what holds):** letters are AES-GCM sealed with a key from the pairing key, bound to inbox and slot, with
+from/to, freshness and a never-decreasing sequence checked on arrival (no replay, no redirect); inboxes are hashes of a
+pair-only claim; posting needs a pair-only pass (checked against a registered hash before the body is read); joins use
+an HMAC token and the phones then authenticate with the key; remote pairing needs the human-checked number; updates are
+safe over plain HTTP (size + SHA-256 + same signer + higher versionCode + Android's own prompt; notes capped and shown
+as text). WebView: own page only, no file/content access, bridge checks `trusted()`, cleartext off, backup off, only
+the launcher-facing widget providers exported. Relay parsing is length-bounded everywhere, files are name-checked.
+**Findings fixed in the relay:**
+- **IPv6 limits:** every per-address limit (connections, lines, connects/minute, new inboxes/hour, stored bytes) was
+  keyed on the full address. A home or phone has a whole /64, so one person could pass every limit, fill the 20 000
+  inbox table (evicting offline phones' inboxes, so their partners' letters got refused) or the 512 MB letter store.
+  Now `addrKey()`: IPv4 address, or the IPv6 /64. Line.addr and Kept.from use it.
+- **Addresses in the log:** the verbose log (2.5.15) wrote full phone IPs into relay.log for ever (the README said "no
+  addresses"). Now `masked()`: `a.b.x.x` / first three IPv6 groups.
+- **Log growth:** relay.log was a cmd `>>` redirect and grew without end. Now `--log`: `PupRelay.LogFile` appends and
+  rolls over to `.1` past 5 MB (stdout and stderr). Java start failures go to relay-start.log (overwritten each start).
+- Not changed (noted for the owner): connections aren't TLS (contents are sealed anyway; an ISP sees who/when/how much);
+  the relay is open to anyone who speaks its protocol, limited by the caps (a "private relay" key would close that, but
+  needs a protocol change for every phone: offered as an idea); the update channel is plain HTTP (safe, see above).
+**Remote control (relay):** "PUPADMN1" → 'H' 1 | challenge(32) (or 'X' OFF/LOCKED); phone: command(1) | HMAC(key,
+"PUPADMIN1"|challenge|command); relay: 'O' | len(2) | JSON | HMAC(key, "PUPADMOK1"|challenge|command|JSON), or 'X'
+WRONG/CANT/UNKNOWN. key = SHA-256("PUPADMINKEY1" | 16-char code from the pairing-code alphabet, 80 bits). Lock: 5
+wrong per address-key or 20 in all per clock hour. Commands: 's' status (`statusJson`: version, upMs, lines,
+connections, joins, kept, keptBytes, inboxes, canRestart, update = versionName in updates/latest.json), 'r' restart
+(`restartAction`; null → CANT). `--admin file` reads or makes the code (`adminCodeFile`); `--restart-with script`
+sets restartAction (only with --admin): spawn `powershell -File start-relay.ps1 -WaitFor <pid> -Port p -Java <this
+java> [-Quiet]` (output to relay-restart.log), then `close()` and exit. ProcessHandle is reached by reflection because
+PupRelay.java is also compiled into the app's JVM tests against android.jar. `VERSION = "2.6.1"`.
+**start-relay.ps1:** passes `--log`, `--admin admin-code.txt`, `--restart-with` itself; `-WaitFor` waits for the old
+process and the port; the "already running" check now matches the port (a test relay copy on 48401 doesn't block it).
+**App:** `sync/RelayAdmin` (normalizeCode, key, ask → JSON or `Refused(reason)`; checks the relay's signature).
+LanSync: `relayAdminSave(relay, code)` checks the code with a status call before saving; the key is stored wrapped
+with the Keystore (`wrap`, new `unwrap` shared with `loadKey`) in prefs `adminKey` + `adminRelay`; `relayAdmin("status"
+|"restart")`, `relayAdminForget`, `relayAdminRelay`; event "relayAdmin" { ok, command, relay, status | error }. UI in
+the relay guide box: code field + Save, then Check on it / Restart relay (confirm) / Forget code.
+**Not done:** PupRelay.exe (RelayApp) doesn't turn remote control on yet (it would need the code shown in its window
+and an in-process restart); the app says "isn't turned on" for such relays. CLAUDE.md's rule that Claude never
+restarts the real relay is unchanged (only the owner may change it).
+**Verified:** Node 97, JVM 107 (RelayAdminTest 9: same key both sides, status, wrong code + lock, restart only with a
+way and the code, off without a code, code file, /64 keys and masking, log roll-over), lint 0 errors, builds. Test
+relay on 48401 started by a copy of start-relay.ps1 (the real WMI path), emulator A (API 33) pointed at 10.0.2.2:48401:
+wrong code refused and not saved, malformed code caught, right code saved with status; Restart relay → new relay
+process within 3 s, old one gone, the phone's line back within 1 s, Check on it → "running for 0 min". The first try
+found a reflection bug (IllegalAccessException); the relay logged it and kept running.
+**The real relay was NOT restarted:** it had been started from an administrator window (its command line is hidden from
+a normal window, `Stop-Process` → Access denied). Not elevated on purpose (never approve UAC). A start attempt then
+failed silently: the port was taken, and the new relay couldn't open relay.log (still held by the old cmd window), so
+its error was lost. Fixed: `LogFile` falls back to the console (relay-start.log) when the file can't be written (test
+`aLogFileThatCantBeOpenedWritesToTheFallback`); start-relay.ps1 refuses with a message when the port is already in use;
+stop-relay.ps1 says when something holds the port but the window can't see it (an admin-started relay). Security
+note for the owner: run the relay from a normal window; it doesn't need administrator rights. JVM tests: 107.
+

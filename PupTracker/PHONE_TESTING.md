@@ -353,6 +353,17 @@ With 3 or more partners (some you lead, some who lead you, one "we both lead"):
 - [ ] Live notification text with many partners stays short ("N partners").
 - [ ] With only one partner, everything looks like 2.5.15 (no people row, no groups).
 
+## 4k. Relay remote control (2.6.1)
+The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-code.txt next to it).
+- [ ] Settings → Stay in sync when apart → Set up or test a relay computer → Run this relay yourself?: type a wrong
+      code: "That code isn't right…", nothing saved. Type the code from admin-code.txt: "Code saved. ✓ Relay 2.6.1
+      running for …".
+- [ ] Check on it: version, running time, phone lines, letters waiting, app version it hands out.
+- [ ] On mobile data (away from home Wi-Fi): Restart relay → confirm. "Restarting…"; within a minute Check on it says
+      "running for 0 min", and a check-in from your partner still arrives afterwards.
+- [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
+      the log are cut short.
+
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).
 - [ ] Unzip `PupRelay-2.5.3-windows.zip` into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).
