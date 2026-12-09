@@ -618,6 +618,7 @@
   function renderNavBadges() {
     const counts = {};
     for (const st of allRels()) for (const x of attentionOf(st)) counts[x.tab] = (counts[x.tab] || 0) + 1;
+    counts.connect = (counts.connect || 0) + totalUnread(); // unread messages (2.9)
     for (const tab of ["tasks", "rewards", "connect", "agreements"]) {
       const b = $(`#tab-${tab}`);
       let badge = b.querySelector(".tab-badge");
@@ -1108,6 +1109,7 @@
     if (f) { $("#focus-text").textContent = `Showing only ${partnerNameOf(f)}'s things.`; $("#focus-note").style.setProperty("--pc", personColor(f.partner.deviceId)); }
     renderHeader(); renderRequests(); renderTasks(); renderRewards(); renderConnect(); renderAgreements(); renderProgress(); renderTogether();
     renderNavBadges();
+    if ($("#chat-dialog").open) renderChat(false);
   }
 
   // ------------------------------------------------------------ tabs (WAI-ARIA tabs pattern)
@@ -1605,7 +1607,6 @@
   const MOODS = [["0", "–", "No mood"], ["1", "😞", "Very low"], ["2", "😕", "Low"], ["3", "😐", "Okay"], ["4", "🙂", "Good"], ["5", "😄", "Great"]];
   $("#mood-picker").innerHTML = MOODS.map(([v, e, l]) => `<label class="avatar-option"><input type="radio" name="mood" value="${v}" aria-label="${l}"><span>${e}</span></label>`).join("");
   $("#needs-picker").innerHTML = C.NEEDS.map((n) => `<label class="chip-check"><input type="checkbox" value="${n}"><span>${NEED_LABEL[n]}</span></label>`).join("");
-  $("#note-emoji").innerHTML = C.NOTE_EMOJI.map((x) => `<option value="${x}">${x}</option>`).join("");
 
   function resetCheckinForm(color) {
     $$("#checkin-color input").forEach((r) => { r.checked = r.value === color; });
@@ -1624,27 +1625,11 @@
     return `<span class="light-dot ${c.color}" aria-hidden="true"></span> <strong>${esc(COLOR_LABEL[c.color])}</strong> ${bits.join(" ")}${c.private ? ` <span class="chip-soft">Private</span>` : ""}${c.note ? `<span class="checkin-note">“${esc(c.note)}”</span>` : ""}`;
   }
 
-  /** The note form follows the partner picked in it. */
-  function syncNoteForm() {
-    withRel(formRel($("#note-form")), () => {
-      $("#note-points-box").hidden = iAmPup();
-      // Shown to everyone who may click (greyed out with the reason until they can); pups in owner/pup mode can't.
-      const clickWhy = state.partner ? C.canClick(state) : pairFirstForClicks();
-      $("#note-click-box").hidden = R().mode === "owner-pup" && !iAmOwner();
-      $("#note-click").disabled = !!clickWhy;
-      if (clickWhy) $("#note-click").checked = false;
-      $("#note-click-why").textContent = clickWhy || "";
-      $("#note-click-why").hidden = !clickWhy;
-    });
-  }
-  relPickHooks["note-form"] = syncNoteForm;
 
   const COLOR_RANK = { green: 1, yellow: 2, red: 3 };
   function renderConnect() {
     const now = Date.now();
-    relPicker($("#note-form"), () => !!state.partner, { keep: true });
     relPicker($("#checkin-form"), null, { keep: true, all: "Everyone", allFirst: !focusRel() });
-    syncNoteForm();
     const me = state.deviceId;
     const strip = (days) => days.map((d) => `<span class="day-dot ${d.color || "none"}" title="${esc(d.date.toLocaleDateString([], { month: "short", day: "numeric" }))}: ${d.color ? COLOR_LABEL[d.color] : "no check-in"}"></span>`).join("");
     const summary = (days) => days.map((d) => `${d.date.toLocaleDateString([], { weekday: "short" })} ${d.color || "none"}`).join(", ");
@@ -1685,12 +1670,7 @@
     })).join("")
       : `<li class="muted">Check-ins show up here.</li>`;
     renderLetters();
-    $("#notes-keep").value = state.settings.notesKeep || "forever";
-    const notes = eachShown(() => C.visibleNotes(state, now).map((n) => ({ at: n.at,
-      html: tagRel(`<li><span>${n.clicks ? `<span class="click-chip">🔔${n.clicks > 1 ? ` ×${n.clicks}` : ""}</span>` : `<span aria-hidden="true">${esc(n.emoji)}</span>`} ${n.clicks && !n.text ? "Click!" : esc(n.text)}<br><small class="muted">${relDot()}From ${esc(personName(n.by))}${n.by === me && multi() && state.partner ? ` to ${esc(partnerNameOf(state))}` : ""}${n.points ? ` · +${n.points} pts` : ""}</small></span><span class="muted">${esc(fmtWhen(n.at))} <button class="task-action delete" data-delete-note="${esc(n.id)}" aria-label="Remove this note from this phone">×</button></span></li>`) }))).flat()
-      .sort((a, b) => b.at - a.at).slice(0, 30);
-    $("#note-list").innerHTML = notes.length ? notes.map((x) => x.html).join("")
-      : `<li class="muted">No notes yet. A little praise goes a long way.</li>`;
+    renderChats();
   }
 
   let checkinAll = false;
@@ -1746,17 +1726,328 @@
     afterCheckin(res, rels);
   });
 
-  $("#note-form").addEventListener("submit", (e) => {
-    e.preventDefault(); clearErrors(e.currentTarget);
-    const withClick = !$("#note-click-box").hidden && !$("#note-click").disabled && $("#note-click").checked;
-    const res = C.sendNote(state, { text: $("#note-text").value, emoji: $("#note-emoji").value, points: $("#note-points").value, clicks: withClick ? 1 : 0 }, ctx());
-    if (!res.ok) return showErrors(res.errors, { text: ["#note-text", "#err-note-text"], points: ["#note-points", "#err-note-points"], _: ["#note-text", "#err-note-text"] });
-    $("#note-text").value = ""; $("#note-points").value = "0"; $("#note-click").checked = false;
-    if (withClick) { if (state.settings.sound !== "off") playSound("clicker"); syncSoon(); }
-    const total = res.note.points && res.note.to ? C.summary(state, Date.now(), res.note.to).balance : 0;
-    playSound("chime"); toast(res.note.points ? `Note sent with +${res.note.points} pts ${res.note.emoji} · ${memberName(res.note.to)} has ${total} now` : `Note sent ${res.note.emoji}`);
-    save(); renderAll();
+  // ------------------------------------------------------------ messages (2.9)
+  // Kind notes became a messenger: a list of chats on Check-in (one per partner, and group chats), each opening a
+  // full-screen conversation with bubbles, reactions, replies, "Seen", unsend, and in one-to-one chats a click or
+  // bonus points with a message. The rules are in core.js (sendChatMessage, reactTo, relayGroups…).
+
+  let chatKey = "";       // the open chat ("p:<partner>" or "g:<group>")
+  let replyTo = null;     // { id, name, text } while replying
+  let msgFor = null;      // the message the options sheet is for
+  function myId() { return state.deviceId; }
+  // Notes from before this phone had messages (2.9) count as read, or an update would greet you with "9+ unread".
+  function chatSince() {
+    let t = Number(storageGet("pup_chat_since"));
+    if (!t) { t = Date.now(); storageSet("pup_chat_since", String(t)); }
+    return t;
+  }
+  function chats() { return C.chatList(allRels(), myId(), Date.now(), chatSince()); }
+  function chatEntry(key) { return chats().find((c) => c.key === key) || null; }
+
+  /** The chats shown: all, or with one person focused, theirs and the groups they're in. */
+  function chatsShown() {
+    const rels = allRels(), list = chats(), f = focusRel();
+    if (!f) return list;
+    return list.filter((c) => (c.kind === "pair" ? c.partner === f.partner.deviceId : C.chatHome(rels, c.key, myId()).all.includes(f)));
+  }
+  function totalUnread() { return chats().reduce((s, c) => s + c.unread, 0); }
+
+  function shortTime(ms) {
+    const d = new Date(ms), now = new Date();
+    if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const y = new Date(now); y.setDate(y.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return "Yesterday";
+    return d.toLocaleDateString([], { month: "short", day: "numeric" });
+  }
+  function dayLabel(ms) {
+    const d = new Date(ms), now = new Date(), y = new Date(now); y.setDate(y.getDate() - 1);
+    if (d.toDateString() === now.toDateString()) return "Today";
+    if (d.toDateString() === y.toDateString()) return "Yesterday";
+    return d.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" });
+  }
+  function chatFace(c) {
+    if (c.kind === "group") return `<span class="group-face" aria-hidden="true">👥</span>`;
+    const st = book.rels[c.partner];
+    return st ? withRel(st, () => miniAvatar(c.partner)) : "";
+  }
+  function previewOf(c) {
+    if (c.status === "invited") return "Invited you to a group chat";
+    const n = c.last;
+    if (!n) return c.status === "hub" && !C.chatHome(allRels(), c.key, myId()).states.length ? "Waiting for people to join" : "Say hello 👋";
+    const who = n.by === myId() ? "You: " : c.kind === "group" ? `${n.name || "Someone"}: ` : "";
+    return who + (n.text || "🔔 Click");
+  }
+
+  function renderChats() {
+    $("#notes-keep").value = state.settings.notesKeep || "forever";
+    $("#group-new").hidden = book.order.length < 2;
+    const list = chatsShown();
+    $("#chat-list").innerHTML = list.length ? list.map((c) => `<li><button type="button" class="chat-row-item${c.unread ? " unread" : ""}" data-chat="${esc(c.key)}"${c.kind === "pair" ? ` style="${pcStyle(c.partner)}"` : ""}>${chatFace(c)}<span class="chat-row-main"><strong>${esc(c.name)}</strong><span class="chat-preview">${esc(previewOf(c))}</span></span><span class="chat-row-side">${c.last ? esc(shortTime(c.last.at)) : ""}${c.unread ? `<span class="chat-count" aria-label="${c.unread} unread">${c.unread > 9 ? "9+" : c.unread}</span>` : ""}</span></button></li>`).join("")
+      : `<li class="chat-empty">Pair with someone to start chatting.</li>`;
+  }
+  $("#chat-list").addEventListener("click", (e) => { const b = e.target.closest("[data-chat]"); if (b) openChat(b.dataset.chat); });
+
+  function openChat(key) {
+    if (!C.chatHome(allRels(), key, myId())) return;
+    if (chatKey !== key) { replyTo = null; $("#chat-text").value = ""; fitChatText(); }
+    chatKey = key;
+    showExtras(false);
+    $("#err-chat").textContent = "";
+    if (!$("#chat-dialog").open) openDialog($("#chat-dialog"));
+    renderChat(true);
+  }
+  $("#chat-dialog").addEventListener("close", () => { chatKey = ""; replyTo = null; renderChats(); renderNavBadges(); });
+
+  /** A one-to-one chat's relationship (for clicks and points), or null in a group. */
+  function chatRel() { const h = C.chatHome(allRels(), chatKey, myId()); return h && h.kind === "pair" ? h.states[0] : null; }
+
+  function renderChat(toEnd) {
+    const rels = allRels(), mine = myId(), now = Date.now();
+    const home = C.chatHome(rels, chatKey, mine), entry = chatEntry(chatKey);
+    if (!home || !entry) { if ($("#chat-dialog").open) $("#chat-dialog").close(); return; }
+    const group = home.kind === "group", invited = entry.status === "invited";
+    $("#chat-title").textContent = entry.name;
+    $("#chat-face").innerHTML = chatFace(entry);
+    const people = group ? C.groupPeople(rels, home.id, mine) : [];
+    if (group) {
+      const joined = people.filter((p) => p.status !== "invited");
+      const waiting = people.filter((p) => p.status === "invited").length;
+      $("#chat-sub").textContent = invited ? "Group chat" : andList(joined.map((p) => p.name)) + (waiting ? ` · ${waiting} invited` : "");
+    } else $("#chat-sub").textContent = withRel(home.states[0], () => roleTag(state));
+    $("#chat-more").hidden = !group || invited;
+    $("#chat-more").setAttribute("aria-label", home.hub ? "Change the group" : "Leave the group");
+    $("#chat-invite").hidden = !invited;
+    if (invited) {
+      const hub = home.group.members.find((m) => m.id === home.group.hub);
+      $("#chat-invite-text").textContent = `${hub ? hub.name : "Your partner"} invited you to “${entry.name}”. If you join, the others there see your name and your messages. You can leave any time.`;
+    }
+    $("#chat-form").hidden = invited;
+    const plus = chatRel() ? withRel(chatRel(), () => !(iAmPup() && R().mode === "owner-pup")) : false;
+    $("#chat-plus").hidden = !plus;
+    if (!plus) showExtras(false);
+    syncChatExtras();
+    renderReplyBar();
+
+    const log = $("#chat-log");
+    const nearEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    const msgs = invited ? [] : C.chatMessages(rels, chatKey, mine, now);
+    const items = invited ? { reactions: [] } : C.chatItems(rels, chatKey, mine);
+    const reacts = new Map();
+    for (const r of items.reactions) if (r.emoji) { if (!reacts.has(r.note)) reacts.set(r.note, []); reacts.get(r.note).push(r); }
+    const nameOf = (n) => (n.by === mine ? "You" : group ? n.name || "Someone" : memberNameIn(home.states[0] || home.all[0], n.by));
+    let html = "", lastDay = "";
+    msgs.forEach((n, i) => {
+      const prev = msgs[i - 1], next = msgs[i + 1];
+      const day = new Date(n.at).toDateString();
+      if (day !== lastDay) { html += `<li class="chat-day">${esc(dayLabel(n.at))}</li>`; lastDay = day; }
+      const same = (a, b) => a && b && a.by === b.by && Math.abs(b.at - a.at) < 5 * 60000 && new Date(a.at).toDateString() === new Date(b.at).toDateString();
+      const cont = same(prev, n), endOfRun = !same(n, next), mineMsg = n.by === mine;
+      const quote = n.reply ? `<span class="quote"><b>${esc(n.reply.name || "")}</b>${esc(n.reply.text)}</span>` : "";
+      const extras = (n.clicks ? `<span>🔔${n.clicks > 1 ? ` ×${n.clicks}` : ""}</span>` : "") + (n.points ? `<span>+${n.points} pts</span>` : "");
+      const rs = reacts.get(n.id) || [];
+      const byEmoji = new Map();
+      for (const r of rs) { if (!byEmoji.has(r.emoji)) byEmoji.set(r.emoji, []); byEmoji.get(r.emoji).push(r); }
+      const chips = Array.from(byEmoji, ([emoji, list]) => {
+        const meToo = list.some((r) => r.by === mine), names = list.map((r) => (r.by === mine ? "You" : r.name || memberNameIn(home.states[0] || home.all[0], r.by)));
+        return `<button type="button" class="${meToo ? "me" : ""}" data-react="${esc(emoji)}" data-react-msg="${esc(n.id)}" aria-label="${esc(emoji)} from ${esc(andList(names))}" title="${esc(andList(names))}">${esc(emoji)}${list.length > 1 ? ` ${list.length}` : ""}</button>`;
+      }).join("");
+      const style = group && !mineMsg ? ` style="${pcStyle(n.by)}"` : "";
+      html += `<li class="msg ${mineMsg ? "mine" : "theirs"}${cont ? " cont" : ""}"${style}>`
+        + (group && !mineMsg && !cont ? `<span class="msg-name">${esc(nameOf(n))}</span>` : "")
+        + `<button type="button" class="bubble" data-msg="${esc(n.id)}" aria-label="${esc(nameOf(n))}: ${esc(n.text || "Click")}. Tap for options">${quote}${esc(n.text || "🔔 Click!")}${extras ? `<span class="extras">${extras}</span>` : ""}</button>`
+        + (chips ? `<span class="msg-reactions">${chips}</span>` : "")
+        + (endOfRun ? `<span class="msg-time">${esc(new Date(n.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))}</span>` : "")
+        + `</li>`;
+    });
+    const seen = invited ? [] : C.seenBy(rels, chatKey, mine, now);
+    if (seen.length) html += `<li class="msg-seen">✓ Seen${group ? ` by ${esc(andList(seen.map((id) => (people.find((p) => p.id === id) || {}).name || "someone")))}` : ""}</li>`;
+    if (!msgs.length && !invited) html += `<li class="chat-sys">${group && home.hub && !home.states.length ? "Waiting for people to join. You can write once someone says yes." : "No messages yet. Say hello 👋"}</li>`;
+    log.innerHTML = html;
+    if (toEnd || nearEnd) log.scrollTop = log.scrollHeight;
+    if (!invited && document.visibilityState === "visible") {
+      const changed = C.markChatSeen(rels, chatKey, ctx());
+      if (changed.length) { changed.forEach((st) => dirty.add(relOf(st))); save({ noSync: true }); renderNavBadges(); renderChats(); }
+    }
+  }
+  /** A name as one relationship knows it ("You" for this phone). */
+  function memberNameIn(st, id) { return st ? withRel(st, () => memberName(id)) : "Partner"; }
+
+  function showExtras(on) {
+    $("#chat-extras").hidden = !on;
+    $("#chat-plus").setAttribute("aria-expanded", on ? "true" : "false");
+    if (!on) { $("#chat-click").checked = false; $("#chat-points").value = "0"; }
+  }
+  $("#chat-plus").addEventListener("click", () => { showExtras($("#chat-extras").hidden); syncChatExtras(); });
+  /** Click and points, as the one-to-one relationship allows them (like the old note form). */
+  function syncChatExtras() {
+    const st = chatRel();
+    if (!st) return;
+    withRel(st, () => {
+      $("#chat-points-box").hidden = iAmPup();
+      const why = C.canClick(state);
+      $("#chat-click-box").hidden = R().mode === "owner-pup" && !iAmOwner();
+      $("#chat-click").disabled = !!why;
+      if (why) $("#chat-click").checked = false;
+      $("#chat-click-why").textContent = why || "";
+      $("#chat-click-why").hidden = !why || $("#chat-click-box").hidden;
+    });
+  }
+
+  function renderReplyBar() {
+    $("#chat-reply").hidden = !replyTo;
+    if (replyTo) $("#chat-reply-text").textContent = `↩️ ${replyTo.name}: ${replyTo.text}`;
+  }
+  $("#chat-reply-cancel").addEventListener("click", () => { replyTo = null; renderReplyBar(); $("#chat-text").focus(); });
+
+  function fitChatText() { const t = $("#chat-text"); t.style.height = "auto"; t.style.height = Math.min(120, t.scrollHeight + 2) + "px"; }
+  $("#chat-text").addEventListener("input", fitChatText);
+
+  /** Something changed in these relationships: save, and send it right away (a conversation shouldn't wait). */
+  function chatChanged(changed) {
+    const ids = changed.map(relOf).filter(Boolean);
+    ids.forEach((id) => dirty.add(id));
+    save({ noSync: true });
+    syncSoon(ids);
+  }
+
+  $("#chat-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const st = chatRel(), extras = !!st && !$("#chat-extras").hidden;
+    const withClick = extras && !$("#chat-click-box").hidden && !$("#chat-click").disabled && $("#chat-click").checked;
+    const points = extras && !$("#chat-points-box").hidden ? $("#chat-points").value : 0;
+    const res = C.sendChatMessage(allRels(), chatKey, { text: $("#chat-text").value, reply: replyTo, points, clicks: withClick ? 1 : 0 }, ctx());
+    if (!res.ok) { $("#err-chat").textContent = res.errors[0].message; return; }
+    $("#err-chat").textContent = "";
+    $("#chat-text").value = ""; fitChatText(); replyTo = null; showExtras(false);
+    if (withClick && state.settings.sound !== "off") playSound("clicker");
+    if (res.note.points && st) {
+      const total = withRel(st, () => C.summary(state, Date.now(), res.note.to).balance);
+      toast(`+${res.note.points} pts sent · ${partnerNameOf(st)} has ${total} now`);
+    }
+    chatChanged(res.changed);
+    renderChat(true);
   });
+
+  // The options sheet: react, reply, unsend, remove from this phone.
+  function openMsgOptions(id) {
+    const n = C.chatMessages(allRels(), chatKey, myId(), Date.now()).find((x) => x.id === id);
+    if (!n) return;
+    msgFor = n;
+    const mineMsg = n.by === myId();
+    const my = C.chatItems(allRels(), chatKey, myId()).reactions.find((r) => r.note === id && r.by === myId() && r.emoji);
+    $("#msg-quote").textContent = n.text || "🔔 Click!";
+    $("#msg-reacts").innerHTML = C.REACTIONS.map((x) => `<button type="button" data-pick-react="${esc(x)}" class="${my && my.emoji === x ? "me" : ""}" aria-label="React ${esc(x)}" aria-pressed="${my && my.emoji === x ? "true" : "false"}">${esc(x)}</button>`).join("");
+    $("#msg-unsend").hidden = !mineMsg;
+    openDialog($("#msg-dialog"));
+  }
+  function react(noteId, emoji) {
+    const res = C.reactTo(allRels(), chatKey, noteId, emoji, ctx());
+    if (res.ok) { chatChanged(res.changed); renderChat(false); }
+  }
+  $("#chat-log").addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-react]");
+    if (chip) { react(chip.dataset.reactMsg, chip.dataset.react); return; }
+    const b = e.target.closest("[data-msg]");
+    if (b) openMsgOptions(b.dataset.msg);
+  });
+  $("#msg-reacts").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pick-react]");
+    if (!b || !msgFor) return;
+    $("#msg-dialog").close();
+    react(msgFor.id, b.dataset.pickReact);
+  });
+  $("#msg-reply").addEventListener("click", () => {
+    if (!msgFor) return;
+    const n = msgFor;
+    replyTo = { id: n.id, name: n.by === myId() ? (state.profile.name || "You") : n.name || memberNameIn(chatRel(), n.by), text: (n.text || "🔔 Click!").slice(0, 80) };
+    $("#msg-dialog").close();
+    renderReplyBar();
+    $("#chat-text").focus();
+  });
+  $("#msg-unsend").addEventListener("click", async () => {
+    if (!msgFor) return;
+    const id = msgFor.id;
+    $("#msg-dialog").close();
+    if (!await ask("Unsend this message?", "It's removed from everyone's chat at the next sync. Bonus points it gave are kept.", "Unsend", { danger: true })) return;
+    const res = C.unsendMessage(allRels(), chatKey, id, ctx());
+    if (res.ok) { chatChanged(res.changed); renderChat(false); }
+  });
+  $("#msg-hide").addEventListener("click", () => {
+    if (!msgFor) return;
+    const id = msgFor.id;
+    $("#msg-dialog").close();
+    let gone = false;
+    for (const st of allRels()) if (C.hideNote(st, id).ok) gone = true;
+    if (gone) { save({ noSync: true }); renderChat(false); renderChats(); toast("Removed from this phone"); }
+  });
+
+  // Invitations, leaving, and the hub's group settings.
+  function answerInvite(status) {
+    const home = C.chatHome(allRels(), chatKey, myId());
+    if (!home || home.kind !== "group") return;
+    const res = C.answerGroup(allRels(), home.id, status, ctx());
+    if (!res.ok) return;
+    chatChanged(res.changed);
+    if (status === "joined") { toast("You joined 👋"); renderChat(true); }
+    else { $("#chat-dialog").close(); toast(status === "left" ? "You left the group" : "Invitation declined"); }
+  }
+  $("#chat-join").addEventListener("click", () => answerInvite("joined"));
+  $("#chat-decline").addEventListener("click", () => answerInvite("declined"));
+  $("#chat-more").addEventListener("click", async () => {
+    const home = C.chatHome(allRels(), chatKey, myId());
+    if (!home || home.kind !== "group") return;
+    if (home.hub) { openGroupDialog(home.id); return; }
+    if (await ask("Leave this group?", "You stop getting its messages, and the others see that you left.", "Leave", { danger: true })) answerInvite("left");
+  });
+
+  let editingGroup = "";
+  function openGroupDialog(gid) {
+    editingGroup = gid || "";
+    const rels = allRels(), home = gid ? C.chatHome(rels, "g:" + gid, myId()) : null;
+    const inIt = new Set(home ? home.live.map((st) => st.partner.deviceId) : []);
+    $("#group-title").textContent = gid ? "Change the group" : "New group";
+    $("#group-name").value = home ? home.group.name : "";
+    $("#group-people").innerHTML = book.order.map((id) => {
+      const st = book.rels[id], status = gid && inIt.has(id) ? (C.groupPeople(rels, gid, myId()).find((p) => p.id === id) || {}).status : "";
+      return `<label class="check"><input type="checkbox" value="${esc(id)}"${inIt.has(id) ? " checked" : ""}> ${esc(partnerNameOf(st))}${status ? ` <span class="chip-soft">${esc(status === "invited" ? "invited" : status)}</span>` : ""}</label>`;
+    }).join("");
+    $("#group-save").textContent = gid ? "Save" : "Send invites";
+    $("#group-end").hidden = !gid;
+    $("#err-group-name").textContent = ""; $("#err-group-members").textContent = "";
+    openDialog($("#group-dialog"));
+  }
+  $("#group-new").addEventListener("click", () => openGroupDialog(""));
+  $("#group-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const members = $$("#group-people input:checked").map((x) => x.value);
+    const res = editingGroup ? C.editGroup(allRels(), editingGroup, { name: $("#group-name").value, members }, ctx())
+      : C.createGroup(allRels(), { name: $("#group-name").value, members }, ctx());
+    $("#err-group-name").textContent = ""; $("#err-group-members").textContent = "";
+    if (!res.ok) {
+      for (const er of res.errors) $(er.field === "name" ? "#err-group-name" : "#err-group-members").textContent = er.message;
+      return;
+    }
+    $("#group-dialog").close();
+    chatChanged(res.changed);
+    if (!editingGroup) { toast("Invites sent 💬"); openChat("g:" + res.group.id); } else { toast("Saved"); renderChat(false); }
+    renderChats();
+  });
+  $("#group-end").addEventListener("click", async () => {
+    if (!editingGroup) return;
+    if (!await ask("End this group?", "It's removed for everyone at the next sync, with its messages.", "End it", { danger: true })) return;
+    const res = C.endGroup(allRels(), editingGroup, ctx());
+    $("#group-dialog").close();
+    if (res.ok) { chatChanged(res.changed); if ($("#chat-dialog").open) $("#chat-dialog").close(); toast("Group ended"); renderChats(); }
+  });
+
+  /** As a group's hub: pass on what members wrote (after every merge, also with the app closed). */
+  function relayGroupsNow() {
+    const changed = C.relayGroups(allRels(), myId(), Date.now());
+    if (!changed.length) return;
+    changed.forEach((st) => dirty.add(relOf(st)));
+    persist();
+    syncSoon(changed.map(relOf));
+  }
 
   document.addEventListener("click", async (e) => {
     const dc = e.target.closest("[data-delete-checkin]");
@@ -1766,13 +2057,6 @@
       for (const st of allRels()) if (withRel(st, () => C.deleteCheckin(state, dc.dataset.deleteCheckin, ctx()).ok)) { gone = true; if (st.partner) dirty.add(relOf(st)); }
       if (gone) { save(); renderAll(); }
       return;
-    }
-    const dn = e.target.closest("[data-delete-note]");
-    if (dn) {
-      if (!(await ask("Remove this note?", "It's removed from this phone only: your partner keeps their copy until they remove it. Any bonus points it gave are kept.", "Remove", { danger: true }))) return;
-      let gone = false;
-      for (const st of allRels()) if (C.hideNote(st, dn.dataset.deleteNote).ok) gone = true;
-      if (gone) { save({ noSync: true }); renderAll(); }
     }
   });
 
@@ -3355,6 +3639,7 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
     if (!st) return { ok: false, error: "unknown-device" };
     if (st.partner && v.from !== st.partner.deviceId) return { ok: false, error: "unknown-device" };
     withRel(st, () => mergeInto(v, opts));
+    relayGroupsNow(); // a group's hub passes members' messages on (2.9)
     return { ok: true, st };
   }
 
@@ -3362,7 +3647,8 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
     const before = { alert: (C.partnerAlert(state, Date.now()) || {}).id, notes: new Set(state.notes.map((n) => n.id)), consequences: new Set(state.consequences.map((q) => q.id)),
       requests: new Map(state.requests.map((q) => [q.id, q.status])), ledger: new Set(state.ledger.map((x) => x.id)),
       subs: new Map((state.submissions || []).map((x) => [x.id, x.status])), letters: new Map((state.letters || []).map((l) => [l.id, l.openedAt])),
-      goals: new Map((state.goals || []).map((g) => [g.id, g.stages.filter((x) => x.doneAt).length])), routines: new Set((state.routines || []).map((r) => r.id)) };
+      goals: new Map((state.goals || []).map((g) => [g.id, g.stages.filter((x) => x.doneAt).length])), routines: new Set((state.routines || []).map((r) => r.id)),
+      chats: new Set((state.chats || []).map((g) => g.id)) };
     C.applyMerge(state, C.mergeShared(state, v.data), Date.now());
     C.processRoutines(state, ctx()); // a new or changed routine: set out its steps here too
     announceIncoming(before, opts || {});
@@ -3416,8 +3702,17 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
     if (opened.length) { toast(`💌 ${memberName(opened[opened.length - 1].to)} opened your letter`); return; }
     const routine = (state.routines || []).filter((r) => !r.deleted && r.createdBy !== state.deviceId && !before.routines.has(r.id));
     if (routine.length) { playSound("chime"); toast(`${routine[routine.length - 1].emoji} New routine: ${routine[routine.length - 1].title}`); return; }
-    const fresh = state.notes.filter((n) => !n.deleted && n.by !== state.deviceId && !before.notes.has(n.id));
-    if (fresh.length) { playSound("chime"); toast(`${fresh[fresh.length - 1].emoji} New note from ${memberName(fresh[fresh.length - 1].by)}`); }
+    const invited = (state.chats || []).filter((g) => !g.deleted && g.hub !== state.deviceId && !before.chats.has(g.id));
+    if (invited.length) { playSound("chime"); toast(`💬 ${memberName(invited[0].hub)} invited you to a group chat: ${invited[0].name}. See Check-in.`); return; }
+    // Messages (2.9): nothing to announce for the chat that's open on screen.
+    const fresh = state.notes.filter((n) => !n.deleted && n.by !== state.deviceId && !before.notes.has(n.id) && !C.isPlainClick(n));
+    if (fresh.length) {
+      const n = fresh[fresh.length - 1], key = C.chatKeyOf(n, state);
+      if ($("#chat-dialog").open && chatKey === key && document.visibilityState === "visible") return;
+      const g = n.chat ? (state.chats || []).find((x) => x.id === n.chat) : null;
+      playSound("chime");
+      toast(`💬 ${n.chat ? n.name || "Someone" : memberName(n.by)}${g ? ` in ${g.name}` : ""}: ${n.text}${n.points ? ` (+${n.points} pts)` : ""}`);
+    }
   }
 
   // ------------------------------------------------------------ routines: a daily checklist with a streak
@@ -3999,7 +4294,7 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
    * what it was about (see C.alertsFor): kind notes and check-ins are on Check-in, requests and tasks on Tasks, and so on.
    */
   const ALERT_PLACES = {
-    n: ["connect", ".notes-head"], c: ["connect", "#checkin-list"], lt: ["connect", "#letter-list"], lo: ["connect", "#letter-list"],
+    c: ["connect", "#checkin-list"], lt: ["connect", "#letter-list"], lo: ["connect", "#letter-list"],
     rq: ["tasks", "#request-list"], ra: ["tasks", "#request-list"], t: ["tasks"], rt: ["tasks"], pf: ["tasks"], pa: ["tasks"],
     q: ["agreements", "#consequence-list"], qa: ["agreements", "#consequence-list"], ag: ["agreements"],
     x: ["history"], d: ["history"], rb: ["history"], gs: ["history", "#goal-list"]
@@ -4009,8 +4304,20 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
     if (typeof t.peer === "string" && book.rels[t.peer] && many()) setFocus(t.peer);
     const alert = typeof t.alert === "string" ? t.alert : "";
     const kind = alert.split(":")[0], ref = alert.slice(kind.length + 1).split(":")[0];
-    // A plain click has nothing to read: just open the app (on that partner).
-    if (kind === "n" && allRels().some((st) => C.isPlainClick((st.notes || []).find((n) => n.id === ref)))) return;
+    // Messages (2.9): open the chat. A plain click has nothing to read: just open the app (on that partner).
+    if (["n", "rx", "gi", "gj"].includes(kind)) {
+      let key = kind === "gi" || kind === "gj" ? "g:" + ref : "";
+      for (const st of key ? [] : allRels()) {
+        const r = kind === "rx" ? (st.reactions || []).find((x) => x.id === ref) : null;
+        const n = (st.notes || []).find((x) => x.id === (r ? r.note : ref));
+        if (!n) continue;
+        if (C.isPlainClick(n)) return;
+        key = C.chatKeyOf(n, st);
+        break;
+      }
+      if (key) { selectTab("connect", false, true); setTimeout(() => openChat(key), 300); }
+      return;
+    }
     const place = ALERT_PLACES[kind];
     if (!place) return;
     selectTab(place[0], false, true);
@@ -4169,6 +4476,9 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
         break;
       case "widget":
         applyWidgetActions();
+        break;
+      case "inbox": // a partner's sync arrived while this page was in the background (2.9: a group to pass on)
+        takeInbox();
         break;
       case "focus":
         checkCopiedInvite();

@@ -1941,3 +1941,173 @@ test("a plain click isn't a kind note: it notifies, isn't listed or recorded, an
   syncBoth(a, b, at("2026-03-02T10:40"));
   assert.ok(!b.notes.some((n) => n.id === click.id), "and a sync doesn't bring it back");
 });
+
+// ------------------------------------------------------------ messages (2.9)
+
+test("messages: replies, reactions, unsend, seen and unread between two people (2.9)", () => {
+  const { a, b } = linked();
+  a.profile.name = "Ash"; b.profile.name = "Bee";
+  const key = "p:d-b", keyB = "p:d-a";
+  const m1 = C.sendChatMessage([a], key, { text: "Hi pup" }, as("d-a", "2026-03-01T10:00"));
+  assert.ok(m1.ok && m1.changed[0] === a);
+  syncBoth(a, b, at("2026-03-01T10:01"));
+  const now = at("2026-03-01T10:02");
+  assert.equal(C.unreadCount([b], keyB, "d-b", now), 1);
+  const reply = C.sendChatMessage([b], keyB, { text: "Hello!", reply: { id: m1.note.id, name: "Ash", text: "Hi pup" } }, as("d-b", "2026-03-01T10:03"));
+  assert.deepEqual(reply.note.reply, { id: m1.note.id, name: "Ash", text: "Hi pup" });
+  assert.ok(!b.activity.some((x) => x.ref === reply.note.id), "a conversation isn't Recent activity");
+  assert.equal(C.markChatSeen([b], keyB, as("d-b", "2026-03-01T10:03")).length, 1);
+  assert.equal(C.unreadCount([b], keyB, "d-b", now), 0);
+  assert.equal(C.markChatSeen([b], keyB, as("d-b", "2026-03-01T10:04")).length, 0, "nothing new: nothing to tell");
+  assert.ok(C.reactTo([b], keyB, m1.note.id, "❤️", as("d-b", "2026-03-01T10:04")).ok);
+  assert.equal(C.reactTo([b], keyB, m1.note.id, "🦄", as("d-b", "2026-03-01T10:04")).ok, false, "only the offered reactions");
+  syncBoth(a, b, at("2026-03-01T10:05"));
+  const items = C.chatItems([a], key, "d-a");
+  assert.deepEqual(items.reactions.filter((r) => r.emoji).map((r) => [r.by, r.emoji]), [["d-b", "❤️"]]);
+  assert.equal(C.chatMessages([a], key, "d-a", now).find((n) => n.id === reply.note.id).reply.text, "Hi pup");
+  assert.deepEqual(C.seenBy([a], key, "d-a", at("2026-03-01T10:05")), [], "the newest message is theirs");
+  C.sendChatMessage([a], key, { text: "Good" }, as("d-a", "2026-03-01T10:06"));
+  syncBoth(a, b, at("2026-03-01T10:07"));
+  assert.deepEqual(C.seenBy([a], key, "d-a", at("2026-03-01T10:07")), []);
+  C.markChatSeen([b], keyB, as("d-b", "2026-03-01T10:08"));
+  syncBoth(a, b, at("2026-03-01T10:09"));
+  assert.deepEqual(C.seenBy([a], key, "d-a", at("2026-03-01T10:09")), ["d-b"]);
+  // The same reaction again takes it back, and that travels too.
+  assert.equal(C.reactTo([b], keyB, m1.note.id, "❤️", as("d-b", "2026-03-01T10:10")).emoji, "");
+  syncBoth(a, b, at("2026-03-01T10:11"));
+  assert.equal(C.chatItems([a], key, "d-a").reactions.filter((r) => r.emoji).length, 0);
+  // A partner can't take back your message or change your reaction.
+  assert.equal(C.unsendMessage([b], keyB, m1.note.id, as("d-b", "2026-03-01T10:12")).ok, false);
+  b.reactions.push({ id: "x-fake", note: reply.note.id, chat: "", by: "d-a", name: "Ash", emoji: "😢", at: 1, updatedAt: at("2026-03-01T10:12"), updatedBy: "d-a", deleted: false });
+  C.reactTo([a], key, reply.note.id, "👍", as("d-a", "2026-03-01T10:12"));
+  const fakeId = a.reactions.find((r) => r.by === "d-a").id;
+  b.reactions.find((r) => r.id === fakeId) ? Object.assign(b.reactions.find((r) => r.id === fakeId), { emoji: "😢", updatedAt: at("2026-03-01T11:00") }) : b.reactions.push({ ...a.reactions.find((r) => r.by === "d-a"), emoji: "😢", updatedAt: at("2026-03-01T11:00") });
+  syncBoth(a, b, at("2026-03-01T10:13"));
+  assert.equal(a.reactions.find((r) => r.id === fakeId).emoji, "👍", "your own reaction is yours alone");
+  // Unsend: gone from both chats.
+  assert.ok(C.unsendMessage([a], key, m1.note.id, as("d-a", "2026-03-01T10:14")).ok);
+  syncBoth(a, b, at("2026-03-01T10:15"));
+  assert.ok(!C.chatMessages([b], keyB, "d-b", at("2026-03-01T10:15")).some((n) => n.id === m1.note.id));
+  // A reply survives a round trip through validation and a backup.
+  const back = C.loadState(C.serializeState(b), null, { now: at("2026-03-01T10:16") }).state;
+  assert.ok(back.notes.find((n) => n.id === reply.note.id).reply);
+  assert.equal(back.chatStates.length, b.chatStates.length);
+});
+
+test("messages: a phone on an older version still gets plain notes, and loses nothing of ours (2.9)", () => {
+  const { a, b } = linked();
+  const m = C.sendChatMessage([a], "p:d-b", { text: "Hi", reply: { id: "n-x", name: "B", text: "Yo" } }, as("d-a", "2026-03-01T10:00")).note;
+  C.reactTo([a], "p:d-b", m.id, "🔥", as("d-a", "2026-03-01T10:01"));
+  // An older phone keeps only what it knows and sends that back.
+  const old = JSON.parse(JSON.stringify(C.syncPayload(b, at("2026-03-01T10:02"))));
+  old.data.notes = JSON.parse(JSON.stringify(a.notes)).map(({ reply, ...n }) => n);
+  delete old.data.reactions; delete old.data.chatStates; delete old.data.chats;
+  const v = C.validateSyncPayload(old);
+  assert.ok(v.ok);
+  C.applyMerge(a, C.mergeShared(a, v.data), at("2026-03-01T10:03"));
+  assert.ok(a.notes.find((n) => n.id === m.id).reply, "our reply is kept");
+  assert.equal(a.reactions.length, 1);
+  // Group messages may not carry clicks or points.
+  const bad = C.validateSyncPayload({ ...old, data: { ...old.data, notes: [{ ...m, chat: "g-x", points: 5 }] } });
+  assert.equal(bad.ok, false);
+});
+
+function groupOf() {
+  const mk = (me, name, partner, pname, role) => {
+    const s = C.createState({ now: at("2026-03-01T09:00"), deviceId: me, empty: true });
+    s.profile.name = name; s.profile.role = role;
+    s.partner = { deviceId: partner, name: pname, role: role === "organizer" ? "participant" : "organizer", pairedAt: 1 };
+    return s;
+  };
+  const hb = mk("d-h", "Hub", "d-b", "Bee", "organizer"), hc = mk("d-h", "Hub", "d-c", "Cat", "organizer");
+  const b = mk("d-b", "Bee", "d-h", "Hub", "participant"), c = mk("d-c", "Cat", "d-h", "Hub", "participant");
+  return { hb, hc, b, c, hub: [hb, hc] };
+}
+
+test("group chats: invite, join, the hub passes messages on, and only names of people who joined show (2.9)", () => {
+  const { hb, hc, b, c, hub } = groupOf();
+  const t = (s) => at("2026-03-01T" + s);
+  assert.equal(C.createGroup(hub, { name: "Pack", members: ["d-b"] }, as("d-h", "2026-03-01T10:00")).ok, false, "two people at least");
+  const g = C.createGroup(hub, { name: " Pack ", members: ["d-b", "d-c"] }, as("d-h", "2026-03-01T10:00"));
+  assert.ok(g.ok);
+  const key = "g:" + g.group.id;
+  assert.ok(!C.sendChatMessage(hub, key, { text: "hi" }, as("d-h", "2026-03-01T10:00")).ok, "nobody has joined yet");
+  syncBoth(hb, b, t("10:01")); syncBoth(hc, c, t("10:01"));
+  const bList = C.chatList([b], "d-b", t("10:02"));
+  assert.deepEqual(bList.filter((x) => x.kind === "group").map((x) => [x.name, x.status]), [["Pack", "invited"]]);
+  assert.ok(!JSON.stringify(b.chats).includes("d-c") && !JSON.stringify(b.chats).includes("Cat"), "Bee doesn't learn who else was invited");
+  assert.ok(C.alertsFor(hb, "d-b", t("10:02")).some((x) => x.id === "gi:" + g.group.id));
+  assert.ok(!C.sendChatMessage([b], key, { text: "hi" }, as("d-b", "2026-03-01T10:03")).ok, "join first");
+  assert.ok(C.answerGroup([b], g.group.id, "joined", as("d-b", "2026-03-01T10:03")).ok);
+  assert.ok(C.answerGroup([c], g.group.id, "joined", as("d-c", "2026-03-01T10:03")).ok);
+  assert.ok(C.alertsFor(b, "d-h", t("10:03")).some((x) => x.kind === "relay"), "the hub is woken to pass it on");
+  syncBoth(hb, b, t("10:04")); syncBoth(hc, c, t("10:04"));
+  assert.equal(C.relayGroups(hub, "d-h", t("10:04")).length, 2);
+  syncBoth(hb, b, t("10:05")); syncBoth(hc, c, t("10:05"));
+  assert.deepEqual(b.chats[0].members.map((m) => m.name).sort(), ["Bee", "Cat", "Hub"], "after joining, names of those who joined");
+  assert.deepEqual(C.groupPeople(hub, g.group.id, "d-h").map((p) => p.status), ["hub", "joined", "joined"]);
+  // Bee writes; the hub passes it to Cat, with Bee's name.
+  const m = C.sendChatMessage([b], key, { text: "Hello pack" }, as("d-b", "2026-03-01T10:06")).note;
+  syncBoth(hb, b, t("10:07"));
+  assert.ok(C.relayGroups(hub, "d-h", t("10:07")).includes(hc));
+  const alerts = C.alertsFor(hc, "d-c", t("10:07"));
+  assert.ok(alerts.some((x) => x.id === "n:" + m.id && x.title === "💬 Bee in Pack" && x.name === "Bee"));
+  syncBoth(hc, c, t("10:08"));
+  const seenByCat = C.chatMessages([c], key, "d-c", t("10:08"));
+  assert.deepEqual(seenByCat.map((n) => [n.name, n.text]), [["Bee", "Hello pack"]]);
+  // Cat reacts and replies; Bee gets both through the hub.
+  C.reactTo([c], key, m.id, "😂", as("d-c", "2026-03-01T10:09"));
+  C.sendChatMessage([c], key, { text: "Hi Bee", reply: { id: m.id, name: "Bee", text: "Hello pack" } }, as("d-c", "2026-03-01T10:09"));
+  C.markChatSeen([c], key, as("d-c", "2026-03-01T10:09"));
+  syncBoth(hc, c, t("10:10")); C.relayGroups(hub, "d-h", t("10:10")); syncBoth(hb, b, t("10:10"));
+  assert.deepEqual(C.chatMessages([b], key, "d-b", t("10:10")).map((n) => n.text), ["Hello pack", "Hi Bee"]);
+  assert.deepEqual(C.chatItems([b], key, "d-b").reactions.map((r) => [r.name, r.emoji]), [["Cat", "😂"]]);
+  // The hub writes to everyone who joined at once.
+  const hm = C.sendChatMessage(hub, key, { text: "Welcome" }, as("d-h", "2026-03-01T10:11"));
+  assert.equal(hm.changed.length, 2);
+  syncBoth(hb, b, t("10:12")); syncBoth(hc, c, t("10:12"));
+  assert.equal(C.chatMessages([c], key, "d-c", t("10:12")).slice(-1)[0].text, "Welcome");
+  assert.deepEqual(C.seenBy(hub, key, "d-h", t("10:12")), []);
+  // Nobody can pass a message off as someone else's: the hub only takes what each member wrote themselves.
+  b.notes.push({ ...m, id: "n-forged", by: "d-c", name: "Cat", text: "I quit", at: t("10:13"), updatedAt: t("10:13"), updatedBy: "d-c" });
+  syncBoth(hb, b, t("10:14")); C.relayGroups(hub, "d-h", t("10:14")); syncBoth(hc, c, t("10:14"));
+  assert.ok(!C.chatMessages(hub, key, "d-h", t("10:14")).some((n) => n.id === "n-forged"));
+  assert.ok(!c.notes.some((n) => n.id === "n-forged"));
+  // Only the hub changes the group; a member's copy can't.
+  b.chats[0].name = "Mine now"; b.chats[0].updatedAt = t("11:00");
+  syncBoth(hb, b, t("10:15"));
+  assert.equal(hb.chats[0].name, "Pack");
+  // And a member never accepts a group from someone who isn't its hub.
+  const fake = { ...hb.chats[0], id: "g-fake", hub: "d-c" };
+  const p = JSON.parse(JSON.stringify(C.syncPayload(hb, t("10:16")))); p.data.chats.push(fake);
+  const v = C.validateSyncPayload(p); C.applyMerge(b, C.mergeShared(b, v.data), t("10:16"));
+  assert.ok(!b.chats.some((x) => x.id === "g-fake"));
+});
+
+test("group chats: leaving, removing someone and ending the group (2.9)", () => {
+  const { hb, hc, b, c, hub } = groupOf();
+  const t = (s) => at("2026-03-01T" + s);
+  const gid = C.createGroup(hub, { name: "Pack", members: ["d-b", "d-c"] }, as("d-h", "2026-03-01T10:00")).group.id, key = "g:" + gid;
+  syncBoth(hb, b, t("10:01")); syncBoth(hc, c, t("10:01"));
+  C.answerGroup([b], gid, "joined", as("d-b", "2026-03-01T10:02")); C.answerGroup([c], gid, "joined", as("d-c", "2026-03-01T10:02"));
+  syncBoth(hb, b, t("10:03")); syncBoth(hc, c, t("10:03")); C.relayGroups(hub, "d-h", t("10:03")); syncBoth(hb, b, t("10:04")); syncBoth(hc, c, t("10:04"));
+  // Cat leaves: Bee's list drops Cat, and Cat gets nothing new.
+  C.answerGroup([c], gid, "left", as("d-c", "2026-03-01T10:05"));
+  syncBoth(hc, c, t("10:06")); C.relayGroups(hub, "d-h", t("10:06")); syncBoth(hb, b, t("10:06"));
+  assert.ok(!b.chats[0].members.some((m) => m.id === "d-c"));
+  assert.equal(C.chatList([c], "d-c", t("10:06")).filter((x) => x.kind === "group").length, 0);
+  C.sendChatMessage([b], key, { text: "Still here" }, as("d-b", "2026-03-01T10:07"));
+  syncBoth(hb, b, t("10:08")); C.relayGroups(hub, "d-h", t("10:08")); syncBoth(hc, c, t("10:08"));
+  assert.ok(!c.notes.some((n) => n.text === "Still here"));
+  // The hub removes Bee: the group ends for Bee and its messages go.
+  assert.ok(C.editGroup(hub, gid, { members: ["d-c"] }, as("d-h", "2026-03-01T10:09")).ok);
+  syncBoth(hb, b, t("10:10"));
+  assert.ok(b.chats[0].deleted);
+  C.pruneNotes(b, t("10:10"));
+  assert.ok(!b.notes.some((n) => n.chat === gid));
+  assert.equal(C.chatList([b], "d-b", t("10:10")).filter((x) => x.kind === "group").length, 0);
+  // Ending it: gone everywhere.
+  assert.ok(C.endGroup(hub, gid, as("d-h", "2026-03-01T10:11")).ok);
+  assert.equal(C.endGroup([b], gid, as("d-b", "2026-03-01T10:11")).ok, false, "only the hub ends a group");
+  assert.equal(C.chatList(hub, "d-h", t("10:12")).filter((x) => x.kind === "group").length, 0);
+});

@@ -42,7 +42,8 @@
     proofPhotosMax: 5, proofNote: 200, submissions: 1000,
     routineTitle: 40, routines: 30, routineSteps: 10,
     goalTitle: 70, goalDetails: 400, goals: 100, goalStages: 12,
-    letterTitle: 60, letterBody: 1000, letters: 200, sealedLetters: 50
+    letterTitle: 60, letterBody: 1000, letters: 200, sealedLetters: 50,
+    reactions: 1000, chatStates: 300, groups: 30, groupName: 40, groupMembers: 9, quote: 80
   });
   // Routine streak bonuses: [days in a row, how many times the routine's bonus].
   const STREAK_BONUS = [[7, 1], [30, 3], [100, 10]];
@@ -87,6 +88,7 @@
   const CHECKIN_COLORS = ["green", "yellow", "red"];
   const NEEDS = ["attention", "reassurance", "space", "rest", "structure", "play", "aftercare", "talk"];
   const NOTE_EMOJI = ["💖", "🐾", "🦴", "⭐", "🌟", "🎀", "🏅", "🤗", "😊", "🌈"];
+  const REACTIONS = ["❤️", "😂", "😮", "😢", "👍", "🔥", "🥺", "🐾"];
   // rule and consequence need both people's agreement; the others belong to the person who sets them.
   // "selfclick": what one self-click costs the pup (0–50 points), agreed by both.
   const AGREEMENT_KINDS = ["rule", "consequence", "deduction", "selfclick", "missed", "limit", "soft-limit", "aftercare"];
@@ -354,6 +356,9 @@
       checkins: [],
       notes: [],
       hiddenNotes: [],
+      reactions: [],
+      chatStates: [],
+      chats: [],
       agreements: [],
       consequences: [],
       requests: [],
@@ -1626,21 +1631,29 @@
     }
     const points = i.points === undefined || i.points === null || i.points === "" ? 0 : Number(i.points);
     if (!Number.isInteger(points) || points < 0 || points > LIMITS.praiseMax) errors.push({ field: "points", message: `Bonus points must be 0–${LIMITS.praiseMax}.` });
+    // A group chat (2.9) carries words only: clicks and points belong to one relationship.
+    const chat = typeof i.chat === "string" && ID_RE.test(i.chat) ? i.chat : "";
+    if (chat && (clicks || points)) errors.push({ field: "_", message: "Clicks and points go in a chat with one person." });
+    if (chat && !text) errors.push({ field: "text", message: "Write a message." });
+    const reply = cleanReply(i.reply);
     const r = roles(state);
     if (points > 0 && r.mode === "owner-pup" && r.owner !== ctx.by) errors.push({ field: "points", message: "Only the pup earns points, so only the owner can add bonus points." });
     if (errors.length) return { ok: false, errors };
     const note = {
-      id: newId("n"), at: ctx.now, by: ctx.by, to: state.partner ? state.partner.deviceId : "",
+      id: typeof i.id === "string" && ID_RE.test(i.id) ? i.id : newId("n"), at: ctx.now, by: ctx.by, to: chat ? "" : state.partner ? state.partner.deviceId : "",
       text, emoji: NOTE_EMOJI.includes(i.emoji) ? i.emoji : NOTE_EMOJI[0], points,
       ...(clicks > 0 ? { clicks } : {}),
+      ...(chat ? { chat, name: cleanText(state.profile.name, LIMITS.name) } : {}),
+      ...(reply ? { reply } : {}),
       updatedAt: ctx.now, updatedBy: ctx.by, deleted: false
     };
     state.notes.push(note);
     state.notes = trimNewest(state.notes, LIMITS.notes);
     // Bonus points use the existing "adjust" ledger type, so older app versions can still read the ledger.
     if (points > 0) state.ledger.push({ id: "l-" + note.id, type: "adjust", points, at: ctx.now, by: ctx.by, for: note.to || ctx.by, title: cleanText(`${note.emoji} ${text || "Click!"}`, 140) });
-    // A plain click is just a click: it plays and notifies, and isn't recorded (2.8.1). One with words or points is a note.
-    if (!isPlainClick(note)) addActivity(state, { at: ctx.now, by: ctx.by, type: clicks ? "clicked" : "praise", ref: note.id, text: clicks ? (clicks > 1 ? `×${clicks}${text ? " " + text : ""}` : text) : text });
+    // A plain click is just a click: it plays and notifies, and isn't recorded (2.8.1). Since messages (2.9), only
+    // ones that give points go into Recent activity: a conversation isn't activity.
+    if (points > 0) addActivity(state, { at: ctx.now, by: ctx.by, type: clicks ? "clicked" : "praise", ref: note.id, text: clicks ? (clicks > 1 ? `×${clicks}${text ? " " + text : ""}` : text) : text });
     return { ok: true, note };
   }
 
@@ -1711,11 +1724,42 @@
     const me = state.deviceId, name = cleanText(state.profile.name, LIMITS.name) || "Your partner";
     const since = now - 86400000;
     const out = [];
-    const add = (id, at, kind, title, text) => { if (at >= since && at <= now + 60000) out.push({ id, at, kind, title: cleanText(title, 80), text: cleanText(text || "", LIMITS.alertText) }); };
+    // extra (2.9): { name } who it's really from (a group message the hub passes on). Kind "relay" isn't shown: it
+    // tells a group's hub that a member changed something there, so it passes it on now, even with its app closed.
+    const add = (id, at, kind, title, text, extra) => { if (at >= since && at <= now + 60000) out.push({ id, at, kind, title: cleanText(title, 80), text: cleanText(text || "", LIMITS.alertText), ...(extra || {}) }); };
     for (const n of state.notes || []) {
-      if (n.deleted || n.by !== me || n.to !== toId) continue;
+      if (n.deleted || n.by !== me || n.to !== toId || n.chat) continue;
       if (n.clicks) add("n:" + n.id, n.at, "click", `🔔 ${name} clicked you${n.clicks > 1 ? ` ×${n.clicks}` : ""}`, n.text + (n.points ? ` (+${n.points} pts)` : ""));
-      else add("n:" + n.id, n.at, "note", `${n.emoji} Note from ${name}`, n.text + (n.points ? ` (+${n.points} pts)` : ""));
+      else add("n:" + n.id, n.at, "note", `💬 ${name}`, n.text + (n.points ? ` (+${n.points} pts)` : ""));
+    }
+    // Messages (2.9): group chats, reactions, invitations and joins.
+    const groups = new Map((state.chats || []).filter((g) => !g.deleted).map((g) => [g.id, g]));
+    const notesById = new Map((state.notes || []).map((n) => [n.id, n]));
+    for (const g of groups.values()) {
+      const theirs = memberStatus(state, toId, g.id);
+      if (g.hub === me && theirs === "" ) add(`gi:${g.id}`, g.at, "note", `💬 ${name} invited you to a group chat`, g.name);
+      if (g.hub === toId) {
+        const mine = stateRecord(state, me, g.id);
+        if (mine && mine.status === "joined") add(`gj:${g.id}:${mine.joinedAt}`, mine.joinedAt, "note", `💬 ${name} joined ${g.name}`, "");
+        let latest = 0;
+        for (const list of [state.notes || [], state.reactions || [], state.chatStates || []]) for (const x of list) if (x.chat === g.id && x.by === me) latest = Math.max(latest, x.updatedAt || 0);
+        if (latest) add(`rl:${g.id}:${latest}`, latest, "relay", "", "");
+      }
+      if (g.hub !== me && g.hub !== toId) continue;
+      if (g.hub === me && theirs !== "joined") continue;
+      for (const n of state.notes || []) {
+        if (n.chat !== g.id || n.deleted || n.by === toId || (g.hub === toId && n.by !== me)) continue;
+        const who = n.by === me ? name : (n.name || "Someone");
+        add("n:" + n.id, n.at, "chat", `💬 ${who} in ${g.name}`, n.text, { name: who });
+      }
+    }
+    for (const r of state.reactions || []) {
+      const n = notesById.get(r.note);
+      if (!r.emoji || !n || n.deleted || n.by !== toId || r.by === toId) continue;
+      const g = r.chat ? groups.get(r.chat) : null;
+      if (r.chat && (!g || (g.hub === toId ? r.by !== me : g.hub !== me))) continue;
+      const who = r.by === me ? name : (r.name || "Someone");
+      add(`rx:${r.id}:${REACTIONS.indexOf(r.emoji)}`, r.updatedAt, "reaction", `${who} reacted ${r.emoji}`, n.text, { name: who });
     }
     for (const q of state.requests || []) {
       if (q.deleted) continue;
@@ -1812,6 +1856,7 @@
     const hidden = new Set(state.hiddenNotes || []);
     const before = state.notes.length;
     state.notes = state.notes.filter((n) => !hidden.has(n.id) && (isPlainClick(n) ? n.at >= now - CLICK_KEEP_MS : n.at >= from));
+    pruneChats(state);
     return before - state.notes.length;
   }
 
@@ -1826,6 +1871,401 @@
     if (!n || n.by !== ctx.by) return { ok: false };
     Object.assign(n, { deleted: true, text: "", updatedAt: Math.max(ctx.now, n.updatedAt + 1), updatedBy: ctx.by });
     return { ok: true };
+  }
+
+  // ------------------------------------------------------------ messages (2.9): chats, reactions, groups
+
+  // Kind notes became a messenger. A message is still a note (older phones keep showing them as notes); new are
+  // replies (`reply`), reactions (state.reactions), "seen" and group membership (state.chatStates), and group chats
+  // (state.chats). A chat is "p:<partner>" (the two of you) or "g:<group id>".
+  //
+  // Group chats: partners are usually paired only with the person who made the group (the hub). The hub's phone
+  // passes each member's messages, reactions and seen marks on to the others (relayGroups), and is the only one who
+  // can change the group. Each member joins only by saying yes, and sees the names of people who joined, never of
+  // people who were only invited. Everyone is the only authority for their own reactions and status.
+
+  /** A short, stable hash of a string as 16 hex digits (record ids made from other ids). Not for security. */
+  function shortHash(s) {
+    let a = 0x811c9dc5, b = 0x01000193 ^ 0x5bd1e995;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      a = Math.imul(a ^ c, 0x01000193) >>> 0;
+      b = Math.imul(b ^ c, 0x5bd1e995) >>> 0;
+      b ^= b >>> 15;
+    }
+    return a.toString(16).padStart(8, "0") + (b >>> 0).toString(16).padStart(8, "0");
+  }
+
+  function cleanReply(r) {
+    if (!isObj(r) || typeof r.id !== "string" || !ID_RE.test(r.id)) return null;
+    return { id: r.id, name: cleanText(r.name, LIMITS.name), text: cleanText(r.text, LIMITS.quote) };
+  }
+
+  function parseChat(key) {
+    const m = /^([pg]):([A-Za-z0-9_-]{1,64})$/.exec(String(key || ""));
+    return m ? { kind: m[1] === "p" ? "pair" : "group", id: m[2] } : null;
+  }
+  function chatKeyOf(n, st) { return n.chat ? "g:" + n.chat : "p:" + (st.partner ? st.partner.deviceId : ""); }
+
+  function groupIn(st, gid) { return (st.chats || []).find((g) => g.id === gid) || null; }
+  function stateRecord(st, by, chat) { return (st.chatStates || []).find((x) => x.by === by && x.chat === chat) || null; }
+  /** A member's answer to a group: "joined", "declined", "left", or "" (only invited). */
+  function memberStatus(st, by, gid) { const r = stateRecord(st, by, gid); return r ? r.status : ""; }
+
+  /** The relationships a chat lives in, and whether this phone is the group's hub. */
+  function chatHome(states, key, me) {
+    const c = parseChat(key);
+    if (!c) return null;
+    if (c.kind === "pair") {
+      const st = states.find((x) => x.partner && x.partner.deviceId === c.id);
+      return st ? { kind: "pair", id: c.id, key, states: [st], all: [st], hub: false, group: null } : null;
+    }
+    const all = states.filter((st) => groupIn(st, c.id));
+    if (!all.length) return null;
+    const live = all.filter((st) => !groupIn(st, c.id).deleted);
+    const g = groupIn((live[0] || all[0]), c.id);
+    const hub = g.hub === me;
+    // The hub writes to members who joined; a member writes to the hub's relationship.
+    const states2 = hub ? live.filter((st) => memberStatus(st, st.partner.deviceId, c.id) === "joined") : live;
+    return { kind: "group", id: c.id, key, states: states2, all, live, hub, group: g };
+  }
+
+  /**
+   * Everything shown in one chat: messages, reactions and status records, newest copy of each. In a group the hub
+   * takes from each member's relationship only what that member wrote (plus its own), so nobody can pass off a
+   * message as someone else's; a member trusts the hub.
+   */
+  function chatItems(states, key, me) {
+    const home = chatHome(states, key, me);
+    if (!home) return { notes: [], reactions: [], states: [] };
+    const notes = new Map(), reactions = new Map(), recs = new Map();
+    const take = (map, x) => { const old = map.get(x.id); map.set(x.id, old ? newer(old, x) : x); };
+    for (const st of home.all) {
+      const partner = st.partner ? st.partner.deviceId : "";
+      const mine = (x) => home.kind !== "group" || !home.hub || x.by === partner || x.by === me;
+      const inChat = (x) => (home.kind === "pair" ? !x.chat : x.chat === home.id);
+      const hidden = new Set(st.hiddenNotes || []);
+      for (const n of st.notes || []) if (inChat(n) && mine(n) && !hidden.has(n.id)) take(notes, n);
+      for (const r of st.reactions || []) if ((home.kind === "pair" ? !r.chat : r.chat === home.id) && mine(r)) take(reactions, r);
+      for (const r of st.chatStates || []) if (r.chat === (home.kind === "pair" ? "" : home.id) && mine(r)) take(recs, r);
+    }
+    return {
+      notes: Array.from(notes.values()).sort((a, b) => (a.at - b.at) || (a.id < b.id ? -1 : 1)),
+      reactions: Array.from(reactions.values()), // with taken-back ones (emoji ""), so they travel too
+      states: Array.from(recs.values())
+    };
+  }
+
+  /** Messages shown in a chat: not unsent, not removed here, not a plain click, newer than "Keep for". */
+  function chatMessages(states, key, me, now) {
+    const st0 = states[0];
+    const from = activityCutoff({ activityKeep: st0 && st0.settings && st0.settings.notesKeep }, now);
+    return chatItems(states, key, me).notes.filter((n) => !n.deleted && !isPlainClick(n) && n.at >= from);
+  }
+
+  function mySeen(states, key, me) {
+    const home = chatHome(states, key, me);
+    if (!home) return 0;
+    const chat = home.kind === "pair" ? "" : home.id;
+    let at = 0;
+    for (const st of home.all) { const r = stateRecord(st, me, chat); if (r) at = Math.max(at, r.seenAt || 0); }
+    return at;
+  }
+
+  /** Messages from others you haven't seen; since: count nothing older (this phone's update to 2.9, see app.js). */
+  function unreadCount(states, key, me, now, since) {
+    const seen = Math.max(mySeen(states, key, me), since || 0);
+    return chatMessages(states, key, me, now).filter((n) => n.by !== me && n.at > seen).length;
+  }
+
+  /**
+   * The chats on this phone: one per partner, then groups (including invitations). Each has { key, kind, name,
+   * last, unread, status } where status is "hub", "joined" or "invited" for groups. Newest conversation first.
+   */
+  function chatList(states, me, now, since) {
+    const out = [];
+    for (const st of states) {
+      if (!st.partner) continue;
+      const key = "p:" + st.partner.deviceId;
+      const msgs = chatMessages(states, key, me, now);
+      const m = st.members && st.members[st.partner.deviceId];
+      out.push({ key, kind: "pair", partner: st.partner.deviceId, name: (m && m.name) || st.partner.name || "Partner", last: msgs[msgs.length - 1] || null, unread: unreadCount(states, key, me, now, since) });
+    }
+    const seen = new Set();
+    for (const st of states) for (const g of st.chats || []) {
+      if (seen.has(g.id) || g.deleted) continue;
+      seen.add(g.id);
+      const key = "g:" + g.id, home = chatHome(states, key, me);
+      if (!home || !home.live.length) continue;
+      const status = home.hub ? "hub" : memberStatus(home.live[0], me, g.id);
+      if (status === "declined" || status === "left") continue;
+      const msgs = status === "" ? [] : chatMessages(states, key, me, now);
+      out.push({ key, kind: "group", group: g.id, hub: g.hub, name: g.name, status: status === "" ? "invited" : status, last: msgs[msgs.length - 1] || null, unread: status === "" ? 1 : unreadCount(states, key, me, now, since) });
+    }
+    const when = (c) => (c.last ? c.last.at : 0);
+    return out.sort((a, b) => (b.status === "invited") - (a.status === "invited") || when(b) - when(a));
+  }
+
+  /** Who is in a group, as this phone may show them: [{ id, name, status }] (the hub first). */
+  function groupPeople(states, gid, me) {
+    const home = chatHome(states, "g:" + gid, me);
+    if (!home) return [];
+    if (!home.hub) return home.group.members.map((m) => ({ id: m.id, name: m.id === me ? "You" : m.name, status: m.id === home.group.hub ? "hub" : "joined" }));
+    const out = [{ id: me, name: "You", status: "hub" }];
+    for (const st of home.live) {
+      const p = st.partner.deviceId, m = st.members && st.members[p];
+      out.push({ id: p, name: (m && m.name) || st.partner.name || "Partner", status: memberStatus(st, p, gid) || "invited" });
+    }
+    return out;
+  }
+
+  /** Send in a chat. input: { text, reply, points, clicks }. Returns { ok, note, changed: [states] } or { ok:false, errors }. */
+  function sendChatMessage(states, key, input, ctx) {
+    const home = chatHome(states, key, ctx.by);
+    if (!home) return { ok: false, errors: [{ field: "_", message: "That chat isn't there any more." }] };
+    if (home.kind === "pair") {
+      const res = sendNote(home.states[0], input, ctx);
+      return res.ok ? { ...res, changed: [home.states[0]] } : res;
+    }
+    if (!home.hub && memberStatus(home.live[0], ctx.by, home.id) !== "joined") return { ok: false, errors: [{ field: "_", message: "Join the group first." }] };
+    if (!home.states.length) return { ok: false, errors: [{ field: "_", message: home.hub ? "Nobody has joined yet. Messages can go once someone says yes." : "This group has ended." }] };
+    const id = newId("n");
+    let note = null;
+    for (const st of home.states) {
+      const res = sendNote(st, { ...input, chat: home.id, id, points: 0, clicks: 0 }, ctx);
+      if (!res.ok) return res;
+      note = res.note;
+    }
+    return { ok: true, note, changed: home.states.slice() };
+  }
+
+  /** Your reaction to a message: one per person; the same emoji again (or "") takes it back. */
+  function reactTo(states, key, noteId, emoji, ctx) {
+    if (emoji && !REACTIONS.includes(emoji)) return { ok: false };
+    const home = chatHome(states, key, ctx.by);
+    if (!home || !chatItems(states, key, ctx.by).notes.some((n) => n.id === noteId && !n.deleted)) return { ok: false };
+    const chat = home.kind === "pair" ? "" : home.id;
+    const id = "x-" + shortHash(noteId + "|" + ctx.by);
+    const old = chatItems(states, key, ctx.by).reactions.find((r) => r.id === id);
+    const value = old && old.emoji === emoji ? "" : emoji;
+    const targets = home.states;
+    for (const st of targets) {
+      st.reactions = st.reactions || [];
+      const rec = st.reactions.find((r) => r.id === id);
+      const upd = { id, note: noteId, chat, by: ctx.by, name: cleanText(st.profile.name, LIMITS.name), emoji: value, at: ctx.now, updatedAt: Math.max(ctx.now, rec ? rec.updatedAt + 1 : 0), updatedBy: ctx.by, deleted: false };
+      if (rec) Object.assign(rec, upd); else st.reactions.push(upd);
+      st.reactions = trimNewest(st.reactions, LIMITS.reactions);
+    }
+    return { ok: true, emoji: value, changed: targets.slice() };
+  }
+
+  /** Take back a message you sent, from everyone's chat (points it gave stay, as before). */
+  function unsendMessage(states, key, noteId, ctx) {
+    const changed = [];
+    const home = chatHome(states, key, ctx.by);
+    for (const st of home ? (home.kind === "group" ? home.live : home.states) : []) if (deleteNote(st, noteId, ctx).ok) changed.push(st);
+    return { ok: changed.length > 0, changed };
+  }
+
+  /** Your own record in a chat (seen, joined…), written everywhere the chat lives. */
+  function setMyChatState(states, key, patch, ctx) {
+    const home = chatHome(states, key, ctx.by);
+    if (!home) return [];
+    const chat = home.kind === "pair" ? "" : home.id;
+    const targets = home.kind === "pair" ? home.states : home.live;
+    const id = "cs-" + shortHash(chat + "|" + ctx.by);
+    for (const st of targets) {
+      st.chatStates = st.chatStates || [];
+      let rec = st.chatStates.find((r) => r.id === id);
+      if (!rec) { rec = { id, by: ctx.by, chat, name: "", status: "", joinedAt: 0, seenAt: 0, at: ctx.now, updatedAt: 0, updatedBy: ctx.by, deleted: false }; st.chatStates.push(rec); }
+      Object.assign(rec, patch, { name: cleanText(st.profile.name, LIMITS.name), updatedAt: Math.max(ctx.now, rec.updatedAt + 1), updatedBy: ctx.by });
+      st.chatStates = trimNewest(st.chatStates, LIMITS.chatStates);
+    }
+    return targets.slice();
+  }
+
+  /** You've read a chat up to its newest message: tells the others ("Seen"). Only changes anything when there's more. */
+  function markChatSeen(states, key, ctx) {
+    const msgs = chatMessages(states, key, ctx.by, ctx.now);
+    const last = msgs.length ? msgs[msgs.length - 1].at : 0;
+    if (!last || mySeen(states, key, ctx.by) >= last) return [];
+    return setMyChatState(states, key, { seenAt: last }, ctx);
+  }
+
+  /** "Seen" under your newest message: the names of those who've read up to it. */
+  function seenBy(states, key, me, now) {
+    const msgs = chatMessages(states, key, me, now);
+    const last = msgs[msgs.length - 1];
+    if (!last || last.by !== me) return [];
+    return chatItems(states, key, me).states.filter((r) => r.by !== me && (r.seenAt || 0) >= last.at && r.status !== "left").map((r) => r.by);
+  }
+
+  function cleanGroupName(name) { return cleanText(name, LIMITS.groupName); }
+
+  /**
+   * Start a group chat with some of your partners (each must still say yes). Returns { ok, group, changed }.
+   * Each relationship gets its own copy of the group: the hub, that person, and whoever has joined.
+   */
+  function createGroup(states, input, ctx) {
+    const name = cleanGroupName(input && input.name);
+    const ids = Array.from(new Set((input && input.members) || []));
+    const errors = [];
+    if (!name) errors.push({ field: "name", message: "Give the group a name." });
+    const picked = states.filter((st) => st.partner && ids.includes(st.partner.deviceId));
+    if (picked.length < 2) errors.push({ field: "members", message: "Pick at least two people." });
+    if (picked.length > LIMITS.groupMembers - 1) errors.push({ field: "members", message: `At most ${LIMITS.groupMembers - 1} people.` });
+    if (errors.length) return { ok: false, errors };
+    const id = newId("g");
+    for (const st of picked) {
+      st.chats = st.chats || [];
+      st.chats.push({ id, name, hub: ctx.by, members: [], at: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false });
+    }
+    relayGroups(states, ctx.by, ctx.now); // fills in each copy's member list
+    return { ok: true, group: groupIn(picked[0], id), changed: picked };
+  }
+
+  /** The hub renames a group or changes who's in it (removing someone ends it for them). */
+  function editGroup(states, gid, input, ctx) {
+    const home = chatHome(states, "g:" + gid, ctx.by);
+    if (!home || !home.hub) return { ok: false, errors: [{ field: "_", message: "Only the person who started the group can change it." }] };
+    const name = cleanGroupName(input && input.name) || home.group.name;
+    const ids = new Set((input && input.members) || home.live.map((st) => st.partner.deviceId));
+    if (ids.size < 1) return { ok: false, errors: [{ field: "members", message: "Keep at least one person, or end the group." }] };
+    if (ids.size > LIMITS.groupMembers - 1) return { ok: false, errors: [{ field: "members", message: `At most ${LIMITS.groupMembers - 1} people.` }] };
+    const changed = [];
+    for (const st of states) {
+      if (!st.partner) continue;
+      const g = groupIn(st, gid), want = ids.has(st.partner.deviceId);
+      if (want && !g) { st.chats = st.chats || []; st.chats.push({ id: gid, name, hub: ctx.by, members: [], at: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false }); changed.push(st); }
+      else if (g && (g.deleted === want || g.name !== name)) { Object.assign(g, { name, deleted: !want, updatedAt: Math.max(ctx.now, g.updatedAt + 1), updatedBy: ctx.by }); changed.push(st); }
+    }
+    relayGroups(states, ctx.by, ctx.now);
+    return { ok: true, changed };
+  }
+
+  function endGroup(states, gid, ctx) {
+    const home = chatHome(states, "g:" + gid, ctx.by);
+    if (!home || !home.hub) return { ok: false, changed: [] };
+    const changed = [];
+    for (const st of home.all) { const g = groupIn(st, gid); if (!g.deleted) { Object.assign(g, { deleted: true, updatedAt: Math.max(ctx.now, g.updatedAt + 1), updatedBy: ctx.by }); changed.push(st); } }
+    return { ok: true, changed };
+  }
+
+  /** A member says yes ("joined"), no ("declined") or leaves ("left"). */
+  function answerGroup(states, gid, status, ctx) {
+    if (!["joined", "declined", "left"].includes(status)) return { ok: false, changed: [] };
+    const home = chatHome(states, "g:" + gid, ctx.by);
+    if (!home || home.hub || !home.live.length) return { ok: false, changed: [] };
+    const changed = setMyChatState(states, "g:" + gid, status === "joined" ? { status, joinedAt: ctx.now } : { status }, ctx);
+    return { ok: true, changed };
+  }
+
+  /**
+   * The hub's job: for each group this phone started, bring every member who joined up to date with what the others
+   * wrote (messages since they joined, reactions, seen and joined/left marks), and keep each copy's member list
+   * right. Returns the relationships that changed (to save and sync).
+   */
+  function relayGroups(states, me, now) {
+    const changed = new Set();
+    const ids = new Set();
+    for (const st of states) for (const g of st.chats || []) if (g.hub === me) ids.add(g.id);
+    for (const gid of ids) {
+      const key = "g:" + gid, home = chatHome(states, key, me);
+      if (!home) continue;
+      const items = chatItems(states, key, me);
+      const people = new Map();
+      for (const st of home.live) {
+        const p = st.partner.deviceId, m = st.members && st.members[p];
+        people.set(p, { st, name: cleanText((m && m.name) || st.partner.name || "Partner", LIMITS.name), status: memberStatus(st, p, gid), joinedAt: (stateRecord(st, p, gid) || {}).joinedAt || 0 });
+      }
+      const nameOf = (id) => (people.has(id) ? people.get(id).name : id === me ? cleanText(states[0].profile.name, LIMITS.name) : "");
+      const joined = Array.from(people.entries()).filter(([, x]) => x.status === "joined");
+      for (const st of home.live) {
+        const p = st.partner.deviceId, who = people.get(p);
+        const g = groupIn(st, gid);
+        const members = [{ id: me, name: nameOf(me) }, { id: p, name: who.name }]
+          .concat(joined.filter(([id]) => id !== p).map(([id, x]) => ({ id, name: x.name })));
+        if (JSON.stringify(members) !== JSON.stringify(g.members)) {
+          Object.assign(g, { members, updatedAt: Math.max(now, g.updatedAt + 1), updatedBy: me });
+          changed.add(st);
+        }
+        if (who.status !== "joined") continue;
+        const put = (listName, x, extra) => {
+          st[listName] = st[listName] || [];
+          const have = st[listName].find((y) => y.id === x.id);
+          if (have && have.updatedAt >= x.updatedAt) return;
+          const copy = { ...x, ...extra };
+          if (have) Object.assign(have, copy); else st[listName].push(copy);
+          changed.add(st);
+        };
+        for (const n of items.notes) if (n.by !== p && n.at >= who.joinedAt) put("notes", n, { name: nameOf(n.by) || n.name || "" });
+        const shown = new Set(st.notes.filter((n) => n.chat === gid).map((n) => n.id));
+        for (const r of items.reactions) {
+          if (r.by !== p && shown.has(r.note)) put("reactions", r, { name: nameOf(r.by) || r.name || "" });
+        }
+        for (const r of items.states) if (r.by !== p) put("chatStates", r, { name: nameOf(r.by) || r.name || "" });
+      }
+    }
+    return Array.from(changed);
+  }
+
+  // Validation of the new records (and the new note fields) ------------------------------
+
+  function validateReactionRecord(r, path, errors) {
+    if (!isObj(r)) return fail(errors, path, "must be an object");
+    validateMeta(r, path, errors, ["at", "updatedAt"]);
+    if (typeof r.note !== "string" || !ID_RE.test(r.note)) fail(errors, `${path}.note`, "invalid");
+    if (typeof r.chat !== "string" || (r.chat && !ID_RE.test(r.chat))) fail(errors, `${path}.chat`, "invalid");
+    if (typeof r.emoji !== "string" || (r.emoji && !REACTIONS.includes(r.emoji))) fail(errors, `${path}.emoji`, "unsupported value");
+  }
+  function cleanReaction(r) {
+    return { id: r.id, note: r.note, chat: r.chat, by: r.by, name: cleanText(r.name, LIMITS.name), emoji: r.emoji, at: r.at, updatedAt: r.updatedAt, updatedBy: String(r.updatedBy || r.by), deleted: false };
+  }
+  function validateChatStateRecord(r, path, errors) {
+    if (!isObj(r)) return fail(errors, path, "must be an object");
+    validateMeta(r, path, errors, ["at", "updatedAt"]);
+    if (typeof r.chat !== "string" || (r.chat && !ID_RE.test(r.chat))) fail(errors, `${path}.chat`, "invalid");
+    if (!["", "joined", "declined", "left"].includes(r.status)) fail(errors, `${path}.status`, "unsupported value");
+    for (const k of ["joinedAt", "seenAt"]) if (!Number.isFinite(r[k]) || r[k] < 0) fail(errors, `${path}.${k}`, "invalid timestamp");
+  }
+  function cleanChatState(r) {
+    return { id: r.id, by: r.by, chat: r.chat, name: cleanText(r.name, LIMITS.name), status: r.status, joinedAt: r.joinedAt, seenAt: r.seenAt, at: r.at, updatedAt: r.updatedAt, updatedBy: String(r.updatedBy || r.by), deleted: false };
+  }
+  function validateGroupRecord(g, path, errors) {
+    if (!isObj(g)) return fail(errors, path, "must be an object");
+    validateMeta(g, path, errors, ["at", "updatedAt"]);
+    if (typeof g.hub !== "string" || !ID_RE.test(g.hub)) fail(errors, `${path}.hub`, "invalid");
+    if (typeof g.name !== "string" || g.name.length > LIMITS.groupName || (!g.deleted && !cleanGroupName(g.name))) fail(errors, `${path}.name`, "invalid");
+    if (!Array.isArray(g.members) || g.members.length > LIMITS.groupMembers) return fail(errors, `${path}.members`, "invalid");
+    g.members.forEach((m, i) => { if (!isObj(m) || typeof m.id !== "string" || !ID_RE.test(m.id) || typeof m.name !== "string" || m.name.length > LIMITS.name) fail(errors, `${path}.members[${i}]`, "invalid"); });
+  }
+  function cleanGroup(g) {
+    return { id: g.id, name: cleanGroupName(g.name), hub: g.hub, members: g.members.map((m) => ({ id: m.id, name: cleanText(m.name, LIMITS.name) })), at: g.at, updatedAt: g.updatedAt, updatedBy: String(g.updatedBy || g.hub), deleted: g.deleted };
+  }
+
+  /**
+   * Merging the new records: everyone is the only authority for their own reactions and chat records, and only a
+   * group's hub may change the group (a member's copy comes only from the hub).
+   */
+  function mergeChatData(local, remote) {
+    const me = local.deviceId, partner = local.partner ? local.partner.deviceId : "";
+    const own = (l, r) => (l.by === me ? l : newer(l, r));
+    const theirReactions = (remote.reactions || []).filter((r) => r.by !== me || !(local.reactions || []).some((x) => x.id === r.id));
+    const theirStates = (remote.chatStates || []).filter((r) => r.by !== me || !(local.chatStates || []).some((x) => x.id === r.id));
+    const theirGroups = (remote.chats || []).filter((g) => g.hub === partner && g.hub !== me);
+    return {
+      reactions: trimNewest(mergeById(local.reactions || [], theirReactions, own), LIMITS.reactions),
+      chatStates: trimNewest(mergeById(local.chatStates || [], theirStates, own), LIMITS.chatStates),
+      chats: trimNewest(mergeById(local.chats || [], theirGroups, (l, r) => (l.hub === me ? l : newer(l, r))), LIMITS.groups)
+    };
+  }
+
+  /** Forget reactions and records of messages that are gone, and the messages of groups that ended. */
+  function pruneChats(state) {
+    const ended = new Set((state.chats || []).filter((g) => g.deleted).map((g) => g.id));
+    if (ended.size) state.notes = (state.notes || []).filter((n) => !n.chat || !ended.has(n.chat));
+    const ids = new Set((state.notes || []).map((n) => n.id));
+    state.reactions = (state.reactions || []).filter((r) => ids.has(r.note));
   }
 
   // ------------------------------------------------------------ agreements (rules, limits, aftercare)
@@ -2533,10 +2973,17 @@
     if (typeof n.text !== "string" || n.text.length > LIMITS.noteText || (!n.deleted && !n.clicks && !cleanText(n.text, LIMITS.noteText))) fail(errors, `${path}.text`, "invalid");
     if (!NOTE_EMOJI.includes(n.emoji)) fail(errors, `${path}.emoji`, "unsupported value");
     if (!Number.isInteger(n.points) || n.points < 0 || n.points > LIMITS.praiseMax) fail(errors, `${path}.points`, "invalid");
+    // Messages (2.9): a group chat, the author's name (groups), and a reply.
+    if (n.chat !== undefined && (typeof n.chat !== "string" || (n.chat && !ID_RE.test(n.chat)))) fail(errors, `${path}.chat`, "invalid");
+    if (n.chat && (n.clicks || n.points)) fail(errors, `${path}.chat`, "no clicks or points in a group");
+    if (n.name !== undefined && (typeof n.name !== "string" || n.name.length > LIMITS.name)) fail(errors, `${path}.name`, "invalid");
+    if (n.reply !== undefined && !cleanReply(n.reply)) fail(errors, `${path}.reply`, "invalid");
   }
 
   function cleanNote(n) {
-    return { id: n.id, at: n.at, by: n.by, to: n.to, text: cleanText(n.text, LIMITS.noteText), emoji: n.emoji, points: n.points, ...(n.clicks ? { clicks: n.clicks } : {}), updatedAt: n.updatedAt, updatedBy: String(n.updatedBy || n.by), deleted: n.deleted };
+    return { id: n.id, at: n.at, by: n.by, to: n.to, text: cleanText(n.text, LIMITS.noteText), emoji: n.emoji, points: n.points, ...(n.clicks ? { clicks: n.clicks } : {}),
+      ...(n.chat ? { chat: n.chat } : {}), ...(n.name ? { name: cleanText(n.name, LIMITS.name) } : {}), ...(n.reply ? { reply: cleanReply(n.reply) } : {}),
+      updatedAt: n.updatedAt, updatedBy: String(n.updatedBy || n.by), deleted: n.deleted };
   }
 
   function validateConsents(cs, path, errors) {
@@ -2702,7 +3149,7 @@
     if (!isObj(d)) return { ok: false, errors: ["data: must be an object"] };
     for (const k of ["tasks", "ledger", "rewards"]) if (!Array.isArray(d[k])) fail(errors, k, "must be a list");
     // activity, checkins, notes and agreements are optional so older backups and partners still work.
-    for (const k of ["activity", "checkins", "notes", "agreements", "consequences", "requests", "submissions", "routines", "goals", "letters"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
+    for (const k of ["activity", "checkins", "notes", "agreements", "consequences", "requests", "submissions", "routines", "goals", "letters", "reactions", "chatStates", "chats"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
     if (errors.length) return { ok: false, errors };
     const checkins = d.checkins || [], notes = d.notes || [], agreements = d.agreements || [], consequences = d.consequences || [], requests = d.requests || [];
     const submissions = d.submissions || [];
@@ -2711,6 +3158,10 @@
     if (routines.length > LIMITS.routines * 5) fail(errors, "routines", "too many entries");
     if (goals.length > LIMITS.goals * 5) fail(errors, "goals", "too many entries");
     if (letters.length > LIMITS.letters * 2) fail(errors, "letters", "too many entries");
+    const reactions = d.reactions || [], chatStates = d.chatStates || [], chats = d.chats || [];
+    if (reactions.length > LIMITS.reactions * 2) fail(errors, "reactions", "too many entries");
+    if (chatStates.length > LIMITS.chatStates * 2) fail(errors, "chatStates", "too many entries");
+    if (chats.length > LIMITS.groups * 2) fail(errors, "chats", "too many entries");
     if (checkins.length > LIMITS.checkins * 2) fail(errors, "checkins", "too many entries");
     if (notes.length > LIMITS.notes * 2) fail(errors, "notes", "too many entries");
     if (agreements.length > LIMITS.agreements * 5) fail(errors, "agreements", "too many entries");
@@ -2730,6 +3181,10 @@
     goals.forEach((g, i) => validateGoalRecord(g, `goals[${i}]`, errors));
     letters.forEach((l, i) => validateLetterRecord(l, `letters[${i}]`, errors));
     checkUnique(routines, "routines", errors); checkUnique(goals, "goals", errors); checkUnique(letters, "letters", errors);
+    reactions.forEach((r, i) => validateReactionRecord(r, `reactions[${i}]`, errors));
+    chatStates.forEach((r, i) => validateChatStateRecord(r, `chatStates[${i}]`, errors));
+    chats.forEach((g, i) => validateGroupRecord(g, `chats[${i}]`, errors));
+    checkUnique(reactions, "reactions", errors); checkUnique(chatStates, "chatStates", errors); checkUnique(chats, "chats", errors);
     const reviewPlan = cleanReviewPlan(d.reviewPlan, errors, "reviewPlan");
     checkUnique(checkins, "checkins", errors); checkUnique(notes, "notes", errors); checkUnique(agreements, "agreements", errors);
     if (d.tasks.length > LIMITS.tasks) fail(errors, "tasks", "too many tasks");
@@ -2759,6 +3214,9 @@
         routines: routines.map(cleanRoutine),
         goals: goals.map(cleanGoal),
         letters: trimNewest(letters.map(cleanLetter), LIMITS.letters),
+        reactions: trimNewest(reactions.map(cleanReaction), LIMITS.reactions),
+        chatStates: trimNewest(chatStates.map(cleanChatState), LIMITS.chatStates),
+        chats: trimNewest(chats.map(cleanGroup), LIMITS.groups),
         reviewPlan
       }
     };
@@ -2823,7 +3281,8 @@
         tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity,
         checkins: state.checkins, notes: state.notes, agreements: state.agreements, consequences: state.consequences,
         requests: state.requests, submissions: state.submissions || [],
-        routines: state.routines || [], goals: state.goals || [], letters: state.letters || [], reviewPlan: state.reviewPlan || defaultReviewPlan()
+        routines: state.routines || [], goals: state.goals || [], letters: state.letters || [], reviewPlan: state.reviewPlan || defaultReviewPlan(),
+        reactions: state.reactions || [], chatStates: state.chatStates || [], chats: state.chats || []
       }
     };
   }
@@ -2839,6 +3298,9 @@
     state.routines = data.routines || [];
     state.goals = data.goals || [];
     state.letters = data.letters || [];
+    state.reactions = data.reactions || [];
+    state.chatStates = data.chatStates || [];
+    state.chats = data.chats || [];
     state.reviewPlan = data.reviewPlan || defaultReviewPlan();
     assignLedgerOwners(state);
     touchMember(state, now);
@@ -3047,7 +3509,8 @@
         // Private check-ins never leave this phone.
         checkins: (state.checkins || []).filter((c) => !c.private), notes: state.notes || [], agreements: state.agreements || [],
         consequences: state.consequences || [], requests: state.requests || [], submissions: state.submissions || [],
-        routines: state.routines || [], goals: state.goals || [], letters: state.letters || [], reviewPlan: state.reviewPlan || defaultReviewPlan()
+        routines: state.routines || [], goals: state.goals || [], letters: state.letters || [], reviewPlan: state.reviewPlan || defaultReviewPlan(),
+        reactions: state.reactions || [], chatStates: state.chatStates || [], chats: state.chats || []
       }
     };
   }
@@ -3099,7 +3562,7 @@
     const goals = mergeById(local.goals || [], remote.goals || [], newer).sort(byCreation);
     const letters = trimNewest(mergeById(local.letters || [], remote.letters || [], newer), LIMITS.letters);
     const reviewPlan = newer(local.reviewPlan || defaultReviewPlan(), remote.reviewPlan || defaultReviewPlan());
-    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests, submissions, routines, goals, letters, reviewPlan };
+    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests, submissions, routines, goals, letters, reviewPlan, ...mergeChatData(local, remote) };
   }
 
   /** Validate a partner's sync payload before merging. */
@@ -3139,6 +3602,9 @@
     state.routines = (merged.routines || []).map((r) => ({ ...r, days: r.days.slice(), steps: r.steps.map((x) => ({ ...x, proof: x.proof ? { ...x.proof } : null })) }));
     state.goals = (merged.goals || []).map((g) => ({ ...g, stages: g.stages.map((x) => ({ ...x })) }));
     state.letters = (merged.letters || []).map((l) => ({ ...l }));
+    state.reactions = (merged.reactions || []).map((r) => ({ ...r }));
+    state.chatStates = (merged.chatStates || []).map((r) => ({ ...r }));
+    state.chats = (merged.chats || []).map((g) => ({ ...g, members: g.members.map((m) => ({ ...m })) }));
     state.reviewPlan = { ...(merged.reviewPlan || defaultReviewPlan()) };
     assignLedgerOwners(state);
     // If one phone accepted while the other let it go, make sure the points come back.
@@ -3185,6 +3651,8 @@
     computeReminders, activeNoticeIds, applyQuietHours, describeLead, checkinReminderId,
     validateCheckinInput, addCheckin, deleteCheckin, hasCheckinOn, latestCheckin, checkinHistory, partnerAlert,
     sendNote, deleteNote, visibleNotes, hideNote, pruneNotes, isPlainClick,
+    REACTIONS, parseChat, chatKeyOf, chatHome, chatItems, chatMessages, chatList, unreadCount, mySeen, seenBy, groupPeople,
+    sendChatMessage, reactTo, unsendMessage, markChatSeen, createGroup, editGroup, endGroup, answerGroup, relayGroups,
     canGiveConsequence, giveConsequence, respondConsequence, deleteConsequence,
     validateAgreementInput, saveAgreement, respondAgreement, deleteAgreement, agreementStatus, canEditAgreement, consentMembers,
     dailyCounts, streaks, summary, badges, taskSide, todayCounts, attention,

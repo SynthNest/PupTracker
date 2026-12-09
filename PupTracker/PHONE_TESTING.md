@@ -364,6 +364,22 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4r. Messages: chats, reactions, groups (2.9)
+- [ ] Check-in → 💬 Messages: one row per partner with the last message, time and an unread count; the Check-in tab
+      badge counts unread messages too. After updating, old notes count as read.
+- [ ] Open a chat: your messages on the right (pink), theirs on the left, day dividers ("Today", "Yesterday").
+      Write and send: it arrives on your partner's phone within seconds when both are online.
+- [ ] Your partner opens the chat: "✓ Seen" shows under your last message on your phone.
+- [ ] Tap their message → ❤️: the heart shows under it on both phones. Tap the heart chip again: it goes away.
+- [ ] Tap a message → Reply, write something: the answer shows the quoted message on both phones.
+- [ ] Tap your own message → Unsend for everyone → Unsend: it's gone from both phones. Any points it gave stay.
+- [ ] ＋ → "Send a click with it" and 3 bonus points: the clicker plays on their phone, the bubble shows 🔔 and +3 pts.
+- [ ] App closed, Live notifications on: a message shows "💬 Message from <name>"; tapping it opens that chat.
+- [ ] With 2+ partners: 👥 New group, pick two people. Each gets "invited you to a group chat"; one joins, one says
+      No thanks. Messages between you and the one who joined arrive both ways; the other never sees them.
+- [ ] A member writes while your app (the group's) is closed with Live on: the other members still get it soon.
+- [ ] Member: ⋯ → Leave. Group's maker: ⋯ → change who's in, End the group (gone for everyone).
+
 ## 4q. Notifications say who, open where to read; clicks aren't notes (2.8.1)
 - [ ] App closed, Live notifications on: the partner clicks you. The notification says "🔔 Name clicked you".
 - [ ] The partner sends a kind note: "💌 Kind note from Name". Tapping it opens Check-in on that partner, at Notes.

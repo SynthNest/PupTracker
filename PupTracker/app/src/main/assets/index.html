@@ -134,32 +134,18 @@
         <details class="done-section"><summary>Recent check-ins</summary><ul class="plain-list" id="checkin-list"></ul></details>
       </div>
 
-      <div class="panel card">
-        <h3>Kind notes</h3>
-        <p class="muted">Praise, thanks or encouragement. You can add a few bonus points as a treat.</p>
-        <form id="note-form" class="note-form" novalidate>
-          <label for="note-text">Your note</label>
-          <textarea id="note-text" maxlength="200" placeholder="e.g. Thank you for being so patient today" aria-describedby="err-note-text"></textarea>
-          <p class="field-error" id="err-note-text" role="alert"></p>
-          <div class="two-col">
-            <div><label for="note-emoji">Sticker</label><select id="note-emoji"></select></div>
-            <div id="note-points-box"><label for="note-points">Bonus points (0–50)</label><input id="note-points" type="number" min="0" max="50" inputmode="numeric" value="0" aria-describedby="err-note-points"></div>
-          </div>
-          <p class="field-error" id="err-note-points" role="alert"></p>
-          <div id="note-click-box" hidden><label class="check"><input type="checkbox" id="note-click" aria-describedby="note-click-why"> 🔔 Send a click with it (the note is optional then)</label><p class="muted tiny" id="note-click-why" hidden></p></div>
-          <div class="row wrap"><button type="submit" class="primary" id="note-send">Send note</button></div>
-        </form>
+      <div class="panel card" id="chats-panel">
+        <div class="card-head"><h3>💬 Messages</h3><button class="secondary small" id="group-new" hidden>👥 New group</button></div>
+        <ul class="chat-list" id="chat-list"></ul>
         <div class="activity-head notes-head">
-          <h4>Notes</h4>
-          <label class="activity-keep">Keep for
+          <span class="muted tiny">Messages stay on this phone for</span>
+          <label class="activity-keep"><span class="sr-only">Keep messages for</span>
             <select id="notes-keep">
               <option value="1d">1 day</option><option value="3d">3 days</option><option value="1w">1 week</option>
               <option value="1m">1 month</option><option value="forever">Always</option>
             </select>
           </label>
         </div>
-        <p class="muted tiny">Only on this phone. Each of you picks for your own, and removing a note (×) removes it from this phone only, whoever sent it.</p>
-        <ul class="plain-list notes-list" id="note-list"></ul>
       </div>
 
       <div class="panel card" id="letter-panel">
@@ -696,6 +682,59 @@
   </dialog>
 
   <!-- Confirm dialog (replaces window.confirm, which shows "file:// says" in a WebView) -->
+  <dialog id="chat-dialog" class="chat-dialog" aria-labelledby="chat-title">
+    <div class="chat-top">
+      <button type="button" class="icon-button chat-back" data-close aria-label="Back">‹</button>
+      <span class="chat-face" id="chat-face" aria-hidden="true"></span>
+      <div class="chat-who"><h2 id="chat-title">Chat</h2><p class="chat-sub" id="chat-sub"></p></div>
+      <button type="button" class="icon-button" id="chat-more" aria-label="Group options" hidden>⋯</button>
+    </div>
+    <div class="chat-invite" id="chat-invite" hidden>
+      <p id="chat-invite-text"></p>
+      <div class="row wrap"><button type="button" class="primary" id="chat-join">Join</button><button type="button" class="secondary" id="chat-decline">No thanks</button></div>
+    </div>
+    <ol class="chat-log" id="chat-log"></ol>
+    <form class="chat-compose" id="chat-form" novalidate>
+      <div class="chat-reply" id="chat-reply" hidden><span class="chat-reply-text" id="chat-reply-text"></span><button type="button" class="icon-button" id="chat-reply-cancel" aria-label="Don't reply">✕</button></div>
+      <div class="chat-extras" id="chat-extras" hidden>
+        <label class="check" id="chat-click-box"><input type="checkbox" id="chat-click"> 🔔 Send a click with it</label>
+        <p class="muted tiny" id="chat-click-why" hidden></p>
+        <label class="chat-points" id="chat-points-box">⭐ Bonus points <input id="chat-points" type="number" min="0" max="50" inputmode="numeric" value="0"></label>
+      </div>
+      <p class="field-error" id="err-chat" role="alert"></p>
+      <div class="chat-row">
+        <button type="button" class="icon-button chat-plus" id="chat-plus" aria-label="Add a click or points" aria-expanded="false">＋</button>
+        <label for="chat-text" class="sr-only">Message</label>
+        <textarea id="chat-text" rows="1" maxlength="200" placeholder="Message"></textarea>
+        <button type="submit" class="primary chat-send" id="chat-send" aria-label="Send">➤</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="msg-dialog" class="msg-dialog" aria-label="Message options">
+    <p class="msg-quote" id="msg-quote"></p>
+    <div class="msg-reacts" id="msg-reacts" role="group" aria-label="React"></div>
+    <div class="msg-actions">
+      <button type="button" class="secondary" id="msg-reply">↩️ Reply</button>
+      <button type="button" class="secondary" id="msg-unsend">🗑️ Unsend for everyone</button>
+      <button type="button" class="secondary" id="msg-hide">🙈 Remove from this phone</button>
+      <button type="button" class="link-button" data-close>Cancel</button>
+    </div>
+  </dialog>
+
+  <dialog id="group-dialog" aria-labelledby="group-title">
+    <form method="dialog" id="group-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">GROUP CHAT</p><h2 id="group-title">New group</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <label for="group-name">Name</label>
+      <input id="group-name" maxlength="40" placeholder="e.g. The pack">
+      <p class="field-error" id="err-group-name" role="alert"></p>
+      <fieldset><legend>Who's invited</legend><div class="group-people" id="group-people"></div></fieldset>
+      <p class="field-error" id="err-group-members" role="alert"></p>
+      <p class="muted tiny">Each person decides whether to join. Once they join, the others there see their name and messages. Your phone passes messages between them, so it needs to be on (with Live notifications) for them to arrive quickly. Clicks and points stay in one-to-one chats.</p>
+      <div class="row wrap"><button type="submit" class="primary" id="group-save">Send invites</button><button type="button" class="danger-outline" id="group-end" hidden>End the group</button></div>
+    </form>
+  </dialog>
+
   <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
     <form method="dialog">
       <h2 id="confirm-title">Are you sure?</h2>

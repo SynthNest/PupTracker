@@ -26,7 +26,7 @@ server and no third-party service**.
   - On your own, you can do everything. Paired phones with the same role keep equal controls.
   - **Roles are locked while paired:** once the phones are owner and pup, neither phone can switch roles. The role picker is greyed out, and a backup or "Reset to demo data" can't change a role either. To change roles, unlink and pair again (pairing always needs both phones and a code). Unlinking, or a phone that isn't paired, goes back to "Just me".
 - **Clicker:**
-  - The owner taps **🔔 Click** on the home screen to click the pup through the phone. Quick taps add up (×2, ×3…). A click can also go with a kind note and bonus points: tick "Send a click with it" in Check-in.
+  - The owner taps **🔔 Click** on the home screen to click the pup through the phone. Quick taps add up (×2, ×3…). A click can also go with a message and bonus points: ＋ in the chat → "Send a click with it".
   - The pup's phone plays the clicker, buzzes and shows who clicked. With Live notifications on, this works even while the app is closed or the phone is locked.
   - A click is just a click (2.8.1): it isn't listed with the kind notes or in Recent activity. A note sent with "click too", or with bonus points, is still a kind note.
   - The pup can **click themselves** for a price both agreed in Agreements ("Self-click price", 0–50 points per click). On your own, self-clicks are free.
@@ -56,7 +56,7 @@ server and no third-party service**.
     for them (Samsung asks for their fingerprint or PIN), carries on when they come back, and afterwards offers to
     open it again so they can switch it back on. The app never changes the setting itself.
 - **Live notifications** (optional, in Settings): your partner's clicks, notes, requests, answers, consequences, deductions, new tasks, hand-ins and their answers, proposed agreements and yellow/red check-ins arrive as phone notifications, even with the app closed.
-  - Each notification says who it's from ("🔔 Sam clicked you", "💌 Kind note from Sam"), even with the private wording; only what they wrote stays hidden unless you choose to show it. Tapping one opens the app on that partner, where it can be read: kind notes and check-ins on Check-in, requests and tasks on Tasks, and so on.
+  - Each notification says who it's from ("🔔 Sam clicked you", "💬 Message from Sam"), even with the private wording; only what they wrote stays hidden unless you choose to show it. Tapping one opens the app on that partner, where it can be read: a message opens its chat, check-ins open Check-in, requests and tasks on Tasks, and so on.
   - The phone keeps listening for the partner on the local Wi-Fi, so Android shows a small permanent "Live notifications are on" notification and it uses a little battery. It says **Connected** while every partner can reach this phone (through the relay, or on the network without one) and **Out of sync** when not.
   - Works on the same Wi-Fi, and apart too when you use a [relay computer](#relay-computer-optional-24): the phone keeps one quiet connection to it, and the relay pings it every 8 to 25 minutes. The notification text follows your privacy setting, and quiet hours make them silent (except yellow and red).
   - **Connection fixes (2.5.15):** a router or mobile network can forget that connection without either end hearing it close. Before, the phone could take up to about 25 minutes to notice, and letters waited at the relay meanwhile. Now the phone checks just after each ping is due (about 1.5 minutes late at most) without waking any more often, starts over at once when a letter gets no answer (and sends it again), and reconnects straight away when it switches between Wi-Fi and mobile data.
@@ -73,9 +73,19 @@ server and no third-party service**.
   - Green means all good, yellow means slow down, red means stop. Mood, needs (attention, reassurance, space, rest, structure, play, aftercare, to talk) and a short note are optional.
   - **Red is one tap from the home screen.** It pauses that person's reminders at once, with no questions asked, and shows the partner a banner after the next sync. Only that person can resume.
   - A check-in can be kept private, so it never leaves the phone. A 14-day colour strip shows how each of you has been, and an optional daily check-in reminder is available.
-- **Kind notes:** send praise or thanks, with an optional sticker and up to 50 bonus points. Each phone keeps notes
-  for as long as its owner picks (**Keep for**: 1 day to Always), and either of you can remove any note (×), whoever
-  sent it, from your own phone only: your partner keeps their copy (2.5.10). Bonus points stay.
+- **Messages (2.9, were kind notes):** Check-in → 💬 Messages lists a chat per partner (newest first, with unread
+  counts, also on the Check-in tab). A chat opens full screen like a messenger: your messages on the right, theirs on
+  the left, day dividers, and "✓ Seen" once they've read it.
+  - Tap a message to react (❤️ 😂 😮 😢 👍 🔥 🥺 🐾, tap again to take it back), **Reply** (quotes it), **Unsend for
+    everyone** (your own) or **Remove from this phone**. Bonus points a message gave are kept either way.
+  - **＋** next to the message box: send a click with it (🔔, plays the clicker on their phone) and/or up to 50 bonus
+    points, as kind notes could. Who may click or give points is unchanged.
+  - **Group chats:** with two or more partners, **👥 New group**: a name and who's invited. Each person is asked and
+    decides (Join / No thanks) and can leave any time; only after joining do the others see their name and messages.
+    Your phone passes messages between them (no server), so it should be on with Live notifications for them to arrive
+    quickly; it only passes on what each person wrote themselves. Only you can change or end the group. Clicks and
+    points stay in one-to-one chats. Everyone in a group needs 2.9.
+  - Each phone keeps messages for as long as its owner picks (**Messages stay on this phone for**: 1 day to Always).
 - **Agreements:**
   - **Rules and protocols** count only when both partners agree to the current wording. Any change asks for fresh agreement, and either person can withdraw at any time.
   - **Hard limits**, **soft limits** and **aftercare needs** belong to the person who sets them. They apply straight away, only that person can change or remove them, and the partner can acknowledge them.

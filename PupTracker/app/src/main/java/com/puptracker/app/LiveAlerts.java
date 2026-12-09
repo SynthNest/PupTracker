@@ -183,15 +183,22 @@ final class LiveAlerts {
             Object v = e.getValue();
             if (!(v instanceof Long) || now - (Long) v > SEEN_TTL_MS) ed.remove(e.getKey());
         }
+        boolean relay = false;
         for (int i = 0; i < alerts.length() && i < 40; i++) {
             JSONObject a = alerts.optJSONObject(i);
             if (a == null) continue;
             String id = a.optString("id", "");
             if (!ALERT_ID.matcher(id).matches() || seen.contains(id)) continue;
             ed.putLong(id, now);
-            if (show) post(c, id, a.optString("kind", ""), ReminderScheduler.trim(a.optString("title", ""), 80), ReminderScheduler.trim(a.optString("text", ""), 160), peer, sender);
+            String kind = a.optString("kind", "");
+            // A member changed something in a group chat this phone runs (2.9): nothing to show, but pass it on now.
+            if ("relay".equals(kind)) { relay = true; continue; }
+            // Who it's really from: a group message passed on by the group's hub names its writer.
+            String from = ReminderScheduler.trim(a.optString("name", ""), 32);
+            if (show) post(c, id, kind, ReminderScheduler.trim(a.optString("title", ""), 80), ReminderScheduler.trim(a.optString("text", ""), 160), peer, from.isEmpty() ? sender : from);
         }
         ed.apply();
+        if (relay && show) WidgetRunner.wake(c);
     }
 
     // ----------------------------------------------------------------- notifications
@@ -301,6 +308,7 @@ final class LiveAlerts {
         // Even the private wording says who it's from (2.8.1); only what they wrote stays hidden.
         String who = partner.isEmpty() ? c.getString(R.string.your_partner) : partner;
         String genericText = c.getString(click ? R.string.live_generic_clicked : id.startsWith("n:") ? R.string.live_generic_note
+                : "reaction".equals(kind) ? R.string.live_generic_reaction
                 : "checkin".equals(kind) ? R.string.live_generic_checkin : R.string.live_generic, who);
         if (genericText.startsWith(c.getString(R.string.your_partner))) genericText = Character.toUpperCase(genericText.charAt(0)) + genericText.substring(1);
         boolean detailed = p.getBoolean("detailed", false);
