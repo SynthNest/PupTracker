@@ -390,3 +390,77 @@ button.proof-thumb{padding:0;width:100%;min-height:0;display:block;font:inherit;
 .partner-card .row.wrap{gap:8px}
 #relay-guide-toggle,#relay-guide{margin-top:10px}
 .relay-steps{padding-left:20px}
+
+/* Several partners (2.6.0): who's who at a glance, everyone or one person at a time */
+button.status-pill{background:none;font:inherit;font-size:10px;font-weight:600;color:var(--mint);cursor:pointer;min-height:32px}
+button.status-pill.paused{color:var(--gold)}
+.rel-chip{border:1px solid var(--pc-line,var(--line));background:var(--pc-soft,transparent);color:var(--pc,var(--accent))}
+.rel-chip{max-width:16em;overflow:hidden;text-overflow:ellipsis}
+.rel-chip::before,.rel-dot{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--pc,var(--accent));margin-right:5px;vertical-align:1px}
+.rel-dot{margin-right:6px}
+.chip-need{display:inline-block;white-space:nowrap;font-size:10px;font-weight:700;padding:1px 7px;border-radius:99px;background:var(--accent);color:var(--accent-ink);vertical-align:2px}
+.agreement.needs-me{border-color:var(--accent)}
+/* The row of people above the sections */
+.people-bar{position:sticky;top:var(--safe-top);z-index:20;display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:14px -22px 4px;padding:8px 22px;background:#17111f;box-shadow:0 calc(-1 * var(--safe-top)) 0 0 #17111f,0 6px 12px -6px #000a}
+.people-bar::-webkit-scrollbar{display:none}
+.pchip{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:40px;max-width:170px;padding:3px 12px 3px 4px;border-radius:99px;border:1px solid var(--line);background:#241a2d;color:var(--ink);font:inherit;font-size:13px;font-weight:700;cursor:pointer}
+.pchip:first-child{padding-left:12px}
+.pchip .avatar.mini{width:30px;height:30px;font-size:16px}
+.pchip .avatar.mini .avatar-badge{display:none}
+.pchip-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.pchip.on{background:#563b64;border-color:var(--pc,#9c6caf);box-shadow:inset 0 0 0 1px var(--pc,#9c6caf)}
+.pbadge{flex:none;min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:var(--accent);color:var(--accent-ink);font-size:11px;line-height:18px;text-align:center}
+@media(max-width:700px){.people-bar{margin:10px -14px 4px;padding:8px 14px}}
+/* One line per person on the home card */
+.pup-overview.people{gap:6px}
+.person-row{display:flex;align-items:center;gap:6px;border-radius:14px;background:#211827;border:1px solid var(--line);border-left:4px solid var(--pc,var(--line))}
+.person-row.needs{border-color:#8f5f9c;border-left-color:var(--pc,var(--accent))}
+.person-row.alert-red{background:#3a2230;border-color:#b0566a;border-left-color:#f07a8c}
+.person-row.alert-yellow{background:#33291e;border-color:#8a7440;border-left-color:#f3d18a}
+.person-open{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:8px 4px 8px 10px;background:none;border:0;color:var(--ink);font:inherit;text-align:left;cursor:pointer;min-height:52px}
+.person-text{flex:1;min-width:0;display:grid;gap:1px}
+.person-name{overflow:hidden;font-size:15px;overflow-wrap:anywhere}
+.person-name small{white-space:nowrap}
+.person-name small{color:var(--muted);font-size:11px;font-weight:600}
+.person-sub{font-size:12px;line-height:1.35;color:var(--muted);overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
+.person-row.needs .person-sub{color:var(--ink)}
+.person-pts{flex:none;font-size:12px;color:var(--gold);white-space:nowrap}
+.person-click{flex:none;min-width:44px;height:44px;margin-right:6px;border-radius:12px;border:0;background:var(--accent);color:var(--accent-ink);font-size:18px;font-weight:700;cursor:pointer;white-space:nowrap;padding:0 6px}
+.person-click[aria-disabled="true"]{opacity:.45}
+.people-more{justify-self:start;padding:4px 2px;font-size:13px}
+/* Tasks of each person you oversee, and reward shelves: one foldable group each */
+.section-head.sub{margin-top:22px}
+.person-groups{display:grid;gap:10px}
+.person-group{background:#211827;border:1px solid var(--line);border-left:4px solid var(--pc,var(--line));border-radius:16px;padding:0 12px}
+.person-group>summary{display:flex;align-items:center;gap:10px;min-height:56px;cursor:pointer;list-style:none}
+.person-group>summary::-webkit-details-marker{display:none}
+.person-group>summary::after{content:"▾";margin-left:auto;color:var(--muted);transition:transform .15s}
+.person-group:not([open])>summary::after{transform:rotate(-90deg)}
+.group-name{display:grid;min-width:0}
+.group-name strong,.group-name>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.group-name small{color:var(--muted);font-size:12px}
+.group-name small b{color:var(--gold);font-weight:700}
+.person-group>.task-list,.person-group>.reward-grid{margin:2px 0 12px}
+.group-add{margin:0 0 12px}
+.rel-shop.person-group{margin-bottom:10px}
+/* Badges on the bottom tabs */
+.bottom-nav .tab{position:relative}
+.tab-badge{position:absolute;top:4px;left:calc(50% + 6px);min-width:18px;height:18px;padding:0 5px;border-radius:99px;background:var(--accent);color:var(--accent-ink);font-size:11px;font-weight:800;line-height:18px;text-align:center;box-shadow:0 0 0 2px #17111f}
+/* Settings: one compact card per partner */
+.partner-card{border-bottom:0;padding:12px 0 8px}
+.partner-card+.partner-card{border-top:1px solid var(--line)}
+.partner-head{display:flex;align-items:center;gap:10px}
+.partner-name{min-width:0;display:grid;gap:2px}
+.partner-name p{margin:0;overflow-wrap:anywhere}
+.partner-name .tiny{margin:0}
+.role-tag{font-size:11px;font-weight:700;padding:1px 7px;border-radius:99px;background:var(--pc-soft,#ffffff14);color:var(--pc,var(--accent));white-space:nowrap}
+.partner-since{margin:0 0 0 auto}
+.peer-help{display:grid;gap:8px;padding:4px 0 6px}
+.peer-help[hidden]{display:none}
+.peer-help-toggle{font-size:13px;color:var(--muted);margin-left:auto;min-height:36px}
+#add-partner{margin-top:6px}
+.focus-note{margin:0 0 8px;font-size:12px;color:var(--pc,var(--accent));font-weight:700}
+.focus-note .link-button{font-size:12px;font-weight:700;margin-left:4px}
+.person[data-rel]{border-left:4px solid var(--pc,var(--line))}
+#checkin-people .people-more{grid-column:1/-1}
+.notes-list{max-height:70vh;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--field-line) transparent}

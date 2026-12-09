@@ -12,7 +12,7 @@
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="topbar">
     <div class="brand"><span class="paw" aria-hidden="true">🐾</span><div><strong>PUP TRACKER</strong><small>Shared routines • positive reinforcement</small></div></div>
-    <span class="status-pill" id="status-pill"><i aria-hidden="true"></i> <span id="status-text">ON THIS DEVICE</span></span>
+    <button type="button" class="status-pill" id="status-pill"><i aria-hidden="true"></i> <span id="status-text">ON THIS DEVICE</span></button>
   </header>
 
   <div class="pause-banner" id="pause-banner" role="status" hidden>
@@ -32,6 +32,7 @@
       <div class="hero-copy">
         <div class="avatar" id="hero-avatar" aria-hidden="true"><span class="avatar-emoji">🐶</span><i class="collar"></i></div>
         <div>
+          <p class="focus-note" id="focus-note" hidden><span id="focus-text"></span> <button type="button" class="link-button" data-focus="">Show everyone</button></p>
           <p class="eyebrow">TODAY'S CHECK-IN</p>
           <h1 id="greeting">Welcome, pup!</h1>
           <p class="muted" id="hero-sub">Small steps count. Celebrate what gets done.</p>
@@ -39,7 +40,7 @@
         </div>
       </div>
       <div class="progress-wrap">
-        <div class="progress-number"><strong id="done-count">0</strong><span>/ <span id="total-count">0</span> due today</span><span class="balance-chip" id="balance-chip">0 pts</span></div>
+        <div class="progress-number"><strong id="done-count">0</strong><span>/ <span id="total-count">0</span> <span id="due-word">due today</span></span><span class="balance-chip" id="balance-chip">0 pts</span></div>
         <div class="track" role="progressbar" aria-label="Today's progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-track"><div id="progress-bar"></div></div>
         <p class="muted tiny" id="progress-label">Ready when you are</p>
       </div>
@@ -56,6 +57,8 @@
       </div>
     </section>
 
+    <!-- Several partners: show everyone, or one person's space (2.6.0) -->
+    <nav class="people-bar" id="people-bar" aria-label="Whose things to show" hidden></nav>
 
     <!-- TASKS -->
     <section id="tasks" class="view active" role="region" aria-labelledby="tab-tasks">
@@ -73,6 +76,10 @@
       </div>
       <div class="section-head"><div><p class="eyebrow" id="tasks-eyebrow">YOUR ROUTINE</p><h2 id="tasks-title">Open tasks</h2></div><button class="primary" id="add-task-open">＋ Add task</button></div>
       <div id="task-list" class="task-list"></div>
+      <div id="oversee-section" hidden>
+        <div class="section-head sub"><div><p class="eyebrow">YOU'RE OVERSEEING</p><h2 id="oversee-title">Their tasks</h2></div></div>
+        <div id="oversee-list" class="person-groups"></div>
+      </div>
       <details class="done-section" id="missed-section" hidden>
         <summary>Missed <span id="missed-total">(0)</span></summary>
         <div id="missed-list" class="task-list"></div>
@@ -190,7 +197,7 @@
       <div class="section-head"><div><p class="eyebrow">A LITTLE PROGRESS</p><h2 id="progress-title">Progress snapshot</h2></div></div>
       <div class="stats-grid">
         <article class="stat panel"><span>Completed</span><strong id="stat-done">0</strong></article>
-        <article class="stat panel"><span>Points to spend</span><strong id="stat-points">0</strong></article>
+        <article class="stat panel"><span id="stat-points-label">Points to spend</span><strong id="stat-points">0</strong></article>
         <article class="stat panel"><span>Open tasks</span><strong id="stat-open">0</strong></article>
         <article class="stat panel"><span>Day streak</span><strong id="stat-streak">0</strong><small class="muted" id="stat-best"></small></article>
       </div>

@@ -207,6 +207,15 @@ matching role on their phone. Each partner has their own pairing key, so one par
 share with another. A phone paired with several partners works with partners on older versions too: they just see
 your relationship with them.
 
+**With several partners (2.6):** the home card shows one line per person (their role, points, what waits for you, a
+🔔 click button), the people who need you first; red and yellow check-ins are on top. The row of people above the
+sections lets you show **everyone** or **one person at a time**: tap a name and every section shows only your things
+with them (what you add goes to them). Each person has their own colour, used on their tasks, notes, shelves and
+check-ins. Tasks are split into **Yours to do** (from someone who leads you, or shared) and **Their tasks** (one
+foldable group per person you oversee, with what to check and what's late). The bottom tabs show how many things wait
+for you. Red check-ins and pauses are never hidden, whoever you're looking at. Settings shows one short card per
+partner, and the relay status groups partners by connection.
+
 Some networks block devices from talking to each other, such as guest Wi-Fi with client isolation. Use a home network for syncing.
 A phone's hotspot works too: one phone shares its hotspot and the other joins it.
 

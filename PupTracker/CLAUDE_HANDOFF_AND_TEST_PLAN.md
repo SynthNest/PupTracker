@@ -1929,3 +1929,52 @@ data within 3 s; Wi-Fi back: back on Wi-Fi within 4 s (old connection closed); A
 **Not verified:** a real Samsung over a night on mobile data, and battery use (PHONE_TESTING 4i). Known leftover: when a
 line renews for longer pings, it's down for a moment, and if the slot clock lands right then the phone runs one
 ordinary 2-min meeting slot (up to ~75 s awake); old behaviour, a few times per network.
+
+## 48. v2.6.0 several partners: people row, focus, attention badges, tasks split by side (2026-12-08)
+**Why:** the owner, paired with 3 people, saw the UI fall apart as pairings grow: the header pill overflowed, the
+hero points chip became "A: 30 pts · B: 0 pts · C: 85 pts", the clicker stacked a row per partner (plus greyed "Click
+myself (X)" rows), Settings repeated a big "Not syncing?" block per partner, the relay card had a long line per
+partner, and Live said "Listening for A, B & C". They asked for a split between tasks *I* must do and tasks for others,
+and for ways to tell at a glance what is from whom and what needs attention.
+**Design (app.js unless noted):**
+- **Focus.** `focusId` (localStorage `pup_focus`): "" = everyone, or a partner's deviceId. `focusRel()`,
+  `shownRels()`, `eachShown(fn)`, `multi()` = several partners and no focus. With a focus, `renderAll` sets
+  `state` to that relationship and every section uses the single-partner layout, so adding things goes to that person.
+  A focus on someone unlinked is dropped. The people row (`#people-bar`, sticky, horizontal) has "Everyone" plus a
+  chip per partner with a badge count; hidden in Settings/More and with one partner. A "Showing only X's things · Show
+  everyone" line sits on the home card while focused. **Alerts, red and pause are never filtered.**
+- **Attention (core.js, tested):** `taskSide(state, task, me)` → mine/shared/theirs; `todayCounts(state, now, me,
+  sides)`; `attention(state, me, now)` → items waiting for me (partner alert, requests to me, proof to review,
+  consequences to answer, agreements waiting for me or due for review, unopened ready letters to me, my late tasks),
+  each with the tab it belongs to. Used for person rows, people-row badges and bottom-tab badges (`renderNavBadges`).
+- **Home card, several partners:** `renderPeople` replaces the clicker/overview: one `.person-row` per partner (colour
+  bar, avatar, name, role tag, points, what waits / last check-in, a 🔔 button when that person can be clicked),
+  sorted red > yellow > waiting > rest, first 5 then "Show all N". Progress counts only my and shared tasks ("for you
+  today"); the points chip is hidden (points are per relationship and show on each row).
+- **Alert banner:** `unseenAlerts()` across all relationships, red first, then newest; shows the first and "Also: X
+  (yellow)…"; "Seen all" stores up to 40 ids in `pup_alert_seen` (JSON; the old single id is still read). Before this,
+  a newer yellow from one partner could hide another partner's red.
+- **Tasks:** "Yours to do" (mine + shared) and a new `#oversee-section` "Their tasks": one `details.person-group` per
+  person I lead with counts (open, done today, proof to check, late, next due) and "＋ Task for X" (opens the form with
+  X picked). Groups are open with ≤2 people or when opened by hand (remembered for the session).
+- **Rewards:** one foldable shelf per relationship with its points. **Check-in:** person cards coloured, red/yellow
+  first, more than 5 → "Show all". **Notes** list scrolls inside its card (max 70vh). **Agreements:** "Needs you" chip
+  and sorted first (`agreementNeedsMe`).
+- **Colours:** `PERSON_COLORS` (8) by `book.order`; `pcStyle(id)` sets `--pc`, `--pc-soft` (hex+24), `--pc-line`
+  (hex+73) inline. No `color-mix()`: the API 33 emulator's WebView is Chrome 109 and doesn't support it.
+- **Settings:** compact `partner-card` (avatar, name, role tag, last sync + relay state, Sync now, Unlink, "Not
+  syncing?" link toggling the address box, state kept in `helpOpen`). Relay card groups partners by state in one line
+  each when there are several. Header pill is a button ("N PARTNERS", full names in aria-label) that opens Settings.
+- **Names in running text:** `namesShort()` (≤3 names / 40 chars, else "your N partners"), `namesPossessive()`,
+  `liveName()` for the Live notification (≤32 chars, else "N partners").
+- **Dev harness (not shipped):** `tools/ui-preview/serve.js` (node, 127.0.0.1:5178) serves the assets with
+  `mock-bridge.js` (pretend AndroidBridge) before boot-check.js and `seed.js` before app.js. `?partners=0..8` builds a
+  pretend book (owners, pups, equals, a long name, a red and a yellow check-in, requests, proof, letters…),
+  `&fresh=1` rebuilds it. `.claude/launch.json` entry "ui-preview".
+**Verified:** Node 97 (3 new: taskSide, todayCounts, attention), JVM 98, lint 0 errors, debug + release build. In the
+harness at 375x812 with 1, 3 and 8 partners: every tab, focus on/off, "＋ Task for Nox" preselects Nox, a person-row
+click, Settings and relay card, no console errors; one partner looks as in 2.5.15. API 33 emulator (A, one real
+partner): installs and opens, tab badge shows, people row hidden; its WebView (109) supports every CSS feature used
+(sticky, flex gap, line-clamp, 8-digit hex). **Not verified:** several real partners on phones (emulators only have
+one pairing; the owner's Samsung with 3 partners is the real test, PHONE_TESTING 4j); TalkBack reading of the new rows.
+
