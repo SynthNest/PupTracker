@@ -2216,3 +2216,45 @@ opened Check-in with the Notes heading at the top; both phones' note lists had n
 gone); Live said "Connected", "Out of sync" with Wi-Fi and data off, "Connected" ~5 s after they came back (that
 emulator lists a stale test relay for an old test partner, which is why the rule is per partner). Not verified:
 tapping request/task/proof notifications (same code path, by id prefix), Samsung's notification shade.
+
+## 56. v2.9.0 kind notes became Messages: chats, reactions, replies, seen, unsend, group chats (2026-12-09)
+**Ask (owner):** turn kind notes into a messenger (reactions and other messenger features), cleaner and obviously for
+talking back and forth; keep clicks and points with a message and the "keep for" setting; group chats with chosen
+partners. Owner's choices: group messages are passed on by the group maker's phone (no server), the chat stays on
+Check-in, extras = reply, seen ticks, unsend, unread badges.
+
+**Data (core.js, "messages (2.9)"):** a message is still a note (old phones keep showing them as kind notes). New
+note fields `chat` (group id), `name` (writer's name in groups), `reply` {id, name, text ≤ 80}. New shared arrays
+`reactions` (id `x-<hash(note|by)>`, emoji "" = taken back), `chatStates` (per chat and person: seenAt, joined /
+declined / left; id `cs-<hash(chat|by)>`) and `chats` (group records: id, name, hub, members {id, name, status},
+deleted). Everyone is the only authority over their own reactions and chat states (`mergeChatData` keeps local
+copies of one's own); a group record is accepted only from the partner who is its hub. Chat keys `p:<partner>` /
+`g:<group>`; `chatHome` finds which relationships a chat writes to; `chatItems` unions them (the hub takes only items
+written by that relationship's partner or by itself, so a member can't forge someone else's words).
+`chatMessages`/`chatList`/`unreadCount`/`seenBy` read; `sendChatMessage`/`reactTo`/`unsendMessage`/`markChatSeen`/
+`createGroup`/`editGroup`/`endGroup`/`answerGroup` write and return the changed states; `relayGroups` (hub only)
+copies to each joined member what others wrote since they joined, plus reactions and states. Group messages carry no
+clicks or points. `pruneChats` drops an ended group's messages and reactions to missing messages.
+
+**Alerts:** pair messages titled "💬 Name"; group invite `gi:`, join `gj:` (to the hub), group messages `n:` with
+`name`, reactions `rx:`; a silent `rl:<group>:<latest>` (kind relay) from member to hub: LiveAlerts doesn't show it
+but calls `WidgetRunner.wake`, which holds the relay lines and sends "inbox" to the open page or starts the headless
+page (which takes the inbox, merges, runs relayGroups after every merge and syncs). Generic wording: "💬 Message from
+Name" (the alert's `name` when a hub passes on someone else's), "Name reacted to your message".
+
+**UI (app.js, index.html, styles.css):** the Kind notes card became 💬 Messages (chat rows, 👥 New group with 2+
+partners, keep-for select). `#chat-dialog` full screen: header (avatar, role or group members), bubbles grouped by
+writer within 5 minutes, reaction chips, quotes, "✓ Seen", composer with auto-growing box and ＋ (click / points, one-
+to-one only, same rules as the old form via `canClick`, pup can't give points). `#msg-dialog` sheet: reactions, Reply,
+Unsend (own), Remove from this phone (`hideNote`). `#group-dialog` create/change; ⋯ = change (hub) / leave (member);
+invitations show Join / No thanks. Unread counts add to the Check-in tab badge; `pup_chat_since` (localStorage, set on
+first run of 2.9) makes older notes count as read. Notification taps for n/rx/gi/gj open the chat. Incoming toasts
+say "💬 Name: text" except for the chat open on screen.
+
+**Verified:** Node 103 (4 new: pair messages, old-phone compatibility, group invite/join/relay/anti-forgery/hub-only,
+leave/remove/end), JVM and lint (below). Emulators API 33, A (Pup) + B (Nebula): old notes became bubbles with day
+dividers; A → B message arrived in seconds with an unread badge; B's ❤️ reaction and quoted reply showed on A; "Seen"
+showed only after the other phone opened the chat; with A's app in the background and Live on, B's message showed
+"💬 Message from Nebula" and tapping it opened that chat; ＋ click + 3 points arrived as 🔔 +3 pts; Unsend removed it on
+B. Not verified on phones: group chats (need three phones; covered by the Node tests), the hub being woken with its
+app closed, Samsung's shade.

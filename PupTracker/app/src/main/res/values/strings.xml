@@ -23,7 +23,8 @@
     <string name="pair_wait_text">Pup Tracker stays awake until their phone joins (up to 15 minutes). Tap to open.</string>
     <string name="live_generic">Something new from %1$s</string>
     <string name="live_generic_clicked">🔔 %1$s clicked you</string>
-    <string name="live_generic_note">💌 Kind note from %1$s</string>
+    <string name="live_generic_note">💬 Message from %1$s</string>
+    <string name="live_generic_reaction">%1$s reacted to your message</string>
     <string name="live_generic_checkin">%1$s checked in</string>
     <string name="your_partner">your partner</string>
     <string name="widget_clicker">Pup clicker</string>

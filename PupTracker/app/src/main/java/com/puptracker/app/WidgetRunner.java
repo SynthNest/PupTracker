@@ -46,6 +46,26 @@ final class WidgetRunner {
         main.postDelayed(deliver, GATHER_MS);
     }
 
+    /**
+     * A group chat this phone runs got something from a member while the app was closed (2.9): run the page for a
+     * moment so it merges it, passes it on to the others and syncs, as for a widget tap.
+     */
+    static void wake(Context c) {
+        app = c.getApplicationContext();
+        final LanSync sync = SyncHub.lanSync(app);
+        new Thread(() -> sync.holdLines(IDLE_MS), "relay-lines").start();
+        main.post(WidgetRunner::deliverInbox);
+    }
+
+    private static void deliverInbox() {
+        MainActivity a = MainActivity.currentActivity();
+        if (a != null && a.pageReady()) { a.sendEvent("inbox", new JSONObject()); return; }
+        if (page == null) start(); // its page takes the inbox as it starts
+        else send("inbox", new JSONObject());
+        main.removeCallbacks(stop);
+        main.postDelayed(stop, IDLE_MS);
+    }
+
     private static void deliver() {
         MainActivity a = MainActivity.currentActivity();
         if (a != null && a.pageReady()) { a.sendEvent("widget", new JSONObject()); return; }
