@@ -109,6 +109,9 @@ public class SyncProtocolTest {
         @Override public String onSync(String payload) { return "merged:" + payload; }
         final java.util.Map<String, byte[]> media = new java.util.HashMap<>();
         @Override public byte[] onMedia(String id) { return media.get(id); }
+        final AtomicInteger fresh = new AtomicInteger();
+        @Override public void onFresh() { fresh.incrementAndGet(); }
+        @Override public String onAddresses(String info) { return "mine:" + info; }
     }
 
     private interface Client<T> { T run(Socket s) throws Exception; }
@@ -277,6 +280,111 @@ public class SyncProtocolTest {
             } catch (SyncProtocol.ProtocolException expected) {
             } finally { t.join(5000); }
         }
+    }
+
+    // ----------------------------------------------------------------- fresh session keys (2.8)
+
+    @Test public void freshKeyThenSyncOnOneConnection() throws Exception {
+        TestHost host = new TestHost();
+        host.key = SyncCrypto.randomBytes(random, 32);
+        String reply = exchange(host, s -> {
+            byte[] k = SyncProtocol.freshKey(s.getInputStream(), s.getOutputStream(), host.key, random);
+            assertTrue("a session key, not the pairing key", !java.util.Arrays.equals(k, host.key));
+            return SyncProtocol.sync(s.getInputStream(), s.getOutputStream(), k, "{\"tasks\":[]}", random);
+        });
+        assertEquals("merged:{\"tasks\":[]}", reply);
+        assertEquals("the host learns the partner opens fresh keys", 1, host.fresh.get());
+    }
+
+    @Test public void afterAFreshKeyThePairingKeyNoLongerWorksOnThatConnection() throws Exception {
+        TestHost host = new TestHost();
+        host.key = SyncCrypto.randomBytes(random, 32);
+        try {
+            exchange(host, s -> {
+                SyncProtocol.freshKey(s.getInputStream(), s.getOutputStream(), host.key, random);
+                return SyncProtocol.sync(s.getInputStream(), s.getOutputStream(), host.key, "{}", random);
+            });
+            fail("the pairing key must not open requests after a fresh key");
+        } catch (Exception expected) { }
+    }
+
+    @Test public void freshKeyNeedsThePairingKey() throws Exception {
+        TestHost host = new TestHost();
+        host.key = SyncCrypto.randomBytes(random, 32);
+        try {
+            exchange(host, s -> SyncProtocol.freshKey(s.getInputStream(), s.getOutputStream(), SyncCrypto.randomBytes(random, 32), random));
+            fail("a stranger can't open a fresh key");
+        } catch (Exception expected) { }
+        assertEquals(0, host.fresh.get());
+    }
+
+    @Test public void eachConnectionGetsItsOwnSessionKey() throws Exception {
+        byte[] key = SyncCrypto.randomBytes(random, 32), nonce = SyncCrypto.randomBytes(random, 16);
+        java.security.KeyPair a = RemotePair.newKeyPair(), b = RemotePair.newKeyPair(), c = RemotePair.newKeyPair();
+        byte[] pa = a.getPublic().getEncoded(), pb = b.getPublic().getEncoded(), pc = c.getPublic().getEncoded();
+        byte[] ab = SyncProtocol.freshSession(key, nonce, pa, pb, RemotePair.agree(a, pb));
+        byte[] ba = SyncProtocol.freshSession(key, nonce, pa, pb, RemotePair.agree(b, pa));
+        byte[] ac = SyncProtocol.freshSession(key, nonce, pa, pc, RemotePair.agree(a, pc));
+        assertArrayEquals("both phones work out the same key", ab, ba);
+        assertTrue("a new exchange gives a new key", !java.util.Arrays.equals(ab, ac));
+        byte[] other = SyncProtocol.freshSession(SyncCrypto.randomBytes(random, 32), nonce, pa, pb, RemotePair.agree(a, pb));
+        assertTrue("the pairing key is mixed in", !java.util.Arrays.equals(ab, other));
+    }
+
+    /** A phone from before 2.8 closes on a fresh-key request: the client sees an IOException and can sync the old way. */
+    @Test public void anOlderPhoneJustClosesOnAFreshKeyRequest() throws Exception {
+        byte[] key = SyncCrypto.randomBytes(random, 32);
+        try (ServerSocket ss = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread t = new Thread(() -> {
+                try (Socket s = ss.accept()) {
+                    SyncProtocol.writeFrame(s.getOutputStream(), SyncProtocol.concat(SyncProtocol.MAGIC, SyncCrypto.randomBytes(random, 16)));
+                    byte[] req = SyncProtocol.readFrame(s.getInputStream());
+                    assertEquals(SyncProtocol.TYPE_FRESH, req[0]); // 2.7 and older: "unknown request", connection closed
+                } catch (Exception ignored) { }
+            });
+            t.start();
+            try (Socket s = new Socket(InetAddress.getLoopbackAddress(), ss.getLocalPort())) {
+                s.setSoTimeout(5000);
+                SyncProtocol.freshKey(s.getInputStream(), s.getOutputStream(), key, random);
+                fail("should fail");
+            } catch (java.io.IOException expected) {
+            } finally { t.join(5000); }
+        }
+    }
+
+    @Test public void aSessionUsesOneFreshKeyForEverything() throws Exception {
+        TestHost host = new TestHost();
+        host.key = SyncCrypto.randomBytes(random, 32);
+        host.media.put("ph-abcdefgh1234", new byte[]{1, 2, 3});
+        try (ServerSocket ss = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            AtomicInteger served = new AtomicInteger(-1);
+            Thread t = new Thread(() -> {
+                try (Socket s = ss.accept()) { s.setSoTimeout(10_000); served.set(RemoteLink.serveLoop(s.getInputStream(), s.getOutputStream(), host, random, ITER)); }
+                catch (Exception ignored) { }
+            });
+            t.start();
+            try (Socket s = new Socket(InetAddress.getLoopbackAddress(), ss.getLocalPort())) {
+                s.setSoTimeout(10_000);
+                byte[] k = SyncProtocol.freshKey(s.getInputStream(), s.getOutputStream(), host.key, random);
+                assertEquals("merged:{}", SyncProtocol.sync(s.getInputStream(), s.getOutputStream(), k, "{}", random));
+                assertEquals("mine:here", SyncProtocol.exchangeAddresses(s.getInputStream(), s.getOutputStream(), k, "here", random));
+                assertArrayEquals(new byte[]{1, 2, 3}, SyncProtocol.fetchMedia(s.getInputStream(), s.getOutputStream(), k, "ph-abcdefgh1234", random));
+                try { // no second fresh key on the same connection
+                    SyncProtocol.freshKey(s.getInputStream(), s.getOutputStream(), k, random);
+                    fail("second fresh key");
+                } catch (java.io.IOException expected) { }
+            } finally { t.join(10_000); }
+            assertEquals(3, served.get());
+        }
+    }
+
+    @Test public void phonesSayTheyOpenFreshKeysAndOlderInfoDoesnt() {
+        RemoteLink.Info i = new RemoteLink.Info();
+        i.port = 47391;
+        String text = RemoteLink.format(i);
+        assertTrue(text.contains("fresh 1\n"));
+        assertTrue(RemoteLink.parse(text, true).fresh);
+        assertTrue(!RemoteLink.parse(text.replace("fresh 1\n", ""), true).fresh);
     }
 
     private interface Failing { void run() throws Exception; }

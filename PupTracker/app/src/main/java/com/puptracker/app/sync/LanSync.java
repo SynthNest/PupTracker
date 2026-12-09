@@ -233,6 +233,8 @@ public final class LanSync {
         this.listener = listener;
         this.allowLoopback = allowLoopback;
         migrateSinglePeer();
+        // Debug builds: a file named test-web-relay makes relays be reached as web traffic first (emulator tests, 2.8).
+        if (com.puptracker.app.BuildConfig.DEBUG) RelayTransport.forceWeb = new java.io.File(ctx.getFilesDir(), "test-web-relay").exists();
     }
 
     /** Where proof photos and recordings live (app-private storage). */
@@ -496,7 +498,18 @@ public final class LanSync {
                     throw new IOException("partner not reachable");
                 }
                 if (!r.session) {
-                    String reply = SyncProtocol.sync(r.pipe.in(), r.pipe.out(), key, payloadJson, random);
+                    String reply = null;
+                    if (useFresh(peer, true)) {
+                        try { reply = freshSync(peer, r, key, payloadJson); }
+                        catch (IOException e) {
+                            if (partnerFresh(peer)) throw e;
+                            // An older phone closes on a request it doesn't know: note it and sync the older way.
+                            peerPrefs(peer).edit().putLong("freshOldUntil", System.currentTimeMillis() + FRESH_RETRY_MS).apply();
+                            r.close();
+                            r = new Route(connect(addr, port, TIMEOUT_MS, lanMs), false, "wifi");
+                        }
+                    }
+                    if (reply == null) reply = SyncProtocol.sync(r.pipe.in(), r.pipe.out(), key, payloadJson, random);
                     syncSucceeded(peer, "wifi", reply);
                     r.close();
                     if (remote) shareAddressesOverLan(peer, addr, port, key);
@@ -555,7 +568,10 @@ public final class LanSync {
                     if (files.has(id)) { got.put(id); continue; }
                     // The partner answers a file request straight away (no merge), so don't wait as long as for a sync.
                     try (Socket s = connect(addr, port, MEDIA_TIMEOUT_MS)) {
-                        byte[] data = SyncProtocol.fetchMedia(s.getInputStream(), s.getOutputStream(), key, id, random);
+                        byte[] k = useFresh(peer, false) ? SyncProtocol.freshKey(s.getInputStream(), s.getOutputStream(), key, random) : key;
+                        byte[] data;
+                        try { data = SyncProtocol.fetchMedia(s.getInputStream(), s.getOutputStream(), k, id, random); }
+                        finally { if (k != key) SyncCrypto.wipe(k); }
                         reached = true;
                         if (data != null && ProofFiles.looksRight(id, data)) { files.write(id, data); got.put(id); }
                         else missing.put(id);
@@ -570,7 +586,10 @@ public final class LanSync {
                     Route r = forcedPunch() ? null : openDirect(peer, key, TIMEOUT_MS);
                     if (r != null) {
                         got = new JSONArray(); missing = new JSONArray();
-                        try { reached = fetchOverSession(r, key, ids, got, missing); } finally { r.close(); }
+                        byte[] k = null;
+                        try { k = sessionKey(peer, r, key); reached = fetchOverSession(r, k, ids, got, missing); }
+                        catch (Exception e) { Log.w(TAG, "media session failed: " + e.getClass().getSimpleName()); }
+                        finally { if (k != null && k != key) SyncCrypto.wipe(k); r.close(); }
                     } else {
                         Work w = new Work(peer);
                         w.media.addAll(ids);
@@ -743,6 +762,7 @@ public final class LanSync {
             return reply;
         }
         @Override public byte[] onMedia(String id) { return proofFiles(ctx).read(id); }
+        @Override public void onFresh() { markFresh(peer); }
         @Override public boolean onKnock(byte[] frame) {
             if (!lan || knock != null || !remoteOn()) return false;
             String[] who = new String[1];
@@ -1212,7 +1232,56 @@ public final class LanSync {
     }
 
     /** Do (what's left of) a piece of work over an open internet session. Throws if the partner stopped answering. */
-    private void runClient(Route r, byte[] key, Work w) throws Exception {
+    private void runClient(Route r, byte[] pairKey, Work w) throws Exception {
+        byte[] key = sessionKey(w.peer, r, pairKey);
+        try { runClientWith(r, key, w); } finally { if (key != pairKey) SyncCrypto.wipe(key); }
+    }
+
+    // ----------------------------------------------------------------- fresh session keys (2.8)
+
+    /** How long before an older partner phone is offered a fresh key again over the local network. */
+    private static final long FRESH_RETRY_MS = 24 * 3600_000L;
+
+    /** True once the partner's phone is known to open fresh session keys (it said so, or it opened one with us). */
+    private boolean partnerFresh(String peer) {
+        SharedPreferences p = peerPrefs(peer);
+        if (p.getBoolean("fresh", false)) return true;
+        RemoteLink.Info i = peerInfo(peer);
+        if (i != null && i.fresh) { p.edit().putBoolean("fresh", true).apply(); return true; }
+        return false;
+    }
+
+    /**
+     * Whether to open a fresh session key with this partner (SyncProtocol, Noise NNpsk0-style). Always once their phone
+     * is known to have 2.8; over the local network ({@code mayTry}) also as a trial now and then, because an older
+     * phone just closes and the sync is redone the older way at once. Never a trial over the internet or a relay.
+     */
+    private boolean useFresh(String peer, boolean mayTry) {
+        if (partnerFresh(peer)) return true;
+        return mayTry && peerPrefs(peer).getLong("freshOldUntil", 0) < System.currentTimeMillis();
+    }
+
+    private void markFresh(String peer) {
+        if (com.puptracker.app.BuildConfig.DEBUG) Log.d(TAG, "fresh session key with a partner");
+        if (peer != null && isPeer(peer) && !peerPrefs(peer).getBoolean("fresh", false)) peerPrefs(peer).edit().putBoolean("fresh", true).apply();
+    }
+
+    /** The key for the rest of an open session: a fresh one when the partner's phone has 2.8, else the pairing key. */
+    private byte[] sessionKey(String peer, Route r, byte[] pairKey) throws IOException, java.security.GeneralSecurityException {
+        if (!useFresh(peer, false)) return pairKey;
+        if (com.puptracker.app.BuildConfig.DEBUG) Log.d(TAG, "opening a fresh session key (" + r.via + ")");
+        return SyncProtocol.freshKey(r.pipe.in(), r.pipe.out(), pairKey, random);
+    }
+
+    private String freshSync(String peer, Route r, byte[] pairKey, String payloadJson) throws IOException, java.security.GeneralSecurityException {
+        byte[] k = SyncProtocol.freshKey(r.pipe.in(), r.pipe.out(), pairKey, random);
+        try {
+            markFresh(peer);
+            return SyncProtocol.sync(r.pipe.in(), r.pipe.out(), k, payloadJson, random);
+        } finally { SyncCrypto.wipe(k); }
+    }
+
+    private void runClientWith(Route r, byte[] key, Work w) throws Exception {
         InputStream in = r.pipe.in();
         OutputStream out = r.pipe.out();
         if (w.payload != null) {
@@ -1264,7 +1333,10 @@ public final class LanSync {
     private void shareAddressesOverLan(String peer, InetAddress addr, int port, byte[] key) {
         if (!needInfoSend(peer)) return;
         try (Socket s = connect(addr, port, MEDIA_TIMEOUT_MS)) {
-            String theirs = SyncProtocol.exchangeAddresses(s.getInputStream(), s.getOutputStream(), key, RemoteLink.format(myInfo()), random);
+            byte[] k = useFresh(peer, false) ? SyncProtocol.freshKey(s.getInputStream(), s.getOutputStream(), key, random) : key;
+            String theirs;
+            try { theirs = SyncProtocol.exchangeAddresses(s.getInputStream(), s.getOutputStream(), k, RemoteLink.format(myInfo()), random); }
+            finally { if (k != key) SyncCrypto.wipe(k); }
             storePeerInfo(peer, theirs, false);
             markInfoSent(peer);
         } catch (Exception e) {
@@ -2760,6 +2832,7 @@ public final class LanSync {
     private void moveLines() {
         List<RelayLine> ls;
         synchronized (this) { ls = new ArrayList<>(lines.values()); }
+        RelayTransport.reset(); // a new network may let the plain way through again (2.8)
         for (RelayLine l : ls) { l.resetPing(); l.reconnect(); }
     }
 

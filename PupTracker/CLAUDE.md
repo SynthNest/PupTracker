@@ -47,7 +47,8 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
 - `app/src/main/assets/index.html`, `styles.css`: one page, dark purple/pink puppy look (keep it).
 - `app/src/main/java/com/puptracker/app/`:
   - `MainActivity` (`Bridge`, every method checks `trusted()`); `SyncHub` (one `LanSync`).
-  - `sync/`: `LanSync` (pairing, Wi-Fi sync, internet punch, relay lines, mailbox), `RelayLink`/`RelayLine`, `RelayAdmin` (owner remote control), `RelayKey` (private relays, 2.7), `UdpLink`,
+  - `sync/`: `LanSync` (pairing, Wi-Fi sync, internet punch, relay lines, mailbox), `RelayLink`/`RelayLine`, `RelayAdmin` (owner remote control), `RelayKey` (private relays, 2.7), `RelayTransport` + `WsSocket` (relay as
+    secure web traffic, 2.8), `UdpLink`,
     `RemotePair`, `RemoteLink`, `SyncCrypto`, `SyncProtocol`, `Mailbox`.
   - Widgets (2.5.11): `ClickerWidget`, `TasksWidget`, `CheckinWidget`, `WidgetTapReceiver` (not exported),
     `WidgetRunner` (headless WebView when the app is closed), `Widgets`, `WidgetPickActivity`.
@@ -126,6 +127,11 @@ same checks.
 - Bash one-liners with apostrophes inside single-quoted scripts break; use the Edit tool for prose edits.
 - The old relay answers unknown paths with its plain page (HTTP 200), so app code must validate responses.
 - Release builds can't be inspected with `js.sh`/`run-as`; drive them through the UI.
+- The real relay runs as a single source file (`java PupRelay.java`), so relay code must stay inside PupRelay.java:
+  `WsSocket` is a nested class there and a separate file in the app; `WebRelayTest` keeps the two identical.
+- The app's JVM tests compile relay code against android.jar: JDK-only APIs (e.g.
+  `SSLSocketFactory.createSocket(Socket, InputStream, boolean)`) must be called by reflection on the public class.
+- Debug builds: a file `files/test-web-relay` (adb run-as … touch) makes relays be reached as web traffic first.
 
 ## When finishing a piece of work
 Report what changed, the build/test commands and results, the APK path, what was verified on emulators (API level)

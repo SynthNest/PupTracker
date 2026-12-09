@@ -155,9 +155,30 @@ folder (`-UpdatesDir` for another folder). Only `latest.json` and `PupTracker-*.
 (`GET /pup-update/...`), nothing else in that folder. Nothing from the relay has to be trusted: the app checks the
 size, SHA-256, version and signing key before it lets Android ask the person. Restart the relay after updating it.
 
+## Secure web connections (2.8)
+Networks that let only web browsing through (work, school, hotels, some mobile carriers) drop the relay's plain
+connections. So the relay also takes connections dressed as secure web traffic, **on the same port**: TLS, then a
+WebSocket at `/pup-ws`. It tells them apart by their first bytes; plain connections work exactly as before. The first
+time, the relay makes its own TLS certificate and keeps it as `tls.p12` in its data folder (`mailbox\` for
+start-relay.ps1, `data\` for PupRelay.exe), so it stays the same across restarts. Phones don't check it against an
+authority: TLS is only the envelope here. Everything inside is sealed with the phones' own keys as before, and a
+private relay still checks its key inside. Someone between a phone and the relay sees what a plain connection shows,
+never more. App updates can be fetched over TLS too (`GET /pup-update/...` inside TLS).
+
+A phone tries the plain way first. If the relay never answers that way, the next try goes as web traffic on the same
+port, then on **port 443**. Each phone remembers what worked and starts over on a new network.
+
+**Optional: port 443.** Some networks block every port except the web's. For phones on those, add a second port
+forward on the router: outside **TCP 443** → this computer's **TCP 48400** (same computer, same relay; nothing else
+changes). Only do this if nothing else in your home already uses port 443 from outside. Without it, the web way still
+helps on networks that filter what traffic looks like rather than which port it uses.
+
+"Check on it" in the app (Run this relay yourself?) also says how many connections came as secure web traffic since the relay started.
+
 ## What the relay can and can't see
-- It sees the phones' IP addresses, when they meet and how much they send (connections aren't TLS-wrapped, so whoever
-  carries the traffic, like an ISP, sees that much too: who talks to the relay, when and how much, never what). It never sees the pairing key or anything
+- It sees the phones' IP addresses, when they meet and how much they send (plain connections aren't TLS-wrapped, so
+  whoever carries the traffic, like an ISP, sees that much too: who talks to the relay, when and how much, never what;
+  web connections (2.8) hide even which program it is). It never sees the pairing key or anything
   inside the sync. It can't change what the phones send without the change being caught.
 - Each pair meets under a token made from its pairing key (an HMAC, which can't be turned back into the key). Someone
   who copied the token could at most take a phone's place at the relay for one meeting; the key check that follows

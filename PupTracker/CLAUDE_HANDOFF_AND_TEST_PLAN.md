@@ -2128,3 +2128,55 @@ Nothing is deleted from the data: the asker's "✅ Approved / Declined: …" mes
 **Verified:** emulators A + B (API 33, both lead, through the real relay's lines as they are set up): A asked
 "May I have a test cookie?" → waiting on both; B tapped Decline → gone from B's list at once; on A within seconds:
 "Declined: May I have a test cookie?" message, list empty, Recent activity has both lines. Node 98, JVM 119, lint 0.
+
+## 54. v2.8.0 fresh session keys (Noise check) and the relay as secure web traffic (2026-12-09)
+**Ask (owner, from a friend's advice):** check the communication protocol against a well-known design (Noise), fix
+real gaps, and add WebSockets so connections get through more networks.
+
+**Review against Noise (summary given to the owner):**
+- Building blocks are standard (AES-256-GCM, P-256 ECDH, HMAC-SHA256, PBKDF2) with a distinct label for every use;
+  random GCM IVs are fine at this volume. Nearby pairing (60-bit one-time code, PBKDF2 120k, host nonce) can't be
+  brute-forced offline in practice. Remote pairing (commitment, ECDH, 6-digit number check) matches the well-known
+  numeric-comparison designs (ZRTP/Bluetooth). Knocks have a replay cache; letters carry time, sender and recipient.
+- **Gap fixed: no forward secrecy.** Every sync, session and relay meeting was encrypted directly with the long-term
+  pairing key, and only the host added fresh randomness (an attacker on the path could replay an old host reply to a
+  client, harmless with the merge but still a gap). **Fresh keys (SyncProtocol.TYPE_FRESH 'E')**, Noise NNpsk0-style:
+  client sends an ephemeral P-256 key sealed with the pairing key; host answers with its own; session =
+  HMAC(pairKey, "PUPFRESH1" | nonce | len|clientEph | len|hostEph | ECDH). The rest of the connection uses the session
+  key (`serve` serves one more request with it; `RemoteLink.serveLoop` switches for the whole session; no second 'E').
+- Not changed: mailbox letters are store-and-forward, so they can't have per-connection fresh keys (Signal would need a
+  ratchet); they stay sealed with a key made from the pairing key and bound to inbox and slot.
+
+**Compatibility (never break Wi-Fi sync):** every phone still answers the old requests. A phone opens fresh keys only
+with a partner known to understand them (`LanSync.partnerFresh`): its address info says `fresh 1` (RemoteLink.Info,
+older phones ignore the line), or it opened one with us (host `onFresh`). Over the local network an unknown partner is
+tried once a day: a 2.7 phone just closes on 'E' (no penalty), the client notes `freshOldUntil` (+24 h), reconnects and
+syncs the old way. Never a trial over internet/relay sessions. Per-partner prefs `fresh`, `freshOldUntil`.
+
+**WebSockets (relay as secure web traffic):** `WsSocket` (TLS + RFC 6455 framing, a Socket subclass so all relay code
+is unchanged; frames survive read timeouts; close frame = half-close). The relay sniffs the first bytes on its usual
+port: 0x16 0x03 → TLS with its own certificate (EC P-256, self-signed, written by hand in DER; kept as `tls.p12` in
+the data folder), then inside TLS only `GET`/`HEAD`: `/pup-ws` upgrades to a WebSocket and the connection is handled
+like any other; other paths are the normal web page/updates. Phones accept any certificate (envelope, not lock: the
+content is sealed end to end and a private relay still checks its key inside; lint warns about the custom
+TrustManager, deliberately). `RelayTransport`: ways PLAIN → WEB (same port) → WEB_443; preferred way per relay; a
+connection that can't be made goes to 443 at once; one made but unanswered moves the next try to the next way
+(`worked`/`failed` from RelayLink.meet/check, RelayLine, RelayAdmin (never retried: restart must not be sent twice),
+Updater.fetch (TLS only, HTTP inside)). Reset on network change. Relay status JSON has `web` (count since start); the
+app's relay lock text mentions it. Relay VERSION 2.8.0; PupRelay.exe's runtime now includes jdk.crypto.ec (TLS needs
+ECDHE). The real relay runs single-file, so WsSocket lives inside PupRelay.java too; WebRelayTest keeps both copies equal.
+
+**Verified:** JVM 134 (new: 7 fresh-key tests in SyncProtocolTest; WebRelayTest 8: same class both sides, check over
+web, plain phone + web phone meet and run a fresh-keyed 250 KB sync and 300 KB file through the relay, a letter from a
+plain line to a web line, silent network → web on "443", blocked port → 443 at once, updates over TLS and the
+certificate kept across restarts, TLS without WebSocket only serves web requests). Node 98, lint 0 errors.
+Emulators A + B (API 33) on a test relay 2.8.0 at 10.0.2.2:48401 (private, with key): B forced to the web way
+(debug file test-web-relay): relay log "secure web connection", both lines connected; B's connection test went as
+letters B(web) → A(plain) → B through the relay; a note from A arrived on B over the direct route with fresh keys
+(debug log "fresh session key with a partner" on both; both phones' prefs `fresh`=true from the info exchange).
+PupRelay.exe 2.8.0: its bundled Java served a web connection on a test port and made tls.p12. Not verified on
+emulators: a meeting (join) over the web way (JVM-tested), the 443 way through a real router, a 2.7 partner on LAN
+(fallback JVM-tested only). Emulators set back to the real relay address; test relay stopped; C: cleaned.
+**Owner must:** restart the real relay (stop-relay.ps1 from an admin window, start-relay.ps1) to get web
+connections; optionally forward outside TCP 443 → PC 48400 on the router; replace PupRelay.exe users' copy with
+dist/PupRelay-2.8.0-windows.zip.

@@ -65,10 +65,26 @@ public final class RelayAdmin {
      * says no, and an IOException when it can't be reached, isn't a relay, or its answer isn't signed with the code.
      */
     public static String ask(InetSocketAddress relay, byte[] key, byte command, int timeoutMs) throws IOException {
-        try (Socket s = new Socket()) {
-            s.connect(relay, timeoutMs);
+        // One try only (a restart must never be sent twice); a relay that didn't answer this way is reached the next
+        // way at the next try (2.8, RelayTransport). Wrong codes count at the relay, so a refusal is never retried.
+        try (Socket s = RelayTransport.open(relay, timeoutMs, true)) {
+            try {
+                String json = askOver(s, key, command, timeoutMs);
+                RelayTransport.worked(relay, s);
+                return json;
+            } catch (Refused e) {
+                RelayTransport.worked(relay, s);
+                throw e;
+            } catch (IOException e) {
+                RelayTransport.failed(relay, s);
+                throw e;
+            }
+        }
+    }
+
+    private static String askOver(Socket s, byte[] key, byte command, int timeoutMs) throws IOException {
+        try {
             s.setSoTimeout(timeoutMs);
-            s.setTcpNoDelay(true);
             OutputStream out = s.getOutputStream();
             DataInputStream in = new DataInputStream(s.getInputStream());
             out.write(MAGIC);

@@ -314,6 +314,11 @@ meeting, so nothing can be slipped in or replayed. Each pairing meets on its own
 everything is encrypted with that key as on Wi-Fi. Pairing over the internet always needs the number check above.
 Unlinking deletes the key and the stored addresses (a relay address you entered stays, since it's yours).
 
+**Fresh keys (2.8).** Between phones that both have 2.8, every connection (Wi-Fi, internet or relay) starts with a
+fresh key exchange mixed with the pairing key, the way the Noise protocol (used by WireGuard and WhatsApp) does it.
+The fresh keys are thrown away afterwards, so recorded traffic stays unreadable even if a phone and its pairing key
+were stolen later, and nothing old can be played back to either phone. Phones on older versions keep syncing as before.
+
 ## Relay computer (optional, 2.4)
 For when the phones can't reach each other any other way. One of you leaves a computer on at home running the Pup
 Tracker relay (`relay/`, plain Java, no libraries: see [relay/README.md](relay/README.md) for setting it up, including
@@ -408,6 +413,13 @@ the relay. To let someone in by hand, share the address with the key (`203.0.113
 into the relay address box like any address. Like the remote-control code, the key never crosses the network (each
 connection answers a fresh challenge). App updates and invite links keep working for everyone, so an old phone can
 always update. The relay shows how many phones use it with and without the key, so you know when it's safe to switch.
+
+### Getting through strict networks (2.8)
+Some networks (work, school, hotels, some mobile carriers) let only web browsing through. When the relay can't be
+reached the plain way, the phone reaches it as secure web traffic instead: TLS and a WebSocket, on the relay's usual
+port, and then on port 443 (the web's own port). Each phone remembers which way worked. This is only an envelope:
+what's inside is sealed with your own keys exactly as before. For port 443 to work from outside, the relay's router has
+to pass TCP 443 on to the relay computer's port 48400 too (optional; see relay/README.md). The relay needs 2.8 for this.
 
 ## Requirements and limitations
 - Android 6.0 (API 23) or newer, with an up-to-date **Android System WebView** (Chrome 80 or newer recommended). If the WebView is too old, the app shows a message asking you to update it.

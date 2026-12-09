@@ -1,8 +1,8 @@
 # Builds PupRelay.exe: the relay plus its setup window, with its own small Java inside, so the person running it doesn't
 # need to install anything. Needs a JDK 17 or newer (it has jlink and jpackage); nothing is downloaded.
-#   powershell -ExecutionPolicy Bypass -File build-exe.ps1 [-Jdk C:\path\to\jdk] [-Version 2.7.0]
+#   powershell -ExecutionPolicy Bypass -File build-exe.ps1 [-Jdk C:\path\to\jdk] [-Version 2.8.0]
 # Result: ..\..\dist\PupRelay-<version>-windows.zip (unzip anywhere, double-click PupRelay.exe).
-param([string]$Jdk = "", [string]$Version = "2.7.0")
+param([string]$Jdk = "", [string]$Version = "2.8.0")
 $ErrorActionPreference = "Stop"
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -36,7 +36,7 @@ if ($LASTEXITCODE -ne 0) { throw "icon failed" }
 
 Write-Host "Making a small Java for it..."
 $runtime = Join-Path $build "runtime"
-& (Join-Path $bin "jlink.exe") --add-modules java.base,java.desktop --strip-debug --no-header-files --no-man-pages --compress=2 --output $runtime
+& (Join-Path $bin "jlink.exe") --add-modules java.base,java.desktop,jdk.crypto.ec --strip-debug --no-header-files --no-man-pages --compress=2 --output $runtime
 if ($LASTEXITCODE -ne 0) { throw "jlink failed" }
 
 Write-Host "Packaging PupRelay.exe..."

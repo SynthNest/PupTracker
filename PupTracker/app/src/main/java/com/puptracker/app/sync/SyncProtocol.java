@@ -24,6 +24,18 @@ import java.util.Arrays;
  * a new random 256-bit shared key. For sync the shared key is used. A media request asks for one proof
  * file by id; the reply is its bytes, or empty when this phone doesn't have it. Every frame is length-prefixed
  * and size-limited. Any failure simply closes the connection without revealing why.
+ *
+ * <p><b>Fresh keys (2.8).</b> Between phones that both have 2.8, a connection starts with a fresh-key request:
+ * <pre>
+ * client → host : 'E' | AES-GCM(key, clientEphemeral, aad = "PUP1" | 'E' | nonce)
+ * host  → client: 'E' | AES-GCM(key, hostEphemeral,   aad = "PUP1R" | 'E' | nonce)
+ * both: session = HMAC(key, "PUPFRESH1" | nonce | len|clientEphemeral | len|hostEphemeral | ECDH(ephemerals))
+ * </pre>
+ * Everything else on that connection uses the session key instead of the pairing key. This is the Noise protocol's
+ * NNpsk0 idea (a fresh key exchange on every connection, mixed with the shared key): the ephemeral keys are thrown
+ * away afterwards, so recorded traffic stays unreadable even if a phone's pairing key is stolen later (forward
+ * secrecy), and both phones add their own randomness, so nothing old can be played back to either of them. Older
+ * phones never get this request (see LanSync.useFresh), and every phone still answers the older requests.
  */
 public final class SyncProtocol {
     public static final byte[] MAGIC = "PUP1".getBytes(StandardCharsets.US_ASCII);
@@ -36,6 +48,9 @@ public final class SyncProtocol {
     public static final byte TYPE_KNOCK = 'K';
     /** Opens a remote pairing with an invite's secret (see {@link RemotePair}); sent instead of a request. */
     public static final byte TYPE_INVITE = 'J';
+    /** Starts a fresh session key for the rest of the connection (2.8, see above). */
+    public static final byte TYPE_FRESH = 'E';
+    private static final byte[] FRESH_LABEL = "PUPFRESH1".getBytes(StandardCharsets.US_ASCII);
     public static final int MAX_FRAME = 16 * 1024 * 1024;
 
     private SyncProtocol() {}
@@ -64,6 +79,30 @@ public final class SyncProtocol {
         default boolean onInviteKnock(byte[] frame) { return false; }
         /** The partner sent where it can be reached: store it and return where we can be reached. */
         default String onAddresses(String info) throws Exception { throw new ProtocolException("unknown request"); }
+        /** The partner opened a fresh session key (2.8), so its phone understands them. */
+        default void onFresh() { }
+    }
+
+    /** The rest of a connection after a fresh-key request: only the session key, and no second fresh key, pairing or knock. */
+    private static final class SessionKeyHost implements Host {
+        private final Host h;
+        private final byte[] session;
+        SessionKeyHost(Host h, byte[] session) { this.h = h; this.session = session; }
+        @Override public String pairingCode() { return null; }
+        @Override public byte[] sharedKey() { return session; }
+        @Override public byte[][] sharedKeys() { return new byte[][]{session}; }
+        @Override public void onPairingFailure() { }
+        @Override public String onPaired(byte[] key, String clientInfoJson) throws Exception { throw new ProtocolException("not pairing"); }
+        @Override public String onSync(String payloadJson) throws Exception { return h.onSync(payloadJson); }
+        @Override public byte[] onMedia(String id) { return h.onMedia(id); }
+        @Override public String onAddresses(String info) throws Exception { return h.onAddresses(info); }
+    }
+
+    /** What one served request left behind: a valid knock, or the host to use for the rest of the connection. */
+    public static final class Served {
+        public final boolean knocked;
+        public final Host next;
+        Served(boolean knocked, Host next) { this.knocked = knocked; this.next = next; }
     }
 
     public static final class PairResult {
@@ -117,6 +156,13 @@ public final class SyncProtocol {
      * knock: the caller then continues the connection as an internet session.
      */
     public static boolean serve(InputStream in, OutputStream out, Host host, SecureRandom random, int pbkdf2Iterations) throws Exception {
+        Served s = serveOne(in, out, host, random, pbkdf2Iterations);
+        // After a fresh key, the request it was opened for follows on the same connection.
+        return s.next != null ? serveOne(in, out, s.next, random, pbkdf2Iterations).knocked : s.knocked;
+    }
+
+    /** Serve one request. A fresh-key request returns the host for the rest of the connection in {@link Served#next}. */
+    public static Served serveOne(InputStream in, OutputStream out, Host host, SecureRandom random, int pbkdf2Iterations) throws Exception {
         byte[] nonce = SyncCrypto.randomBytes(random, SyncCrypto.NONCE_BYTES);
         writeFrame(out, concat(MAGIC, nonce));
         byte[] req = readFrame(in);
@@ -160,16 +206,32 @@ public final class SyncProtocol {
             String info = new String(opened[1], StandardCharsets.UTF_8);
             String mine = host.onAddresses(info);
             writeFrame(out, typed(type, SyncCrypto.encrypt(key, (mine == null ? "" : mine).getBytes(StandardCharsets.UTF_8), replyAad(type, nonce), random)));
+        } else if (type == TYPE_FRESH && !(host instanceof SessionKeyHost)) {
+            byte[][] opened = open(host, blob, requestAad(type, nonce));
+            byte[] key = opened[0], theirs = opened[1];
+            java.security.KeyPair mine = RemotePair.newKeyPair();
+            byte[] myPub = mine.getPublic().getEncoded();
+            byte[] session = freshSession(key, nonce, theirs, myPub, RemotePair.agree(mine, theirs));
+            writeFrame(out, typed(type, SyncCrypto.encrypt(key, myPub, replyAad(type, nonce), random)));
+            host.onFresh();
+            return new Served(false, new SessionKeyHost(host, session));
         } else if (type == TYPE_KNOCK) {
-            if (host.onKnock(req)) return true;
+            if (host.onKnock(req)) return new Served(true, null);
             throw new ProtocolException("bad knock");
         } else if (type == TYPE_INVITE) {
-            if (host.onInviteKnock(req)) return true;
+            if (host.onInviteKnock(req)) return new Served(true, null);
             throw new ProtocolException("bad invite");
         } else {
             throw new ProtocolException("unknown request");
         }
-        return false;
+        return new Served(false, null);
+    }
+
+    private static byte[] len2(byte[] b) { return new byte[]{(byte) (b.length >> 8), (byte) b.length}; }
+
+    static byte[] freshSession(byte[] key, byte[] nonce, byte[] clientPub, byte[] hostPub, byte[] z) throws GeneralSecurityException {
+        try { return RemoteLink.hmac(key, FRESH_LABEL, nonce, len2(clientPub), clientPub, len2(hostPub), hostPub, z); }
+        finally { SyncCrypto.wipe(z); }
     }
 
     /** Decrypt a request with whichever partner's key fits; tell the host which. Returns { key, plaintext }. */
@@ -222,6 +284,19 @@ public final class SyncProtocol {
         } finally {
             SyncCrypto.wipe(pairKey);
         }
+    }
+
+    /**
+     * Open a fresh session key on this connection (2.8; only with a partner whose phone understands it). Use the
+     * returned key for every later request on the connection.
+     */
+    public static byte[] freshKey(InputStream in, OutputStream out, byte[] key, SecureRandom random) throws IOException, GeneralSecurityException {
+        byte[] nonce = readHello(in);
+        java.security.KeyPair mine = RemotePair.newKeyPair();
+        byte[] myPub = mine.getPublic().getEncoded();
+        writeFrame(out, typed(TYPE_FRESH, SyncCrypto.encrypt(key, myPub, requestAad(TYPE_FRESH, nonce), random)));
+        byte[] theirs = readReply(in, TYPE_FRESH, key, nonce);
+        return freshSession(key, nonce, myPub, theirs, RemotePair.agree(mine, theirs));
     }
 
     public static String sync(InputStream in, OutputStream out, byte[] key, String payloadJson, SecureRandom random) throws IOException, GeneralSecurityException {
