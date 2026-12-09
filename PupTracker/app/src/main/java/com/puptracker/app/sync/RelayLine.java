@@ -34,6 +34,8 @@ public final class RelayLine {
         void onPresence(RelayLine line, String inboxHex, boolean present);
         /** Runs on the line's reading thread: hand long work to another thread. */
         void onLetter(RelayLine line, String inboxHex, byte[] id, int slot, byte[] blob);
+        /** The relay's ping came, so the line is alive until the next one is due (2.5.15). On the reading thread. */
+        default void onPing(RelayLine line) { }
     }
 
     /** Where the relay is: looked up again before every connection (a name can point somewhere new). */
@@ -236,9 +238,44 @@ public final class RelayLine {
                 if (left <= 0) break;
                 try { result.wait(left); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
             }
+            if (result[0] == -1) {
+                // Nothing came back: the relay (or a router on the way) has most likely forgotten this connection while
+                // this phone still thinks it's open (2.5.15). Start over, so the next try goes through a fresh one.
+                dropConnection();
+            }
             if (result[0] < 0) throw new IOException("no answer from the relay");
             return result[0];
         }
+    }
+
+    /** Wait up to ms until the line is connected (true) or the time is up. Not on the UI thread. */
+    public boolean awaitConnected(long ms) {
+        long until = System.currentTimeMillis() + ms;
+        synchronized (lock) {
+            while (!connected && !closed) {
+                long left = until - System.currentTimeMillis();
+                if (left <= 0) return false;
+                try { lock.wait(Math.min(left, 250)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+            }
+            return connected;
+        }
+    }
+
+    /**
+     * The phone moved to another network (2.5.15): connect again right away, so the line goes over the new one. Pinging
+     * the old connection isn't enough: one over mobile data can stay open after Wi-Fi came back (costing the mobile
+     * radio's battery), and dies without a word when Android finally lets mobile data go. Quiet: nobody is told the line
+     * was down for the moment it takes.
+     */
+    public void reconnect() {
+        synchronized (lock) {
+            if (closed) return;
+            failures = 0;
+            if (!connected) { lock.notifyAll(); return; }
+            renewing = true;
+        }
+        pingsHeard = 0;
+        dropConnection();
     }
 
     /** Tell the relay this letter arrived safely, so it stops keeping it. */
@@ -391,6 +428,7 @@ public final class RelayLine {
             switch (type) {
                 case 'p':
                     write('q', new byte[0]);
+                    handler.onPing(this);
                     // Pings this far apart get through here: ask for longer ones. The relay only hears the interval in
                     // the hello, so the line reconnects, right after a ping, when nothing else is on the way.
                     if (heardPing()) { renewing = true; return ""; }

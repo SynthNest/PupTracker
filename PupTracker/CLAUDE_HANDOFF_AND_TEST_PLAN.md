@@ -1884,3 +1884,48 @@ install carries on. Failure "install" on Samsung → says Auto Blocker stopped i
 **Not verified on a real Samsung** (no device here): which screen opens on One UI. The fallback path was verified on
 the API 33 emulator pretending to be Samsung: ask → Security settings → back → Android's confirm → 2.5.14 installed →
 "Switch Auto Blocker back on? 🛡️" → its button opened Security settings. Node 94, JVM 95, lint 0 errors.
+
+## 47. v2.5.15 half-open relay lines: watchdog, retry, network moves; relay connection log (2026-12-08)
+**What was wrong.** After the push investigation (`PUSH_ARCHITECTURE_INVESTIGATION.md`), the "~100 s delay" turned out
+to be a measuring mistake (peer `lastSync` only changes for relay letters; timed by B's `files/live-inbox-<peer>.json`
+mtime and its notification `when=`, a check-in over Wi-Fi arrives in under a second, Doze or not). The real problem:
+**half-open lines.** Emulator B's line to the real relay (reached through the home router's public address, i.e.
+hairpin NAT) stayed ESTABLISHED on the phone (Recv-Q/Send-Q 0) while the relay no longer had it as the inbox owner:
+A saw B as "mailbox", letters were KEPT, not handed over. Seen twice, the second time with B awake (the relay's
+silence limit, ping + 2 min, after its ping never reached B). The relay pings on its own clock from when a line opens
+(`lastPing`), regardless of other frames. B only noticed by its read timeout (2N+1 min) or a 15-min line slot
+(`kickLines(false)` needs quiet > N+1), so up to ~25 min of letters waiting. Not reproduced against a test relay at
+10.0.2.2 (no router in between), so it's the home router forgetting quiet hairpin connections after some minutes;
+mobile networks do the same with their own timeouts.
+
+**Phone (RelayLine):** `Handler.onPing` (default no-op) after answering each 'p'. `post()` with no answer in time now
+drops the connection (it was dead though open) before throwing. `awaitConnected(ms)`. `reconnect()`: a fresh connection
+now, not counted as a silent death and not reported as down (`renewing`), or a wake-up of the backoff wait if it's down.
+**Phone (LanSync):**
+- **Watchdog slot.** When letters cover every partner and nothing waits, `nextSlot` no longer returns 15-min clock
+  slots: it returns `min over lines of lastHeard + pingMinutes + 90 s` (`lineDeadline`, 0 if a line is down → the old
+  15-min slots), at least `lastLineCheck + 30 s`, and sets `watchdogSlot`. Each relay ping calls `lineHeard()`, which
+  moves the alarm later (`scheduleWake`), so a healthy line never wakes the phone by itself (about 96 fewer alarms a
+  day) and a silently dead one is kicked ~1.5 min after its missed ping (`kick(true)` → reconnect, pings halved on that
+  network). `punchLoop` takes the later time for watchdog slots, doesn't skip a late one, records `lastLineCheck`.
+  `wakeHoldFor`: a watchdog slot that's late still gets an 18 s hold (enough for `kickWaitMs`).
+- **Network moves** (`networkChanged`, default network changed): `moveLines()` = `resetPing(); reconnect()` on each
+  line, instead of a check that waited for the old connection to fail.
+- **postLetter:** on IOException, waits up to 12 s for the line to reconnect and posts once more (POST_WAIT_MS 20 s).
+**Relay:** `--verbose` logs each line: opened (address, ping minutes), claims (first 8 hex of each inbox, takeovers
+"from line Y"), posts (handed to line Y / kept / NOT kept), drops with the reason (phone closed it, bad frame, letter
+refused, closed by the relay, silent N s, exception). Lines have ids. `start-relay.ps1` passes `--verbose` unless
+`-Quiet`. Relay protocol unchanged; old phones and old relays work as before. **The owner must restart the relay**
+(stop-relay.ps1, start-relay.ps1) to get the log.
+**Tests:** RelayLineTest `aLetterNobodyAnswersStartsTheLineOverAndCanGoAgain`, `movingNetworksConnectsAgainQuietly`,
+`eachRelayPingIsReported`.
+**Verified:** Node 94, JVM 98 (3 new), lint 0 errors, debug + release build. Emulators (API 33, both on the real relay
+via the public IPv4, B with Live on in the background, A open): B's line opened 17:10; the relay's 17:18 ping never
+reached it; B's watchdog checked at 17:21:36 (last frame 17:12:06 + 8 min + 90 s), found it dead and reconnected
+within seconds, about 30 s before the relay itself would have dropped it. The new line asked for 4-min pings, held
+for 12 min with no further checks, then renewed normally after 3 pings. B in forced deep Doze: A's yellow check-in
+(letter through the relay) was a notification on B about 1 s after submitting. B's Wi-Fi off: its line moved to mobile
+data within 3 s; Wi-Fi back: back on Wi-Fi within 4 s (old connection closed); A saw B online throughout.
+**Not verified:** a real Samsung over a night on mobile data, and battery use (PHONE_TESTING 4i). Known leftover: when a
+line renews for longer pings, it's down for a moment, and if the slot clock lands right then the phone runs one
+ordinary 2-min meeting slot (up to ~75 s awake); old behaviour, a few times per network.

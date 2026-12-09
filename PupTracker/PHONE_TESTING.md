@@ -319,6 +319,19 @@ Both phones on 2.5.9, paired, internet sync on, the relay computer set on both.
       opened (Auto Blocker itself, or Security and privacy).
 - [ ] Samsung, Auto Blocker still on, "It's off already": Samsung blocks it, and the app says Auto Blocker stopped it.
 
+## 4i. Staying connected apart (2.5.15)
+Restart the relay first (stop-relay.ps1, then start-relay.ps1) so relay.log notes each phone's connection.
+- [ ] Both phones on 2.5.15, Live notifications on, relay set. Partner's phone on **mobile data**, locked for 30+
+      minutes. Send a check-in or note from your phone: the notification shows on theirs within a few seconds.
+- [ ] Same, after their phone has been locked overnight. If one ever comes late, note the time: relay.log shows when
+      that phone's line dropped and why ("silent …", "closed by the relay", "SocketException…").
+- [ ] Partner's phone switches from Wi-Fi to mobile data (walk out of range) with the app closed: send something a
+      minute later; it arrives.
+- [ ] A phone at home on the same Wi-Fi as the relay computer, locked for an hour: things still arrive (home routers
+      can forget a quiet connection; the phone now notices within about 1.5 minutes after a missed ping and asks for
+      pings more often on that network).
+- [ ] Settings → Battery → Pup Tracker after a normal day with Live on: note the percentage (compare with 2.5.13).
+
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).
 - [ ] Unzip `PupRelay-2.5.3-windows.zip` into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).

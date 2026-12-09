@@ -69,6 +69,7 @@ public final class PupRelay {
     private final Map<String, Long> recentMatches = new HashMap<>();       // token|phone|phone → when (DUPLICATE_MS), guarded by lock
     private final Map<String, Integer> perAddress = new HashMap<>();       // guarded by lock
     private final AtomicInteger open = new AtomicInteger();
+    private final AtomicInteger lineIds = new AtomicInteger();
     private final AtomicLong matches = new AtomicLong();
     private volatile boolean quiet;
     private volatile boolean closed;
@@ -416,6 +417,7 @@ public final class PupRelay {
         final java.util.Set<String> mine = new java.util.HashSet<>(), watching = new java.util.HashSet<>(); // guarded by lock
         volatile long lastHeard = System.currentTimeMillis(), lastPing = System.currentTimeMillis();
         long minute; int posts;
+        final int id = lineIds.incrementAndGet(); // for the verbose log
         Line(Socket s, String addr, long pingMs) throws IOException { this.s = s; this.out = new java.io.BufferedOutputStream(s.getOutputStream(), 16 << 10); this.addr = addr; this.pingMs = pingMs; }
         // Writes go through a queue and this line's own writer thread, so a phone that stops reading can't hold up
         // the sender (another phone, or the pinger). Too much waiting for a phone that doesn't read closes its line.
@@ -429,7 +431,7 @@ public final class PupRelay {
             byte[][] frame = new byte[parts.length + 1][];
             frame[0] = new byte[]{(byte) type, (byte) (len >>> 24), (byte) (len >>> 16), (byte) (len >>> 8), (byte) len};
             System.arraycopy(parts, 0, frame, 1, parts.length);
-            if (queued.addAndGet(len + 5) > MAX_QUEUED) { closeQuietly(s); throw new IOException("not reading"); }
+            if (queued.addAndGet(len + 5) > MAX_QUEUED) { vlog("line " + id + ": not reading, closing"); closeQuietly(s); throw new IOException("not reading"); }
             synchronized (this) {
                 if (writer == null) {
                     writer = new Thread(this::writeLoop, "relay-line-out");
@@ -450,6 +452,7 @@ public final class PupRelay {
                     queued.addAndGet(-n);
                 }
             } catch (IOException | InterruptedException e) {
+                if (!s.isClosed()) vlog("line " + id + ": couldn't write (" + e.getClass().getSimpleName() + "), closing");
                 closeQuietly(s);
             }
         }
@@ -563,10 +566,16 @@ public final class PupRelay {
         synchronized (lock) {
             int fromHere = 0;
             for (Line l : lines) if (l.addr.equals(line.addr)) fromHere++;
-            if (lines.size() >= maxLines || fromHere >= maxLinesPerAddress) { refuse(s, NO_FULL); return; }
+            if (lines.size() >= maxLines || fromHere >= maxLinesPerAddress) {
+                vlog("line refused from " + line.addr + ": full (" + lines.size() + " lines, " + fromHere + " from there)");
+                refuse(s, NO_FULL);
+                return;
+            }
             lines.add(line);
         }
+        vlog("line " + line.id + " opened from " + line.addr + ", pings every " + minutes + " min");
         ensurePinger();
+        String why = "relay stopping";
         try {
             s.setSoTimeout(claimWithinMs); // until it says whose it is
             line.send('H', new byte[]{2});
@@ -574,11 +583,12 @@ public final class PupRelay {
             boolean claimed = false;
             while (!closed) {
                 int type = d.read();
-                if (type < 0) return;
+                if (type < 0) { why = "phone closed it"; return; }
                 int len = d.readInt();
+                why = "bad frame '" + (char) type + "'";
                 if (type == 'M') {
                     if (!claimed || len < POST_HEAD + 16 || len > POST_HEAD + MAX_MESSAGE) return;
-                    if (!takePost(line, d, len)) return;
+                    if (!takePost(line, d, len)) { why = "letter refused"; return; }
                     continue;
                 }
                 if (len < 0 || len > MAX_INTEREST * 64) return; // nothing else is big: never allocate much for a stranger
@@ -598,8 +608,12 @@ public final class PupRelay {
                     default: return;
                 }
             }
+            why = "relay stopping";
+        } catch (IOException | RuntimeException e) {
+            why = s.isClosed() ? "closed by the relay" : e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
+            throw e;
         } finally {
-            dropLine(line);
+            dropLine(line, why);
         }
     }
 
@@ -668,6 +682,7 @@ public final class PupRelay {
         List<Kept> deliver = new ArrayList<>();
         List<Object[]> tell = new ArrayList<>(); // {watcher line, inbox, present}
         long t0 = System.currentTimeMillis();
+        StringBuilder note = verbose ? new StringBuilder() : null;
         synchronized (lock) {
             long[] c = counts(line.addr, t0);
             for (int i = 0; i < body.length; i += 64) {
@@ -675,7 +690,7 @@ public final class PupRelay {
                 byte[] check = java.util.Arrays.copyOfRange(body, i + 32, i + 64);
                 Inbox known = inboxes.get(inbox);
                 if (known == null) {
-                    if (++c[3] > maxNewInboxesPerHour) continue; // a stranger making up inboxes: not this one
+                    if (++c[3] > maxNewInboxesPerHour) { if (note != null) note.append(' ').append(shortInbox(inbox)).append("(too many new, ignored)"); continue; } // a stranger making up inboxes: not this one
                     while (inboxes.size() >= maxInboxes) evictOldestInbox();
                     inboxes.put(inbox, new Inbox(check, t0));
                     inboxesChanged = true;
@@ -693,8 +708,10 @@ public final class PupRelay {
                 if (before != null && before != line) before.mine.remove(inbox); // the same phone, reconnected
                 if (before == null) presence(inbox, true, tell);
                 for (Kept k : kept.values()) if (k.inbox.equals(inbox)) deliver.add(k);
+                if (note != null) note.append(' ').append(shortInbox(inbox)).append(before != null && before != line ? "(from line " + before.id + ")" : "");
             }
         }
+        if (note != null) vlog("line " + line.id + " claims" + (note.length() == 0 ? " nothing" : note) + (deliver.isEmpty() ? "" : "; " + deliver.size() + " kept letter(s) handed over"));
         for (Object[] t : tell) ((Line) t[0]).sendQuietly('P', unhex((String) t[1]), new byte[]{(byte) ((Boolean) t[2] ? 1 : 0)});
         deliver.sort((a, b) -> Long.compare(a.at, b.at));
         for (Kept k : deliver) {
@@ -759,6 +776,8 @@ public final class PupRelay {
             try { owner.send('D', unhex(inbox), id, new byte[]{(byte) slot}, blob); status |= NOW; }
             catch (IOException e) { closeQuietly(owner.s); }
         }
+        vlog("line " + from.id + " posts to " + shortInbox(inbox) + " slot " + slot + ": " + ((status & NOW) != 0 ? "handed to line " + owner.id : "nobody there")
+                + (keep ? ((status & KEPT) != 0 ? ", kept" : ", NOT kept (full)") : ""));
         if (k != null && dataDir != null) {
             File f = null;
             try { f = write(k, blob); } catch (IOException e) { /* stays in memory */ }
@@ -784,15 +803,18 @@ public final class PupRelay {
         }
     }
 
-    private void dropLine(Line line) {
+    private void dropLine(Line line, String why) {
         List<Object[]> tell = new ArrayList<>();
+        int owned = 0;
         synchronized (lock) {
             lines.remove(line);
-            for (String inbox : line.mine) if (owners.get(inbox) == line) { owners.remove(inbox); presence(inbox, false, tell); }
+            for (String inbox : line.mine) if (owners.get(inbox) == line) { owners.remove(inbox); presence(inbox, false, tell); owned++; }
             for (String w : line.watching) { java.util.Set<Line> set = watchers.get(w); if (set != null) { set.remove(line); if (set.isEmpty()) watchers.remove(w); } }
         }
         for (Object[] t : tell) ((Line) t[0]).sendQuietly('P', unhex((String) t[1]), new byte[]{0});
         closeQuietly(line.s);
+        vlog("line " + line.id + " dropped: " + why + " (owned " + owned + " of " + line.mine.size() + " inboxes, last heard "
+                + (System.currentTimeMillis() - line.lastHeard) / 1000 + " s ago)");
     }
 
     private File write(Kept k, byte[] blob) throws IOException {
@@ -836,7 +858,7 @@ public final class PupRelay {
                 List<Line> all;
                 synchronized (lock) { all = new ArrayList<>(lines); }
                 for (Line l : all) {
-                    if (now - l.lastHeard > l.pingMs + 120_000) { closeQuietly(l.s); continue; }
+                    if (now - l.lastHeard > l.pingMs + 120_000) { vlog("line " + l.id + ": silent " + (now - l.lastHeard) / 1000 + " s, closing"); closeQuietly(l.s); continue; }
                     if (now - l.lastPing >= l.pingMs) { l.lastPing = now; l.sendQuietly('p'); }
                 }
                 saveInboxes();
@@ -955,6 +977,14 @@ public final class PupRelay {
         if (!quiet) System.out.println(LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")) + "  " + m);
     }
 
+    /**
+     * Details of always-on lines (opened, claims, letters, dropped and why), for finding connection problems (2.5.15).
+     * Off unless started with --verbose. Inboxes are shown by their first 8 hex digits only.
+     */
+    public volatile boolean verbose;
+    private void vlog(String m) { if (verbose) log(m); }
+    private static String shortInbox(String inbox) { return inbox.length() > 8 ? inbox.substring(0, 8) : inbox; }
+
     static String hex(byte[] b, int off, int len) {
         StringBuilder sb = new StringBuilder(len * 2);
         for (int i = off; i < off + len; i++) sb.append(Character.forDigit((b[i] >> 4) & 15, 16)).append(Character.forDigit(b[i] & 15, 16));
@@ -974,14 +1004,17 @@ public final class PupRelay {
         int port = DEFAULT_PORT;
         File data = new File("mailbox");
         File updates = new File("updates");
+        boolean verbose = false;
         for (int i = 0; i < args.length; i++) {
             if ("--port".equals(args[i]) && i + 1 < args.length) port = Integer.parseInt(args[++i]);
             else if ("--data".equals(args[i]) && i + 1 < args.length) data = new File(args[++i]);
             else if ("--updates".equals(args[i]) && i + 1 < args.length) updates = new File(args[++i]);
-            else { System.err.println("Usage: java PupRelay.java [--port " + DEFAULT_PORT + "] [--data mailbox-folder] [--updates updates-folder]"); System.exit(2); }
+            else if ("--verbose".equals(args[i])) verbose = true;
+            else { System.err.println("Usage: java PupRelay.java [--port " + DEFAULT_PORT + "] [--data mailbox-folder] [--updates updates-folder] [--verbose]"); System.exit(2); }
         }
         // "::" listens on IPv6 and IPv4 together.
         PupRelay r = new PupRelay(new InetSocketAddress(InetAddress.getByName("::"), port));
+        r.verbose = verbose;
         r.keepIn(data);
         r.serveUpdatesFrom(updates);
         r.log("Pup Tracker relay listening on port " + r.port() + " (IPv6 and IPv4). Leave this running; Ctrl+C stops it.");
