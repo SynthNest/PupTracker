@@ -66,14 +66,16 @@ public final class RelayLink {
      * (couldn't connect, the relay said no, the partner didn't come, or {@code stop} was set).
      */
     public static Met meet(InetSocketAddress relay, byte[] token, byte[] phone, long deadlineMs, AtomicBoolean stop, Outcome outcome) {
-        Socket s = new Socket();
+        long left0 = deadlineMs - System.currentTimeMillis();
+        if (left0 < 500) return null;
+        Socket s;
+        try { s = RelayTransport.open(relay, (int) Math.min(left0, 5000), true); } // 2.8: plainly, or as web traffic
+        catch (IOException e) { return null; }
+        boolean answered = false;
         try {
-            long left = deadlineMs - System.currentTimeMillis();
-            if (left < 500) return null;
-            s.connect(relay, (int) Math.min(left, 5000));
-            s.setTcpNoDelay(true);
             try { RelayKey.prove(s, relay, (int) Math.max(1000, Math.min(deadlineMs - System.currentTimeMillis(), 8000))); }
             catch (RelayKey.Refused e) {
+                RelayTransport.worked(relay, s);
                 if (outcome != null) { outcome.reached = true; outcome.refused = true; if (e.reason == RelayKey.PRIVATE) outcome.needsKey = true; else outcome.wrongKey = true; }
                 close(s);
                 return null;
@@ -88,14 +90,15 @@ public final class RelayLink {
                 if (stop.get() || System.currentTimeMillis() > deadlineMs) { close(s); return null; }
                 int b;
                 try { b = in.read(); } catch (SocketTimeoutException e) { continue; }
-                if (b < 0) { close(s); return null; }
-                if (b == WAIT && !waiting) { waiting = true; if (outcome != null) outcome.reached = true; continue; }
+                if (b < 0) { if (!answered) RelayTransport.failed(relay, s); close(s); return null; }
+                if (b == WAIT && !waiting) { waiting = true; answered = true; RelayTransport.worked(relay, s); if (outcome != null) outcome.reached = true; continue; }
                 if (b == GO && waiting) {
                     byte[] match = readFully(in, 8, deadlineMs);
                     if (match == null) { close(s); return null; }
                     s.setSoTimeout(0);
                     return new Met(s, match);
                 }
+                if (b == NO) { answered = true; RelayTransport.worked(relay, s); }
                 if (b == NO && outcome != null) {
                     outcome.reached = true; outcome.refused = true;
                     int why = -1;
@@ -107,6 +110,7 @@ public final class RelayLink {
                 return null;
             }
         } catch (IOException e) {
+            if (!answered) RelayTransport.failed(relay, s); // connected, but the relay never answered this way
             close(s);
             return null;
         }
@@ -165,15 +169,16 @@ public final class RelayLink {
     /** Is a relay there? Returns how long it took to answer, in ms. Throws with a reason when it isn't. */
     public static long check(InetSocketAddress relay, int timeoutMs) throws IOException {
         long t0 = System.currentTimeMillis();
-        try (Socket s = new Socket()) {
-            s.connect(relay, timeoutMs);
+        RelayTransport.attempt(relay, timeoutMs, true, s -> {
             s.setSoTimeout(timeoutMs);
             RelayKey.prove(s, relay, timeoutMs);
             s.getOutputStream().write(hello(new byte[TOKEN_LEN], new byte[PHONE_LEN]));
+            s.getOutputStream().flush();
             int b = s.getInputStream().read();
             if (b == NO) { int why = s.getInputStream().read(); if (why == RelayKey.PRIVATE || why == RelayKey.WRONG_KEY) throw new RelayKey.Refused(why); }
             if (b != WAIT) throw new IOException("not a Pup Tracker relay");
-        }
+            return null;
+        });
         return System.currentTimeMillis() - t0;
     }
 

@@ -364,6 +364,14 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4p. Fresh keys and secure web connections to the relay (2.8)
+- [ ] Both phones on 2.8, same Wi-Fi: sync a few times. Everything still syncs (each connection now opens a fresh key).
+- [ ] One phone on 2.8, the partner still on 2.7.x: syncing still works both ways (the 2.8 phone falls back by itself).
+- [ ] After restarting the relay (stop-relay.ps1, then start-relay.ps1): relay\mailbox\tls.p12 appears after the
+      first web connection. "Check on it" mentions connections that came as secure web traffic once there are any.
+- [ ] On a network that blocks unusual traffic (work or school Wi-Fi, a hotel): the relay line still connects.
+      With a router forward of outside TCP 443 → the PC's 48400, also on networks that only allow web ports.
+
 ## 4o. Answered requests leave the list (2.7.3)
 - [ ] Ask for something; your partner declines (or approves): it leaves the Requests list on both phones, you get
       "Declined: …" (or "✅ Approved: …"), and Progress → Recent activity still shows it.

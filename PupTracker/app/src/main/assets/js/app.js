@@ -2600,7 +2600,8 @@
       ? "🔒 Private: only phones with the relay's key may use it."
       : "🔓 Open: any Pup Tracker phone that knows the address may use it.";
     $("#relay-lock-seen").textContent = `Right now: ${plural(st.keyedNow || 0, "connection", "connections")} with the key, ${st.plainNow || 0} without. `
-      + `In the last day: ${plural(st.keyedPlaces || 0, "network", "networks")} used it with the key, ${st.plainPlaces || 0} without.`;
+      + `In the last day: ${plural(st.keyedPlaces || 0, "network", "networks")} used it with the key, ${st.plainPlaces || 0} without.`
+      + (st.web ? ` ${plural(st.web, "connection", "connections")} came as secure web traffic since it started (2.8).` : "");
     $("#relay-lock-toggle").textContent = st.private ? "🔓 Open it to everyone" : "🔒 Make it private";
     $("#relay-lock-copy").hidden = !st.keyCode;
   }

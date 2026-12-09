@@ -366,21 +366,17 @@ public final class RelayLine {
         InetSocketAddress at = null;
         for (InetSocketAddress a : list) {
             if (a.isUnresolved()) continue;
-            Socket t = new Socket();
             try {
-                t.connect(a, connectTimeoutMs);
-                s = t;
+                s = RelayTransport.open(a, connectTimeoutMs, true); // 2.8: plainly, or as web traffic
                 at = a;
                 break;
-            } catch (IOException e) {
-                RelayLink.close(t);
-            }
+            } catch (IOException e) { /* next address */ }
             synchronized (lock) { if (closed) return ""; }
         }
         if (s == null) return "unreachable";
         try { RelayKey.prove(s, at, 15_000); }
-        catch (RelayKey.Refused e) { RelayLink.close(s); return e.reason == RelayKey.PRIVATE ? "private relay" : "wrong relay key"; }
-        catch (IOException e) { RelayLink.close(s); throw e; }
+        catch (RelayKey.Refused e) { RelayTransport.worked(at, s); RelayLink.close(s); return e.reason == RelayKey.PRIVATE ? "private relay" : "wrong relay key"; }
+        catch (IOException e) { RelayTransport.failed(at, s); RelayLink.close(s); throw e; }
         s.setTcpNoDelay(true);
         s.setKeepAlive(true);
         s.setSoTimeout(20_000);
@@ -397,8 +393,10 @@ public final class RelayLine {
         DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(raw, 16 << 10));
         int first;
         try { first = in.read(); }
-        catch (SocketTimeoutException e) { return "relay needs updating"; }
-        if (first < 0) return "relay needs updating"; // a 2.4 relay doesn't know lines: it waits for a meeting and closes
+        catch (SocketTimeoutException e) { RelayTransport.failed(at, s); return "relay needs updating"; }
+        catch (IOException e) { RelayTransport.failed(at, s); throw e; }
+        if (first < 0) { RelayTransport.failed(at, s); return "relay needs updating"; } // a 2.4 relay doesn't know lines: it waits for a meeting and closes
+        RelayTransport.worked(at, s);
         if (first == PupRelayCodes.NO) {
             int why = in.read();
             return why == RelayKey.PRIVATE ? "private relay" : why == RelayKey.WRONG_KEY ? "wrong relay key" : "relay is full";

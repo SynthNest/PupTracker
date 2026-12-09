@@ -203,10 +203,14 @@ public final class RemoteLink {
 
     /** Answer requests on one connection until it closes. Returns how many were answered. */
     public static int serveLoop(InputStream in, OutputStream out, SyncProtocol.Host host, SecureRandom random, int pbkdf2Iterations) {
-        SyncProtocol.Host noPairing = new SessionHost(host);
-        int n = 0;
-        while (n < MAX_EXCHANGES) {
-            try { SyncProtocol.serve(in, out, noPairing, random, pbkdf2Iterations); n++; }
+        SyncProtocol.Host current = new SessionHost(host);
+        int n = 0, fresh = 0;
+        while (n < MAX_EXCHANGES && fresh <= 1) {
+            try {
+                SyncProtocol.Served s = SyncProtocol.serveOne(in, out, current, random, pbkdf2Iterations);
+                if (s.next != null) { current = s.next; fresh++; } // 2.8: the rest of the session uses the fresh key
+                else n++;
+            }
             catch (Exception e) { break; } // the other phone is done (or gave up): either way, this session is over
         }
         return n;
@@ -226,6 +230,7 @@ public final class RemoteLink {
         @Override public byte[] onMedia(String id) { return h.onMedia(id); }
         @Override public boolean onKnock(byte[] frame) { return false; }
         @Override public String onAddresses(String info) throws Exception { return h.onAddresses(info); }
+        @Override public void onFresh() { h.onFresh(); }
     }
 
     /**
@@ -344,6 +349,8 @@ public final class RemoteLink {
         public final java.util.Map<String, String> relayKeys = new java.util.TreeMap<>();
         public String endpoint = "";
         public long at;
+        /** The phone opens fresh session keys (2.8, SyncProtocol.TYPE_FRESH). Older phones ignore the line. */
+        public boolean fresh = true;
 
         /** Same places, ignoring when it was written. */
         public boolean samePlaces(Info o) {
@@ -364,6 +371,7 @@ public final class RemoteLink {
         for (java.util.Map.Entry<String, String> e : i.relayKeys.entrySet()) {
             if (i.relays.contains(e.getKey())) sb.append("relaykey ").append(e.getKey()).append(' ').append(e.getValue()).append('\n');
         }
+        if (i.fresh) sb.append("fresh 1\n");
         sb.append("at ").append(i.at).append('\n');
         return sb.toString();
     }
@@ -376,6 +384,7 @@ public final class RemoteLink {
         if (text == null || text.length() > 2000 || !text.startsWith("PUPA1\n")) return null;
         Info i = new Info();
         i.port = 0;
+        i.fresh = false;
         for (String line : text.split("\n")) {
             int sp = line.indexOf(' ');
             if (sp < 0) continue;
@@ -398,6 +407,7 @@ public final class RemoteLink {
                         if (r != null && c != null && i.relayKeys.size() < MAX_RELAYS) i.relayKeys.put(r, c);
                         break;
                     }
+                    case "fresh": i.fresh = "1".equals(v); break;
                     case "at": i.at = Long.parseLong(v); break;
                     default: break;
                 }

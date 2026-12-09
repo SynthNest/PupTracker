@@ -406,14 +406,18 @@ final class Updater {
      * given, writes it there and returns an empty array. null: the relay doesn't have it (404). Refuses anything over max.
      */
     static byte[] fetch(InetSocketAddress a, String path, long max, OutputStream out, Sink sink) throws IOException {
-        try (Socket s = new Socket()) {
-            s.connect(a, 6000);
+        // 2.8: plainly, or inside TLS where a network lets only web traffic through (sync.RelayTransport).
+        Socket opened = com.puptracker.app.sync.RelayTransport.open(a, 6000, false);
+        boolean answered = false;
+        try (Socket s = opened) {
             s.setSoTimeout(20_000);
             s.getOutputStream().write(("GET " + path + " HTTP/1.0\r\nHost: relay\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
             s.getOutputStream().flush();
             InputStream in = new BufferedInputStream(s.getInputStream());
             String status = line(in);
             if (status == null || !status.startsWith("HTTP/1.")) throw new IOException("not http");
+            answered = true;
+            com.puptracker.app.sync.RelayTransport.worked(a, opened);
             long length = -1;
             for (String h; (h = line(in)) != null && !h.isEmpty(); ) {
                 int colon = h.indexOf(':');
@@ -440,6 +444,9 @@ final class Updater {
                 if (sink != null) sink.got(chunk);
             }
             return out == null ? mem.toByteArray() : new byte[0];
+        } catch (IOException e) {
+            if (!answered) com.puptracker.app.sync.RelayTransport.failed(a, opened);
+            throw e;
         }
     }
 
