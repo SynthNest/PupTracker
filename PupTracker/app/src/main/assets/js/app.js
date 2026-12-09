@@ -929,14 +929,11 @@
   }
   function renderRequests() {
     const panel = $("#request-panel");
-    const now = Date.now();
-    const rows = eachShown(() => {
-      const list = (state.requests || []).filter((q) => !q.deleted && (q.to === state.deviceId || q.by === state.deviceId));
-      return {
-        open: list.filter((q) => q.status === "pending").map((q) => ({ at: q.at, html: tagRel(requestCard(q)) })),
-        recent: list.filter((q) => q.status !== "pending" && now - q.updatedAt < 7 * 86400000).map((q) => ({ at: q.updatedAt, html: tagRel(requestCard(q)) }))
-      };
-    });
+    // Only requests still waiting (2.7.3): an answered one leaves the list on both phones as soon as it's answered (or
+    // withdrawn). The asker is told the answer when it arrives, and Recent activity keeps a line about it.
+    const rows = eachShown(() => (state.requests || [])
+      .filter((q) => !q.deleted && q.status === "pending" && (q.to === state.deviceId || q.by === state.deviceId))
+      .map((q) => ({ at: q.at, html: tagRel(requestCard(q)) })));
     panel.hidden = !paired();
     if (panel.hidden) return;
     $("#request-open").hidden = !shownRels().some((st) => withRel(st, canSendRequest));
@@ -947,9 +944,7 @@
       $("#request-open").textContent = iAmPup() ? `🙋 Ask ${personName(R().owner)}` : "🙋 Ask";
       $("#request-title").textContent = iAmOwner() ? `Requests from ${personName(R().pup)}` : "Requests";
     }
-    const open = rows.flatMap((r) => r.open).sort((a, b) => a.at - b.at);
-    const recent = rows.flatMap((r) => r.recent).sort((a, b) => b.at - a.at).slice(0, 6);
-    const shown = open.concat(recent);
+    const shown = rows.flat().sort((a, b) => a.at - b.at);
     const ownerOnly = shownRels().every((st) => withRel(st, iAmOwner));
     $("#request-list").innerHTML = shown.length ? shown.map((x) => x.html).join("")
       : `<p class="muted tiny">${ownerOnly ? "Nothing to answer right now." : "Ask for a reward, permission, attention or a change to your tasks."}</p>`;

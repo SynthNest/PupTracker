@@ -2117,3 +2117,14 @@ sent points show before the partner's phone syncs (their own spending shows afte
 Check-in screen: toast "… · Nebula has 20 now", Progress "Nebula has 20 pts …", Rewards "You have 15 points to spend.
 Nebula has 20."; screenshot checked. The people rows (only with several partners) were not seen on an emulator.
 Node 98, JVM 119, lint 0.
+
+## 53. v2.7.3 answered requests leave the list (2026-12-08)
+**Ask (owner):** requests should go away once they're declined or done.
+**Change (app.js `renderRequests`):** the Requests list shows only requests still waiting ("pending"). Approved,
+declined and withdrawn ones leave it on both phones as soon as the answer is there (before: kept for 7 days, up to 6).
+Nothing is deleted from the data: the asker's "✅ Approved / Declined: …" message still fires when the answer arrives
+(announceIncoming compares statuses), a reward's redemption stays in the points history, and Recent activity keeps
+"X declined …" / "You asked for …". Old answered requests are still trimmed by LIMITS.requests as before.
+**Verified:** emulators A + B (API 33, both lead, through the real relay's lines as they are set up): A asked
+"May I have a test cookie?" → waiting on both; B tapped Decline → gone from B's list at once; on A within seconds:
+"Declined: May I have a test cookie?" message, list empty, Recent activity has both lines. Node 98, JVM 119, lint 0.
