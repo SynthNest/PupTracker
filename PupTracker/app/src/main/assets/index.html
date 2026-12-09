@@ -687,12 +687,14 @@
       <button type="button" class="icon-button chat-back" data-close aria-label="Back">‹</button>
       <span class="chat-face" id="chat-face" aria-hidden="true"></span>
       <div class="chat-who"><h2 id="chat-title">Chat</h2><p class="chat-sub" id="chat-sub"></p></div>
+      <button type="button" class="icon-button" id="chat-board" aria-label="Pack leaderboard" hidden>🏆</button>
       <button type="button" class="icon-button" id="chat-more" aria-label="Group options" hidden>⋯</button>
     </div>
     <div class="chat-invite" id="chat-invite" hidden>
       <p id="chat-invite-text"></p>
       <div class="row wrap"><button type="button" class="primary" id="chat-join">Join</button><button type="button" class="secondary" id="chat-decline">No thanks</button></div>
     </div>
+    <button type="button" class="chat-board-ask" id="chat-board-ask" hidden></button>
     <ol class="chat-log" id="chat-log"></ol>
     <form class="chat-compose" id="chat-form" novalidate>
       <div class="chat-reply" id="chat-reply" hidden><span class="chat-reply-text" id="chat-reply-text"></span><button type="button" class="icon-button" id="chat-reply-cancel" aria-label="Don't reply">✕</button></div>
@@ -720,6 +722,20 @@
       <button type="button" class="secondary" id="msg-hide">🙈 Remove from this phone</button>
       <button type="button" class="link-button" data-close>Cancel</button>
     </div>
+  </dialog>
+
+  <dialog id="board-dialog" aria-labelledby="board-title">
+    <div class="dialog-head"><div><p class="eyebrow" id="board-group">PACK</p><h2 id="board-title">🏆 Leaderboard</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+    <p class="muted tiny" id="board-week"></p>
+    <label class="check" id="board-switch-box"><input type="checkbox" id="board-switch"> Leaderboard on</label>
+    <p class="muted tiny" id="board-explain"></p>
+    <ol class="board-list" id="board-list"></ol>
+    <p class="muted tiny" id="board-out"></p>
+    <div class="row wrap" id="board-answer">
+      <button type="button" class="primary" id="board-join">🏆 Join the leaderboard</button>
+      <button type="button" class="secondary" id="board-no">No thanks</button>
+    </div>
+    <button type="button" class="link-button" id="board-leave" hidden>Leave the leaderboard</button>
   </dialog>
 
   <dialog id="group-dialog" aria-labelledby="group-title">

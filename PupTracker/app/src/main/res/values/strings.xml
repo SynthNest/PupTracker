@@ -25,6 +25,8 @@
     <string name="live_generic_clicked">🔔 %1$s clicked you</string>
     <string name="live_generic_note">💬 Message from %1$s</string>
     <string name="live_generic_reaction">%1$s reacted to your message</string>
+    <string name="live_generic_group">💬 %1$s invited you to a group chat</string>
+    <string name="live_generic_board">🏆 %1$s started a pack leaderboard</string>
     <string name="live_generic_checkin">%1$s checked in</string>
     <string name="your_partner">your partner</string>
     <string name="widget_clicker">Pup clicker</string>

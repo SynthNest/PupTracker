@@ -1738,6 +1738,8 @@
     for (const g of groups.values()) {
       const theirs = memberStatus(state, toId, g.id);
       if (g.hub === me && theirs === "" ) add(`gi:${g.id}`, g.at, "note", `💬 ${name} invited you to a group chat`, g.name);
+      // Pack board (2.10): asked to join a leaderboard the hub started.
+      if (g.hub === me && theirs === "joined" && g.board && g.board.on && g.board.since && boardStatus(state, toId, g.id) === "") add(`gb:${g.id}:${g.board.since}`, g.board.since, "note", `🏆 ${name} started a pack leaderboard`, `${g.name}: join it to see how everyone's doing this week`);
       if (g.hub === toId) {
         const mine = stateRecord(state, me, g.id);
         if (mine && mine.status === "joined") add(`gj:${g.id}:${mine.joinedAt}`, mine.joinedAt, "note", `💬 ${name} joined ${g.name}`, "");
@@ -2077,7 +2079,7 @@
     for (const st of targets) {
       st.chatStates = st.chatStates || [];
       let rec = st.chatStates.find((r) => r.id === id);
-      if (!rec) { rec = { id, by: ctx.by, chat, name: "", status: "", joinedAt: 0, seenAt: 0, at: ctx.now, updatedAt: 0, updatedBy: ctx.by, deleted: false }; st.chatStates.push(rec); }
+      if (!rec) { rec = { id, by: ctx.by, chat, name: "", status: "", board: "", joinedAt: 0, seenAt: 0, at: ctx.now, updatedAt: 0, updatedBy: ctx.by, deleted: false }; st.chatStates.push(rec); }
       Object.assign(rec, patch, { name: cleanText(st.profile.name, LIMITS.name), updatedAt: Math.max(ctx.now, rec.updatedAt + 1), updatedBy: ctx.by });
       st.chatStates = trimNewest(st.chatStates, LIMITS.chatStates);
     }
@@ -2180,6 +2182,9 @@
       }
       const nameOf = (id) => (people.has(id) ? people.get(id).name : id === me ? cleanText(states[0].profile.name, LIMITS.name) : "");
       const joined = Array.from(people.entries()).filter(([, x]) => x.status === "joined");
+      const boardOn = home.live.some((st) => groupIn(st, gid).board && groupIn(st, gid).board.on);
+      const rows = boardOn ? hubBoardRows(home, me, now) : [];
+      const since = boardOn ? Math.max(...home.live.map((st) => (groupIn(st, gid).board || {}).since || 0)) : 0;
       for (const st of home.live) {
         const p = st.partner.deviceId, who = people.get(p);
         const g = groupIn(st, gid);
@@ -2187,6 +2192,13 @@
           .concat(joined.filter(([id]) => id !== p).map(([id, x]) => ({ id, name: x.name })));
         if (JSON.stringify(members) !== JSON.stringify(g.members)) {
           Object.assign(g, { members, updatedAt: Math.max(now, g.updatedAt + 1), updatedBy: me });
+          changed.add(st);
+        }
+        // The pack board (2.10): only someone who joined it sees it, and then only the others who joined it too.
+        const inBoard = boardOn && who.status === "joined" && boardStatus(st, p, gid) === "in";
+        const board = { on: boardOn, since, rows: inBoard ? rows : [] };
+        if (JSON.stringify(board) !== JSON.stringify(g.board || { on: false, since: 0, rows: [] })) {
+          Object.assign(g, { board, updatedAt: Math.max(now, g.updatedAt + 1), updatedBy: me });
           changed.add(st);
         }
         if (who.status !== "joined") continue;
@@ -2209,6 +2221,92 @@
     return Array.from(changed);
   }
 
+  // ------------------------------------------------------------ pack board (2.10)
+  // A group's hub who leads everyone in it can start a leaderboard. Each member decides to join it ("in") or not
+  // ("out") and can change their mind; only those who joined see it, and only others who joined. The hub's phone
+  // works the numbers out from what it already shares with each of them, so nobody can make up their own.
+
+  const BOARD_ANSWERS = ["", "in", "out"];
+  /** Midnight starting this week's Monday (local time). */
+  function weekStart(now) { const t = new Date(now); return new Date(t.getFullYear(), t.getMonth(), t.getDate() - ((t.getDay() + 6) % 7)).getTime(); }
+  function boardStatus(st, by, gid) { const r = stateRecord(st, by, gid); return (r && r.board) || ""; }
+  /** The hub leads this person (owner and pup, the hub as owner). */
+  function leadsIn(st, me) { const r = roles(st); return r.mode === "owner-pup" && r.owner === me; }
+
+  /** One person's numbers this week, as a relationship's data has them. */
+  function packStats(st, who, now) {
+    const from = weekStart(now), folded = foldLedger(st.ledger, who);
+    const done = folded.effective.filter((e) => e.at >= from);
+    const bonus = (st.ledger || []).filter((e) => e.type === "adjust" && e.points > 0 && forOf(e) === who && e.at >= from);
+    const points = done.concat(bonus).reduce((a, e) => a + e.points, 0);
+    return { week: points, tasks: done.length, streak: streaks(st, now, who).current, balance: folded.balance };
+  }
+
+  /** The hub's rows: everyone who joined the group and the board and is led by the hub. */
+  function hubBoardRows(home, me, now) {
+    const rows = [];
+    for (const st of home.live) {
+      const p = st.partner.deviceId;
+      if (memberStatus(st, p, home.id) !== "joined" || boardStatus(st, p, home.id) !== "in" || !leadsIn(st, me)) continue;
+      const m = st.members && st.members[p];
+      rows.push({ id: p, name: cleanText((m && m.name) || st.partner.name || "Partner", LIMITS.name), ...packStats(st, p, now), away: !!(m && m.paused) });
+    }
+    return rows;
+  }
+
+  /** Ranked for showing: by points this week, then tasks; someone taking a break comes last, unranked. */
+  function rankBoard(rows) {
+    const sorted = rows.slice().sort((a, b) => (a.away - b.away) || (b.week - a.week) || (b.tasks - a.tasks) || a.name.localeCompare(b.name));
+    let rank = 0, prev = null;
+    return sorted.map((r, i) => {
+      if (r.away) return { ...r, rank: 0 };
+      if (!prev || prev.week !== r.week || prev.tasks !== r.tasks) rank = i + 1;
+      prev = r;
+      return { ...r, rank };
+    });
+  }
+
+  /**
+   * A group's board as this phone may show it: { on, allowed (hub: may switch it on), mine ("", "in", "out"),
+   * rows (ranked; [] unless you're the hub or joined it) }.
+   */
+  function packBoard(states, gid, me, now) {
+    const home = chatHome(states, "g:" + gid, me);
+    if (!home || !home.live.length) return null;
+    const g = groupIn(home.live[0], gid), on = !!(g.board && g.board.on);
+    if (home.hub) {
+      const allowed = home.live.every((st) => leadsIn(st, me));
+      return { on, allowed, mine: "", hub: true, rows: on ? rankBoard(hubBoardRows(home, me, now)) : [],
+        answers: home.live.filter((st) => memberStatus(st, st.partner.deviceId, gid) === "joined").map((st) => ({ id: st.partner.deviceId, answer: boardStatus(st, st.partner.deviceId, gid) })) };
+    }
+    const mine = boardStatus(home.live[0], me, gid);
+    return { on, allowed: false, mine, hub: false, rows: on && mine === "in" ? rankBoard(g.board.rows) : [] };
+  }
+
+  /** The hub switches the board on or off (on only where it leads everyone in the group). */
+  function setPackBoard(states, gid, on, ctx) {
+    const home = chatHome(states, "g:" + gid, ctx.by);
+    if (!home || !home.hub) return { ok: false, errors: [{ field: "_", message: "Only the person who started the group can do this." }], changed: [] };
+    if (on && !home.live.every((st) => leadsIn(st, ctx.by))) return { ok: false, errors: [{ field: "_", message: "A leaderboard is only for a group of people you lead." }], changed: [] };
+    const changed = [];
+    for (const st of home.live) {
+      const g = groupIn(st, gid);
+      if (!!(g.board && g.board.on) === !!on) continue;
+      Object.assign(g, { board: { on: !!on, since: on ? ctx.now : 0, rows: [] }, updatedAt: Math.max(ctx.now, g.updatedAt + 1), updatedBy: ctx.by });
+      changed.push(st);
+    }
+    for (const st of relayGroups(states, ctx.by, ctx.now)) if (!changed.includes(st)) changed.push(st);
+    return { ok: true, changed };
+  }
+
+  /** A member joins the board ("in") or stays out / leaves it ("out"). */
+  function answerPackBoard(states, gid, answer, ctx) {
+    if (answer !== "in" && answer !== "out") return { ok: false, changed: [] };
+    const home = chatHome(states, "g:" + gid, ctx.by);
+    if (!home || home.hub || !home.live.length || memberStatus(home.live[0], ctx.by, gid) !== "joined") return { ok: false, changed: [] };
+    return { ok: true, changed: setMyChatState(states, "g:" + gid, { board: answer }, ctx) };
+  }
+
   // Validation of the new records (and the new note fields) ------------------------------
 
   function validateReactionRecord(r, path, errors) {
@@ -2226,10 +2324,11 @@
     validateMeta(r, path, errors, ["at", "updatedAt"]);
     if (typeof r.chat !== "string" || (r.chat && !ID_RE.test(r.chat))) fail(errors, `${path}.chat`, "invalid");
     if (!["", "joined", "declined", "left"].includes(r.status)) fail(errors, `${path}.status`, "unsupported value");
+    if (r.board !== undefined && !BOARD_ANSWERS.includes(r.board)) fail(errors, `${path}.board`, "unsupported value");
     for (const k of ["joinedAt", "seenAt"]) if (!Number.isFinite(r[k]) || r[k] < 0) fail(errors, `${path}.${k}`, "invalid timestamp");
   }
   function cleanChatState(r) {
-    return { id: r.id, by: r.by, chat: r.chat, name: cleanText(r.name, LIMITS.name), status: r.status, joinedAt: r.joinedAt, seenAt: r.seenAt, at: r.at, updatedAt: r.updatedAt, updatedBy: String(r.updatedBy || r.by), deleted: false };
+    return { id: r.id, by: r.by, chat: r.chat, name: cleanText(r.name, LIMITS.name), status: r.status, board: r.board || "", joinedAt: r.joinedAt, seenAt: r.seenAt, at: r.at, updatedAt: r.updatedAt, updatedBy: String(r.updatedBy || r.by), deleted: false };
   }
   function validateGroupRecord(g, path, errors) {
     if (!isObj(g)) return fail(errors, path, "must be an object");
@@ -2238,9 +2337,18 @@
     if (typeof g.name !== "string" || g.name.length > LIMITS.groupName || (!g.deleted && !cleanGroupName(g.name))) fail(errors, `${path}.name`, "invalid");
     if (!Array.isArray(g.members) || g.members.length > LIMITS.groupMembers) return fail(errors, `${path}.members`, "invalid");
     g.members.forEach((m, i) => { if (!isObj(m) || typeof m.id !== "string" || !ID_RE.test(m.id) || typeof m.name !== "string" || m.name.length > LIMITS.name) fail(errors, `${path}.members[${i}]`, "invalid"); });
+    if (g.board === undefined) return;
+    const b = g.board;
+    if (!isObj(b) || typeof b.on !== "boolean" || !Number.isFinite(b.since) || b.since < 0 || !Array.isArray(b.rows) || b.rows.length > LIMITS.groupMembers) return fail(errors, `${path}.board`, "invalid");
+    const num = (x) => Number.isInteger(x) && Math.abs(x) <= 10000000;
+    b.rows.forEach((r, i) => {
+      if (!isObj(r) || typeof r.id !== "string" || !ID_RE.test(r.id) || typeof r.name !== "string" || r.name.length > LIMITS.name || typeof r.away !== "boolean"
+        || !["week", "tasks", "streak", "balance"].every((k) => num(r[k]))) fail(errors, `${path}.board.rows[${i}]`, "invalid");
+    });
   }
   function cleanGroup(g) {
-    return { id: g.id, name: cleanGroupName(g.name), hub: g.hub, members: g.members.map((m) => ({ id: m.id, name: cleanText(m.name, LIMITS.name) })), at: g.at, updatedAt: g.updatedAt, updatedBy: String(g.updatedBy || g.hub), deleted: g.deleted };
+    return { id: g.id, name: cleanGroupName(g.name), hub: g.hub, members: g.members.map((m) => ({ id: m.id, name: cleanText(m.name, LIMITS.name) })),
+      board: g.board ? { on: g.board.on, since: g.board.since, rows: g.board.rows.map((r) => ({ id: r.id, name: cleanText(r.name, LIMITS.name), week: r.week, tasks: r.tasks, streak: r.streak, balance: r.balance, away: r.away })) } : { on: false, since: 0, rows: [] }, at: g.at, updatedAt: g.updatedAt, updatedBy: String(g.updatedBy || g.hub), deleted: g.deleted };
   }
 
   /**
@@ -3653,6 +3761,7 @@
     sendNote, deleteNote, visibleNotes, hideNote, pruneNotes, isPlainClick,
     REACTIONS, parseChat, chatKeyOf, chatHome, chatItems, chatMessages, chatList, unreadCount, mySeen, seenBy, groupPeople,
     sendChatMessage, reactTo, unsendMessage, markChatSeen, createGroup, editGroup, endGroup, answerGroup, relayGroups,
+    packBoard, setPackBoard, answerPackBoard, packStats, weekStart,
     canGiveConsequence, giveConsequence, respondConsequence, deleteConsequence,
     validateAgreementInput, saveAgreement, respondAgreement, deleteAgreement, agreementStatus, canEditAgreement, consentMembers,
     dailyCounts, streaks, summary, badges, taskSide, todayCounts, attention,

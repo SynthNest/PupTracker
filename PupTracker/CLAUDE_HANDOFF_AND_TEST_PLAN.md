@@ -2268,3 +2268,31 @@ reaction row is an 8-column grid that shrinks (font `clamp`), the sheet is `min(
 `overflow-x:clip` so nothing on a page can widen it again. **Verified:** emulator API 33 with font scale 1.3 and a
 long message: preview ends in "…" inside the card, page width = screen width, the sheet is centred with all 8
 reactions. Node 103, JVM 134, lint 0.
+
+## 58. v2.10.0 pack leaderboard in group chats (2026-12-09)
+**Ask (owner):** subs enjoy some competition: when a Dom sets up a group with subs they're paired with, the subs can
+see each other's points and stats, like a leaderboard, if the subs and the Dom agree. Owner's choices: show points
+this week, tasks done this week, routine/day streak and points balance; ranked with medals (nobody labelled last).
+
+**Rules (core.js, "pack board"):** the group record (hub-authored, so 2.9.0 phones just drop the field) gets
+`board: { on, since, rows }`. `setPackBoard` (hub only; on only when `roles(st)` is owner-pup with the hub as owner
+in every live copy). Each member answers with `answerPackBoard` → their own chat state `board: "in" | "out"` (own
+authority, like seen/joined). `relayGroups` computes rows on the hub (`hubBoardRows`: joined the group, "in", led by
+the hub) from its own copy of each relationship (`packStats`: points this week = completed tasks + positive bonuses
+since local Monday (`weekStart`), tasks = completions, streak = `streaks().current`, balance) and writes them only
+into the copies of members who are "in"; others get `rows: []`. A member's copy comes only from the hub
+(`mergeChatData`), so a sub can't fake numbers. Paused (red) members get `away` and are listed last without a place.
+`rankBoard`: by week points, then tasks, then name; ties share a place. `packBoard` is the view model. Alert
+`gb:<gid>:<since>` (kind note) asks members who haven't answered; LiveAlerts generic text "🏆 %s started a pack
+leaderboard" (and group invites now say "💬 %s invited you to a group chat"). app.js `save()` runs `relayGroups` so
+the hub's own changes (tasks approved, bonuses) refresh the board.
+
+**UI:** 🏆 button in a group chat's header (hub always; members once it's on), a gold "started a leaderboard" bar for
+members who haven't answered, `#board-dialog` (switch for the hub, explanation, ranked rows, "Not on it: …" for the
+hub, Join / No thanks, Leave). Notification tap `gb` opens the chat and the board.
+
+**Verified:** Node 105 (2 new: opt-in, privacy, anti-forgery, away, Monday reset, leave, off; leads-everyone rule),
+JVM and lint (below). UI checked in the desktop preview (tools/ui-preview, 375 px) with a Dom + two subs built by
+core.js: the Dom's board (switch, explanation, 🥇 Lavender 23 / 🥈 Rex 23 by tasks), Lavender's board (You first),
+Leave → board hidden and Join offered again; saving on the hub refreshes the rows with no console errors. Not
+verified on phones (needs three paired phones).

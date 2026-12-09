@@ -216,6 +216,8 @@
     const noSync = !!(opts && opts.noSync);
     C.shareProfile(book, state, Date.now()).forEach((id) => dirty.add(id)); // name, look, settings: the same everywhere
     if (state.partner && !noSync) dirty.add(state.partner.deviceId);
+    // A group's hub keeps every copy current (a pack board's numbers change with every task, 2.10).
+    if (!noSync) C.relayGroups(allRels(), state.deviceId, Date.now()).forEach((st) => dirty.add(relOf(st)));
     persist();
     pushReminders();
     pushSnapshot();
@@ -1815,6 +1817,13 @@
       $("#chat-sub").textContent = invited ? "Group chat" : andList(joined.map((p) => p.name)) + (waiting ? ` · ${waiting} invited` : "");
     } else $("#chat-sub").textContent = withRel(home.states[0], () => roleTag(state));
     $("#chat-more").hidden = !group || invited;
+    // Pack board (2.10): the hub can always look (and switch it on); members once it's on.
+    const board = group && !invited ? C.packBoard(rels, home.id, mine, now) : null;
+    $("#chat-board").hidden = !board || !(board.hub || board.on);
+    const hubName = group ? ((home.group.members.find((m) => m.id === home.group.hub) || {}).name || "Your partner") : "";
+    $("#chat-board-ask").hidden = !(board && !board.hub && board.on && board.mine === "");
+    $("#chat-board-ask").textContent = `🏆 ${hubName} started a leaderboard for this group. Tap to see it.`;
+    if ($("#board-dialog").open) renderBoard();
     $("#chat-more").setAttribute("aria-label", home.hub ? "Change the group" : "Leave the group");
     $("#chat-invite").hidden = !invited;
     if (invited) {
@@ -1998,6 +2007,73 @@
     if (!home || home.kind !== "group") return;
     if (home.hub) { openGroupDialog(home.id); return; }
     if (await ask("Leave this group?", "You stop getting its messages, and the others see that you left.", "Leave", { danger: true })) answerInvite("left");
+  });
+
+  // The pack board (2.10): who's doing best this week, for those who chose to join it.
+  function renderBoard() {
+    const home = C.chatHome(allRels(), chatKey, myId());
+    const b = home && home.kind === "group" ? C.packBoard(allRels(), home.id, myId(), Date.now()) : null;
+    if (!b) { $("#board-dialog").close(); return; }
+    $("#board-group").textContent = home.group.name.toUpperCase();
+    const monday = new Date(C.weekStart(Date.now()));
+    $("#board-week").textContent = `This week, since ${monday.toLocaleDateString([], { weekday: "long", month: "short", day: "numeric" })}. Starts fresh every Monday.`;
+    $("#board-switch-box").hidden = !b.hub;
+    $("#board-switch").checked = b.on;
+    $("#board-switch").disabled = b.hub && !b.allowed && !b.on;
+    const people = C.groupPeople(allRels(), home.id, myId());
+    const nameOf = (id) => (people.find((p) => p.id === id) || {}).name || "someone";
+    let explain = "";
+    if (b.hub && !b.allowed) explain = "A leaderboard is only for a group of people you lead.";
+    else if (b.hub) explain = b.on ? "Each person decides whether to join it and can leave any time. Only those who join see it, and they only see the others who joined. The numbers come from your phone, so nobody can change their own."
+      : "Turn it on to let the people in this group compare their points, tasks and streaks this week. Each of them decides whether to join.";
+    else if (b.mine !== "in") explain = "Compare points, tasks and streaks this week with the others who join. They see your numbers too. Nobody sees anything unless they join, and you can leave any time.";
+    $("#board-explain").textContent = explain;
+    $("#board-explain").hidden = !explain;
+    const medal = ["", "🥇", "🥈", "🥉"];
+    $("#board-list").innerHTML = b.rows.map((r) => `<li class="board-row${r.id === myId() ? " me" : ""}${r.rank === 1 ? " first" : ""}${r.away ? " away" : ""}"${pcStyle2(r.id)}>`
+      + `<span class="board-place${r.rank > 3 ? " num" : ""}" aria-label="${r.away ? "Taking a break" : `Place ${r.rank}`}">${r.away ? "🌙" : medal[r.rank] || r.rank}</span>`
+      + `<span class="board-who"><strong>${esc(r.id === myId() ? "You" : r.name)}</strong><span>${r.away ? "Taking a break" : `✅ ${r.tasks} task${r.tasks === 1 ? "" : "s"} · 🔥 ${r.streak} day${r.streak === 1 ? "" : "s"} · 💰 ${r.balance} to spend`}</span></span>`
+      + (r.away ? "" : `<span class="board-pts">${r.week}<small>pts this week</small></span>`) + `</li>`).join("");
+    $("#board-list").hidden = !b.rows.length;
+    let out = "";
+    if (b.hub && b.on) {
+      const waiting = b.answers.filter((x) => x.answer !== "in").map((x) => nameOf(x.id));
+      if (!b.rows.length) out = "Nobody has joined yet.";
+      if (waiting.length) out += `${out ? " " : ""}Not on it: ${andList(waiting)}.`;
+    }
+    $("#board-out").textContent = out;
+    $("#board-out").hidden = !out;
+    $("#board-answer").hidden = b.hub || !b.on || b.mine === "in";
+    $("#board-no").hidden = b.mine === "out";
+    $("#board-leave").hidden = b.hub || b.mine !== "in";
+  }
+  function pcStyle2(id) { const s = pcStyle(id); return s ? ` style="${s}"` : ""; }
+  function openBoard() { renderBoard(); if (!$("#board-dialog").open) openDialog($("#board-dialog")); }
+  $("#chat-board").addEventListener("click", openBoard);
+  $("#chat-board-ask").addEventListener("click", openBoard);
+  $("#board-switch").addEventListener("change", (e) => {
+    const home = C.chatHome(allRels(), chatKey, myId());
+    if (!home || home.kind !== "group") return;
+    const res = C.setPackBoard(allRels(), home.id, e.target.checked, ctx());
+    if (!res.ok) { e.target.checked = !e.target.checked; toast(res.errors[0].message); return; }
+    chatChanged(res.changed);
+    toast(e.target.checked ? "🏆 Leaderboard on. Everyone's asked to join." : "Leaderboard off");
+    renderBoard(); renderChat(false);
+  });
+  function answerBoard(answer) {
+    const home = C.chatHome(allRels(), chatKey, myId());
+    if (!home || home.kind !== "group") return;
+    const res = C.answerPackBoard(allRels(), home.id, answer, ctx());
+    if (!res.ok) return;
+    chatChanged(res.changed);
+    toast(answer === "in" ? "🏆 You joined. Your place shows after the next sync." : "OK, you're not on the leaderboard");
+    if (answer === "out") $("#board-dialog").close(); else renderBoard();
+    renderChat(false);
+  }
+  $("#board-join").addEventListener("click", () => answerBoard("in"));
+  $("#board-no").addEventListener("click", () => answerBoard("out"));
+  $("#board-leave").addEventListener("click", async () => {
+    if (await ask("Leave the leaderboard?", "The others stop seeing your numbers, and you stop seeing theirs. You can join again any time.", "Leave")) answerBoard("out");
   });
 
   let editingGroup = "";
@@ -4305,6 +4381,7 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
     const alert = typeof t.alert === "string" ? t.alert : "";
     const kind = alert.split(":")[0], ref = alert.slice(kind.length + 1).split(":")[0];
     // Messages (2.9): open the chat. A plain click has nothing to read: just open the app (on that partner).
+    if (kind === "gb") { selectTab("connect", false, true); setTimeout(() => { openChat("g:" + ref); setTimeout(openBoard, 200); }, 300); return; }
     if (["n", "rx", "gi", "gj"].includes(kind)) {
       let key = kind === "gi" || kind === "gj" ? "g:" + ref : "";
       for (const st of key ? [] : allRels()) {

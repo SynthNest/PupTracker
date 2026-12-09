@@ -309,6 +309,7 @@ final class LiveAlerts {
         String who = partner.isEmpty() ? c.getString(R.string.your_partner) : partner;
         String genericText = c.getString(click ? R.string.live_generic_clicked : id.startsWith("n:") ? R.string.live_generic_note
                 : "reaction".equals(kind) ? R.string.live_generic_reaction
+                : id.startsWith("gi:") ? R.string.live_generic_group : id.startsWith("gb:") ? R.string.live_generic_board
                 : "checkin".equals(kind) ? R.string.live_generic_checkin : R.string.live_generic, who);
         if (genericText.startsWith(c.getString(R.string.your_partner))) genericText = Character.toUpperCase(genericText.charAt(0)) + genericText.substring(1);
         boolean detailed = p.getBoolean("detailed", false);
