@@ -25,7 +25,9 @@ if ($running) { Write-Host "The relay is already running (process $($running.Pro
 
 # Started through WMI so it keeps running after this window (or the program that ran this script) closes.
 # -XX:-UsePerfData and the temp folder keep Java from writing anything outside this folder.
-$line = "cmd.exe /c `"`"$Java`" -Xmx256m -XX:-UsePerfData `"-Djava.io.tmpdir=$here`" `"$source`" --port $Port --data `"$(Join-Path $here "mailbox")`" --updates `"$(Join-Path $here "updates")`"$(if ($Quiet) { "" } else { " --verbose" }) >> `"$log`" 2>&1`""
+$detail = ' --verbose'
+if ($Quiet) { $detail = '' }
+$line = "cmd.exe /c `"`"$Java`" -Xmx256m -XX:-UsePerfData `"-Djava.io.tmpdir=$here`" `"$source`" --port $Port --data `"$(Join-Path $here "mailbox")`" --updates `"$(Join-Path $here "updates")`"$detail >> `"$log`" 2>&1`""
 $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $line; CurrentDirectory = $here }
 if ($r.ReturnValue -ne 0) { Write-Host "Couldn't start the relay (error $($r.ReturnValue))."; exit 1 }
 Start-Sleep -Seconds 4
