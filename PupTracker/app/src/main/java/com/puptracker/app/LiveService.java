@@ -33,6 +33,7 @@ public class LiveService extends Service {
     private final Runnable check = this::refresh;
     private int mode = NONE;
     private boolean listening;
+    private boolean shownReachable = true;
     private android.os.PowerManager.WakeLock wakeLock;
 
     private static boolean liveWanted(Context c) { return LiveAlerts.isOn(c) && SyncHub.lanSync(c).isPaired(); }
@@ -90,7 +91,8 @@ public class LiveService extends Service {
         if (running != this) return;
         int want = wanted(this);
         if (want == NONE) { letSleep(); stopSelf(); return; }
-        if (want != mode) {
+        boolean reachable = want != LIVE || SyncHub.lanSync(this).reachableNow();
+        if (want != mode || reachable != shownReachable) {
             mode = want;
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             try { if (nm != null) nm.notify(NOTIFICATION_ID, notification(want)); } catch (RuntimeException ignored) { }
@@ -127,14 +129,15 @@ public class LiveService extends Service {
         try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (RuntimeException ignored) { }
     }
 
+    /** Live: "Connected" or "Out of sync" (2.8.1; it used to list the partners' names). */
     private Notification notification(int want) {
-        String partner = LiveAlerts.prefs(this).getString("partnerName", "");
         boolean pairing = want == PAIRING;
+        shownReachable = pairing || SyncHub.lanSync(this).reachableNow();
         return LiveAlerts.builder(this, LiveAlerts.CH_LIVE)
                 .setSmallIcon(R.drawable.ic_stat_paw)
                 .setColor(0xFFE6A4EF)
                 .setContentTitle(getString(pairing ? R.string.pair_wait_title : R.string.live_on_title))
-                .setContentText(pairing ? getString(R.string.pair_wait_text) : getString(R.string.live_on_text, partner.isEmpty() ? getString(R.string.your_partner) : partner))
+                .setContentText(pairing ? getString(R.string.pair_wait_text) : getString(shownReachable ? R.string.live_connected : R.string.live_out_of_sync))
                 .setOngoing(true)
                 .setShowWhen(false)
                 .setContentIntent(LiveAlerts.openApp(this, 2))

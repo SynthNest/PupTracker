@@ -155,7 +155,7 @@ final class LiveAlerts {
         if (!peer.equals(p.optString("from"))) throw new IOException("payload from someone else");
         // Each payload carries the partner's whole shared state, so the newest one is all we need to keep.
         synchronized (FILES) { writeFile(c, inboxName(peer), payloadJson); }
-        handleAlerts(c, p.optJSONArray("alerts"), true, senderName(p, peer));
+        handleAlerts(c, p.optJSONArray("alerts"), true, peer, senderName(p, peer));
         return snapshot;
     }
 
@@ -170,11 +170,11 @@ final class LiveAlerts {
     /** Remember the alerts in a payload without showing them (the open app announces them itself). */
     static void markSeen(Context c, String payloadJson) {
         if (payloadJson == null || payloadJson.isEmpty()) return;
-        try { handleAlerts(c, new JSONObject(payloadJson).optJSONArray("alerts"), false, ""); }
+        try { handleAlerts(c, new JSONObject(payloadJson).optJSONArray("alerts"), false, "", ""); }
         catch (JSONException ignored) { }
     }
 
-    private static void handleAlerts(Context c, JSONArray alerts, boolean show, String sender) {
+    private static void handleAlerts(Context c, JSONArray alerts, boolean show, String peer, String sender) {
         if (alerts == null) return;
         SharedPreferences seen = c.getSharedPreferences(SEEN, Context.MODE_PRIVATE);
         SharedPreferences.Editor ed = seen.edit();
@@ -189,7 +189,7 @@ final class LiveAlerts {
             String id = a.optString("id", "");
             if (!ALERT_ID.matcher(id).matches() || seen.contains(id)) continue;
             ed.putLong(id, now);
-            if (show) post(c, id, a.optString("kind", ""), ReminderScheduler.trim(a.optString("title", ""), 80), ReminderScheduler.trim(a.optString("text", ""), 160), sender);
+            if (show) post(c, id, a.optString("kind", ""), ReminderScheduler.trim(a.optString("title", ""), 80), ReminderScheduler.trim(a.optString("text", ""), 160), peer, sender);
         }
         ed.apply();
     }
@@ -254,9 +254,32 @@ final class LiveAlerts {
         try { if (nm != null) nm.notify(7200, n); } catch (SecurityException ignored) { }
     }
 
-    static PendingIntent openApp(Context c, int requestCode) {
+    static PendingIntent openApp(Context c, int requestCode) { return openApp(c, requestCode, null, null); }
+
+    static final String EXTRA_OPEN_PEER = "openPeer", EXTRA_OPEN_ALERT = "openAlert";
+
+    /**
+     * Opens the app; with a partner and an alert id (2.8.1), on that partner and where the alert can be read (the page
+     * decides where from the id: kind notes and check-ins on Check-in, tasks on Tasks, and so on).
+     */
+    static PendingIntent openApp(Context c, int requestCode, String peer, String alertId) {
         Intent open = new Intent(c, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (peer != null && PEER.matcher(peer).matches()) open.putExtra(EXTRA_OPEN_PEER, peer);
+        if (alertId != null && ALERT_ID.matcher(alertId).matches()) open.putExtra(EXTRA_OPEN_ALERT, alertId);
         return PendingIntent.getActivity(c, requestCode, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /** What a tapped notification asked the page to open: { peer, alert }, or null. Valid values only. */
+    static JSONObject openTarget(Intent i) {
+        if (i == null) return null;
+        String peer = i.getStringExtra(EXTRA_OPEN_PEER), alert = i.getStringExtra(EXTRA_OPEN_ALERT);
+        if (peer == null && alert == null) return null;
+        try {
+            JSONObject o = new JSONObject();
+            if (peer != null && PEER.matcher(peer).matches()) o.put("peer", peer);
+            if (alert != null && ALERT_ID.matcher(alert).matches()) o.put("alert", alert);
+            return o.length() == 0 ? null : o;
+        } catch (JSONException e) { return null; }
     }
 
     @SuppressWarnings("deprecation")
@@ -265,7 +288,7 @@ final class LiveAlerts {
     }
 
     @SuppressWarnings("deprecation")
-    private static void post(Context c, String id, String kind, String title, String text, String sender) {
+    private static void post(Context c, String id, String kind, String title, String text, String peer, String sender) {
         if (!canNotify(c)) return;
         ensureChannels(c);
         SharedPreferences p = prefs(c);
@@ -275,11 +298,17 @@ final class LiveAlerts {
         String channel = quiet ? CH_QUIET : click ? CH_CLICKS : CH_PARTNER;
         String app = c.getString(R.string.app_name);
         String partner = sender != null && !sender.isEmpty() ? sender : p.getString("partnerName", "");
-        String genericText = click ? c.getString(R.string.live_generic_click) : c.getString(R.string.live_generic, partner.isEmpty() ? c.getString(R.string.your_partner) : partner);
+        // Even the private wording says who it's from (2.8.1); only what they wrote stays hidden.
+        String who = partner.isEmpty() ? c.getString(R.string.your_partner) : partner;
+        String genericText = c.getString(click ? R.string.live_generic_clicked : id.startsWith("n:") ? R.string.live_generic_note
+                : "checkin".equals(kind) ? R.string.live_generic_checkin : R.string.live_generic, who);
+        if (genericText.startsWith(c.getString(R.string.your_partner))) genericText = Character.toUpperCase(genericText.charAt(0)) + genericText.substring(1);
         boolean detailed = p.getBoolean("detailed", false);
         String shownTitle = detailed && !title.isEmpty() ? title : app;
-        String shownText = detailed ? (text.isEmpty() ? (click ? c.getString(R.string.live_generic_click) : "") : text) : genericText;
+        String shownText = detailed ? (text.isEmpty() ? (click ? genericText : "") : text) : genericText;
 
+        // One partner's clicks replace each other (a burst of clicks is one notification); everything else stacks.
+        int nid = click ? CLICK_NOTIFICATION + 1 + ((peer == null ? 0 : peer.hashCode()) & 0x3f) : 7300 + (id.hashCode() & 0x3ff);
         Notification publicVersion = builder(c, channel).setSmallIcon(R.drawable.ic_stat_paw)
                 .setContentTitle(app).setContentText(genericText).build();
         Notification.Builder nb = builder(c, channel)
@@ -292,7 +321,9 @@ final class LiveAlerts {
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setPublicVersion(publicVersion)
                 .setAutoCancel(true)
-                .setContentIntent(openApp(c, 1));
+                // Their own group, so Android doesn't stack them under the Live notification, whose tap only opens the app.
+                .setGroup("partner-alerts")
+                .setContentIntent(openApp(c, nid, peer, id));
         if (Build.VERSION.SDK_INT < 26) {
             nb.setPriority(quiet ? Notification.PRIORITY_LOW : Notification.PRIORITY_HIGH);
             if (!quiet) {
@@ -300,8 +331,6 @@ final class LiveAlerts {
                 nb.setVibrate(new long[]{0, 45, 90, 45});
             }
         }
-        // Clicks replace each other (a burst of clicks is one notification); everything else stacks.
-        int nid = click ? CLICK_NOTIFICATION : 7300 + (id.hashCode() & 0x3ff);
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
         try {
             nm.notify(nid, nb.build());

@@ -28,6 +28,7 @@ server and no third-party service**.
 - **Clicker:**
   - The owner taps **🔔 Click** on the home screen to click the pup through the phone. Quick taps add up (×2, ×3…). A click can also go with a kind note and bonus points: tick "Send a click with it" in Check-in.
   - The pup's phone plays the clicker, buzzes and shows who clicked. With Live notifications on, this works even while the app is closed or the phone is locked.
+  - A click is just a click (2.8.1): it isn't listed with the kind notes or in Recent activity. A note sent with "click too", or with bonus points, is still a kind note.
   - The pup can **click themselves** for a price both agreed in Agreements ("Self-click price", 0–50 points per click). On your own, self-clicks are free.
   - Nobody can be clicked while they're paused.
   - Where clicks aren't free (the pup, or anyone with a self-click price), Settings → Sounds → **Test** plays the clicker
@@ -55,7 +56,8 @@ server and no third-party service**.
     for them (Samsung asks for their fingerprint or PIN), carries on when they come back, and afterwards offers to
     open it again so they can switch it back on. The app never changes the setting itself.
 - **Live notifications** (optional, in Settings): your partner's clicks, notes, requests, answers, consequences, deductions, new tasks, hand-ins and their answers, proposed agreements and yellow/red check-ins arrive as phone notifications, even with the app closed.
-  - The phone keeps listening for the partner on the local Wi-Fi, so Android shows a small permanent "Live notifications are on" notification and it uses a little battery.
+  - Each notification says who it's from ("🔔 Sam clicked you", "💌 Kind note from Sam"), even with the private wording; only what they wrote stays hidden unless you choose to show it. Tapping one opens the app on that partner, where it can be read: kind notes and check-ins on Check-in, requests and tasks on Tasks, and so on.
+  - The phone keeps listening for the partner on the local Wi-Fi, so Android shows a small permanent "Live notifications are on" notification and it uses a little battery. It says **Connected** while every partner can reach this phone (through the relay, or on the network without one) and **Out of sync** when not.
   - Works on the same Wi-Fi, and apart too when you use a [relay computer](#relay-computer-optional-24): the phone keeps one quiet connection to it, and the relay pings it every 8 to 25 minutes. The notification text follows your privacy setting, and quiet hours make them silent (except yellow and red).
   - **Connection fixes (2.5.15):** a router or mobile network can forget that connection without either end hearing it close. Before, the phone could take up to about 25 minutes to notice, and letters waited at the relay meanwhile. Now the phone checks just after each ping is due (about 1.5 minutes late at most) without waking any more often, starts over at once when a letter gets no answer (and sends it again), and reconnects straight away when it switches between Wi-Fi and mobile data.
 - **Navigation:** a bar at the bottom with Tasks, Rewards, Check-in, Agreements, and More (Progress, Profile, Settings).

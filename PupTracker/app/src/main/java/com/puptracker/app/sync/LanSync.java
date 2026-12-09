@@ -2276,6 +2276,27 @@ public final class LanSync {
     }
 
     private final Map<String, RelayLine> lines = new HashMap<>();           // relay → line, guarded by this
+    private volatile List<RelayLine> lineList = Collections.emptyList();   // the same lines, readable without the lock
+
+    /**
+     * For the Live notification (2.8.1): whether partners can reach this phone right now. With relay lines: every
+     * partner who goes through a relay has at least one of theirs connected (a dead relay someone else still lists
+     * doesn't count); without a relay, the phone is on a network. Never blocks (the main thread asks).
+     */
+    public boolean reachableNow() {
+        List<RelayLine> ls = lineList;
+        if (ls.isEmpty()) return defaultNetwork() != null;
+        java.util.Set<String> up = new java.util.HashSet<>();
+        for (RelayLine l : ls) if (l.isConnected()) up.add(l.name);
+        Map<String, List<String>> via = lineRelays;
+        if (via.isEmpty()) return !up.isEmpty();
+        for (List<String> relays : via.values()) {
+            boolean any = false;
+            for (String r : relays) if (up.contains(r)) { any = true; break; }
+            if (!any) return false;
+        }
+        return true;
+    }
     private final Map<String, String> lineSigs = new HashMap<>();          // relay → what it was told, guarded by this
     private volatile Map<String, String> myInboxes = new HashMap<>();      // my inbox (hex) → partner
     private volatile Map<String, String> theirInboxes = new HashMap<>();   // partner's inbox (hex) → partner
@@ -2393,6 +2414,7 @@ public final class LanSync {
                 lineSigs.put(relay, in.sig.toString());
             }
         }
+        lineList = new ArrayList<>(lines.values());
         if (!want.isEmpty() || !covering.isEmpty()) emit("lineChanged", "lines", String.valueOf(want.size()));
     }
 
@@ -2498,6 +2520,7 @@ public final class LanSync {
         redeliverTries.clear();
         for (RelayLine l : lines.values()) l.close();
         lines.clear();
+        lineList = Collections.emptyList();
         lineSigs.clear();
         myInboxes = new HashMap<>();
         theirInboxes = new HashMap<>();

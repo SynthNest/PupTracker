@@ -3990,6 +3990,35 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
   function takeOpenRequest() {
     const id = callNative("takeOpenRequest");
     if (typeof id === "string" && id) setTimeout(() => openHandIn(id), 350);
+    const t = callNative("takeOpenTarget");
+    if (typeof t === "string" && t) { try { openFromNotification(JSON.parse(t)); } catch (e) { /* ignore */ } }
+  }
+
+  /**
+   * A partner notification was tapped (2.8.1): show that partner, on the page where it can be read. The alert id says
+   * what it was about (see C.alertsFor): kind notes and check-ins are on Check-in, requests and tasks on Tasks, and so on.
+   */
+  const ALERT_PLACES = {
+    n: ["connect", ".notes-head"], c: ["connect", "#checkin-list"], lt: ["connect", "#letter-list"], lo: ["connect", "#letter-list"],
+    rq: ["tasks", "#request-list"], ra: ["tasks", "#request-list"], t: ["tasks"], rt: ["tasks"], pf: ["tasks"], pa: ["tasks"],
+    q: ["agreements", "#consequence-list"], qa: ["agreements", "#consequence-list"], ag: ["agreements"],
+    x: ["history"], d: ["history"], rb: ["history"], gs: ["history", "#goal-list"]
+  };
+  function openFromNotification(t) {
+    if (!t || typeof t !== "object") return;
+    if (typeof t.peer === "string" && book.rels[t.peer] && many()) setFocus(t.peer);
+    const alert = typeof t.alert === "string" ? t.alert : "";
+    const kind = alert.split(":")[0], ref = alert.slice(kind.length + 1).split(":")[0];
+    // A plain click has nothing to read: just open the app (on that partner).
+    if (kind === "n" && allRels().some((st) => C.isPlainClick((st.notes || []).find((n) => n.id === ref)))) return;
+    const place = ALERT_PLACES[kind];
+    if (!place) return;
+    selectTab(place[0], false, true);
+    setTimeout(() => {
+      const el = place[1] && $(place[1]);
+      if (el) { const d = el.closest("details"); if (d) d.open = true; el.scrollIntoView({ block: "start", behavior: "smooth" }); }
+      if (kind === "pf" && state.submissions && state.submissions.some((x) => x.id === ref && x.status === "pending")) openReview(ref);
+    }, 350);
   }
 
   // ------------------------------------------------------------ app updates (2.5.12)

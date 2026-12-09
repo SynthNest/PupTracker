@@ -1913,3 +1913,31 @@ test("attention lists what waits for this person: requests, proof, consequences,
   syncBoth(owner, pup, at("2026-03-01T11:09"));
   assert.ok(kinds(C.attention(pup, "d-b", at("2026-03-01T11:10"))).includes("consequence"));
 });
+
+test("a plain click isn't a kind note: it notifies, isn't listed or recorded, and is gone after a day (2.8.1)", () => {
+  const { a, b } = linked();
+  const click = C.sendNote(a, { clicks: 2, text: "", emoji: "🐾" }, as("d-a", "2026-03-01T10:00")).note;
+  const worded = C.sendNote(a, { clicks: 1, text: "Good pup", points: 3 }, as("d-a", "2026-03-01T10:01")).note;
+  assert.ok(C.isPlainClick(click) && !C.isPlainClick(worded));
+  assert.ok(!a.activity.some((x) => x.ref === click.id), "a plain click isn't in Recent activity");
+  assert.ok(a.activity.some((x) => x.ref === worded.id), "a click with words is");
+  // An older phone still records plain clicks: they're not shown.
+  a.activity.push({ id: "a-old", at: at("2026-03-01T10:02"), by: "d-a", type: "clicked", ref: "x", text: "×3" });
+  assert.ok(!C.recentActivity(a, at("2026-03-01T10:03")).some((x) => x.type === "clicked" && x.ref !== worded.id));
+  // The partner's phone still gets it as an alert (the click sound and notification), but not in its notes.
+  const alerts = C.alertsFor(a, "d-b", at("2026-03-01T10:05"));
+  assert.ok(alerts.some((x) => x.id === "n:" + click.id && x.kind === "click"));
+  syncBoth(a, b, at("2026-03-01T10:10"));
+  assert.ok(b.notes.some((n) => n.id === click.id), "it travels to the partner");
+  assert.deepEqual(C.visibleNotes(b, at("2026-03-01T10:11")).map((n) => n.id), [worded.id]);
+  // Kept a day even when notes aren't kept, so a sync can't bring it back as new; then gone.
+  b.settings.notesKeep = "off";
+  C.pruneNotes(b, at("2026-03-01T12:00"));
+  assert.ok(b.notes.some((n) => n.id === click.id));
+  assert.ok(!b.notes.some((n) => n.id === worded.id), "kind notes follow Keep for");
+  b.settings.notesKeep = "forever";
+  C.pruneNotes(b, at("2026-03-02T10:30"));
+  assert.ok(!b.notes.some((n) => n.id === click.id), "gone after a day");
+  syncBoth(a, b, at("2026-03-02T10:40"));
+  assert.ok(!b.notes.some((n) => n.id === click.id), "and a sync doesn't bring it back");
+});

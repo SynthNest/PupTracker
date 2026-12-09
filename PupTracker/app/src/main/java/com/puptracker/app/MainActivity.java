@@ -174,7 +174,13 @@ public class MainActivity extends Activity {
         String id = intent.getStringExtra(Widgets.EXTRA_HAND_IN);
         if (id != null && Widgets.ID.matcher(id).matches()) openRequest = id;
         intent.removeExtra(Widgets.EXTRA_HAND_IN); // handled once, not again after a rotation
+        org.json.JSONObject target = LiveAlerts.openTarget(intent);
+        if (target != null) openTarget = target.toString();
+        intent.removeExtra(LiveAlerts.EXTRA_OPEN_PEER);
+        intent.removeExtra(LiveAlerts.EXTRA_OPEN_ALERT);
     }
+
+    private volatile String openTarget; // a tapped partner notification: { peer, alert } (2.8.1)
 
     /** Whether the page is loaded and may be told things (a widget tap, say), in front or not. */
     boolean pageReady() { return webView != null && pageTrusted; }
@@ -574,6 +580,13 @@ public class MainActivity extends Activity {
             String id = openRequest;
             openRequest = null;
             return id == null ? "" : id;
+        }
+        /** Where a tapped partner notification should open: { peer, alert } as JSON, or "" (2.8.1). */
+        @JavascriptInterface public String takeOpenTarget() {
+            if (!trusted()) return "";
+            String t = openTarget;
+            openTarget = null;
+            return t == null ? "" : t;
         }
 
         // --- app updates from the relay (2.5.12); answers come back as "update" events
