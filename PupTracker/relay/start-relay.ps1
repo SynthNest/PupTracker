@@ -6,6 +6,8 @@
 # connection problems; -Quiet leaves those details out. Addresses in the log are cut short (2.6.1).
 # Remote control (2.6.1): the relay's owner can check on it and restart it from the app. The code for that is in
 # admin-code.txt next to this script (made at the first start; keep it to yourself).
+# Relay key (2.7): in relay-key.txt next to this script. "private: yes" there (or Make it private in the app) lets only
+# phones that know the key use the relay. Phones learn the key by themselves from the owner's phone and their partners.
 #   powershell -ExecutionPolicy Bypass -File start-relay.ps1 [-Port 48400] [-Java C:\path\to\java.exe] [-Quiet]
 # -WaitFor <process id> is used by the relay itself when it restarts: wait for that process to end, then start.
 param([int]$Port = 48400, [string]$Java = "", [switch]$Quiet, [int]$WaitFor = 0)
@@ -16,6 +18,7 @@ $source = Join-Path $here "src\com\puptracker\relay\PupRelay.java"
 $log = Join-Path $here "relay.log"
 $startLog = Join-Path $here "relay-start.log"
 $admin = Join-Path $here "admin-code.txt"
+$keyFile = Join-Path $here "relay-key.txt"
 
 if ($WaitFor -gt 0) {
     # A restart: the old relay stops itself right after starting this script.
@@ -44,10 +47,11 @@ if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyCon
 # -XX:-UsePerfData and the temp folder keep Java from writing anything outside this folder.
 $detail = ' --verbose'
 if ($Quiet) { $detail = '' }
-$line = "cmd.exe /c `"`"$Java`" -Xmx256m -XX:-UsePerfData `"-Djava.io.tmpdir=$here`" `"$source`" --port $Port --data `"$(Join-Path $here "mailbox")`" --updates `"$(Join-Path $here "updates")`" --log `"$log`" --admin `"$admin`" --restart-with `"$self`"$detail > `"$startLog`" 2>&1`""
+$line = "cmd.exe /c `"`"$Java`" -Xmx256m -XX:-UsePerfData `"-Djava.io.tmpdir=$here`" `"$source`" --port $Port --data `"$(Join-Path $here "mailbox")`" --updates `"$(Join-Path $here "updates")`" --log `"$log`" --admin `"$admin`" --key `"$keyFile`" --restart-with `"$self`"$detail > `"$startLog`" 2>&1`""
 $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $line; CurrentDirectory = $here }
 if ($r.ReturnValue -ne 0) { Write-Host "Couldn't start the relay (error $($r.ReturnValue))."; exit 1 }
 Start-Sleep -Seconds 4
 $ok = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
 if ($ok) { Write-Host "The relay is running on port $Port. Log: $log" } else { Write-Host "The relay didn't start listening yet. Look in $log and $startLog" }
 if (Test-Path $admin) { Write-Host "Remote-control code (to check on or restart the relay from your phone): in $admin" }
+if (Test-Path $keyFile) { Write-Host "Relay key (for a private relay): in $keyFile" }

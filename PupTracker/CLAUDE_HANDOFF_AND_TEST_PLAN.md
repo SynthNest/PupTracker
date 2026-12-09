@@ -2034,3 +2034,58 @@ its error was lost. Fixed: `LogFile` falls back to the console (relay-start.log)
 stop-relay.ps1 says when something holds the port but the window can't see it (an admin-started relay). Security
 note for the owner: run the relay from a normal window; it doesn't need administrator rights. JVM tests: 107.
 
+
+## 50. v2.7.0 private relay (relay key); PupRelay.exe 2.7.0 with remote control (2026-12-08)
+**Why:** the owner wants people to feel the phone app and the PC relay are secure from strangers: "implement the
+private relay key" (offered in §49) and "update PupRelay.exe so it's compatible and user friendly".
+**Relay key (PupRelay):** 16-char code (same alphabet as the admin code, 80 bits); key = SHA-256("PUPRELAYKEY1" |
+code). `--key relay-key.txt` reads or makes it (`keyFile()`): first line the code, then `private: yes|no`, then an
+explanation; `setPrivate()` rewrites it (tmp + move). Handshake as a prefix to any protocol: "PUPKEY01" → 'C' |
+challenge(16) (or 'X' NO_WRONG_KEY=10 when locked/no key); phone: first 16 bytes of HMAC(key, "PUPKEY1"|challenge);
+relay: 'K' (then the usual PUPRLY1/PUPLINE2 hello on the same connection) or 'X' NO_WRONG_KEY. Lock: 20 wrong per
+address-key per clock hour (`maxWrongKeysPerAddress`, cleared with the admin hour). Private mode (`privateOnly`): a
+keyless meeting/line gets 'X' NO_PRIVATE=9 right after its first 4 bytes. GET (page, /open, /pup-update/) and PUPA
+(remote control) are handled before the key check, so they stay open. Turning private on closes every open keyless
+socket (`plainSockets`); keyed ones are in `keyedSockets`. Usage memory: `keyedSeen`/`plainSeen` (address-key → last
+seen, 24 h). Admin: new commands 'p' (private) / 'o' (open), CANT when there's no key; `statusJson(adminKey,
+challenge)` adds private, keyedPlaces, plainPlaces, keyedNow, plainNow and "key" = hex(code XOR HMAC(adminKey,
+"PUPKEYWRAP1"|challenge)) (sealed per answer). `VERSION = "2.7.0"`. start-relay.ps1 passes `--key relay-key.txt`.
+.gitignore: relay/relay-key.txt, relay/*.tmp.
+**App:** `sync/RelayKey` (normalize/format/key, `split("addr#KEY")`, `prove(socket, target, timeout)`, keys remembered
+per connect address in a static map, `Refused(PRIVATE|WRONG_KEY)`). `RelayLink.meet` and `check`, `RelayLine.
+connectAndServe` call `prove` right after connecting; `Outcome.needsKey/wrongKey`; line problems "private relay" /
+"wrong relay key"; relayState "private"/"wrongkey" with plain messages. LanSync: `relayTargets` (now an instance
+method) registers each relay's key for its addresses; `relayKeyFor(relay)` = saved (prefs `relayKeys` JSON) → newest
+partner's info → `heardKeys` (invites/pairing, this run). `RemoteLink.Info.relayKeys` → "relaykey host:port CODE"
+lines (only for relays in the info; old phones ignore unknown lines); `myInfo()` includes them, so they travel in the
+encrypted address exchange, connection codes and invites. `setRelays` accepts `address#KEY`. RelayAdmin unseals the
+key into "keyCode"; `askRelay` saves it (`saveRelayKey` → reconnect that line so it proves the key, then tell online
+partners). New letter kind `Mailbox.PLACES` ('P', SLOT_NOW): `sendPlacesByLetter(peer)` when the partner comes online
+on the line and the info changed or is 30 min old; the receiver stores it and answers likewise. Needed because
+partners who only ever meet through the relay never exchanged addresses after pairing (found on the emulators). Older
+phones ignore unknown kinds (NOW: dropped; kept slots: acked). UI (relay guide → Run this relay yourself?): a box with
+Open/Private state, "Right now: N connections with the key, M without", last-day networks, **Make it private** (warns
+when keyless phones were seen) / **Open it to everyone**, **Share address with key** (share sheet); "Check on it" runs
+by itself when the guide opens; "Connected to … ✓ 🔒" for keyed lines; Check relay says "and this phone has its key 🔒".
+**PupRelay.exe (RelayApp) 2.7.0:** starts the relay with the key file and the admin code (data folder), restartAction =
+in-process restart (`restartRelay`: close, wait for the port, start again with the files as they are). New window
+section "Who may use it": Private checkbox (confirm dialog that counts keyless connections), state line, relay key +
+**Copy address with key**, remote-control code (hidden; Show / Copy) with where to type it. `PupRelay.keyedAndPlain
+Now()` for the window. build-exe.ps1 default version 2.7.0; "Start here.txt" steps 5–6.
+**Compatibility:** an open relay behaves exactly as before for every phone. A 2.6 relay never answers "PUPKEY01" with
+'C' (it reads it as a bad hello and closes), so a phone with a key for an old relay can't use it: only happens if
+someone types address#KEY for a relay that has no key, and the line then says so. Phones < 2.7 can't use a private
+relay but can still update from it.
+**Verified:** Node 97, JVM 119 (RelayKeyTest 12: same key both sides + address#KEY parsing, open relay with/without
+key, private: none/wrong/right key, wrong-key lock, meeting at a private relay + needsKey, line needs the key, turning
+private drops keyless lines only, owner gets the key sealed + p/o commands, key not on the wire in the clear, key file
+keeps key + setting, page still served when private, relaykey lines round-trip and malformed ones dropped), lint 0
+errors. PupRelay.exe built (28 MB zip), run on 127.0.0.1:48401 with a test data folder (setup pre-marked done, router
+"manual", so no firewall/router changes): made relay-key.txt and admin-code.txt; a test client did status, private
+(file says yes), restart (same process, new relay, still private); window screenshot checked. Emulators A+B (API 33)
+on a test relay at 10.0.2.2:48401: A saved the admin code and got the right key (matches relay-key.txt), line
+reconnected with it; after the PLACES letter fix B stored A's info with the relaykey line; Make it private on A's
+screen → B's keyless line dropped and came back with the key within 2 s (keyedNow 2, plainNow 0); a test letter went
+both ways; B's Check relay: "has its key 🔒". Emulators set back to the real relay, test relay stopped, C: cleaned.
+**Not verified:** real Samsung phones, the real relay (still runs the old code; the owner restarts it), PupRelay.exe
+on a second PC with Set it up for me.

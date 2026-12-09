@@ -57,6 +57,8 @@ public final class RelayLink {
     public static final class Outcome {
         public volatile boolean reached;  // some relay answered
         public volatile boolean refused;  // a relay said it's busy
+        public volatile boolean needsKey; // a relay is private and this phone has no key for it (2.7)
+        public volatile boolean wrongKey; // a relay didn't take this phone's key for it (2.7)
     }
 
     /**
@@ -70,6 +72,12 @@ public final class RelayLink {
             if (left < 500) return null;
             s.connect(relay, (int) Math.min(left, 5000));
             s.setTcpNoDelay(true);
+            try { RelayKey.prove(s, relay, (int) Math.max(1000, Math.min(deadlineMs - System.currentTimeMillis(), 8000))); }
+            catch (RelayKey.Refused e) {
+                if (outcome != null) { outcome.reached = true; outcome.refused = true; if (e.reason == RelayKey.PRIVATE) outcome.needsKey = true; else outcome.wrongKey = true; }
+                close(s);
+                return null;
+            }
             OutputStream out = s.getOutputStream();
             out.write(hello(token, phone));
             out.flush();
@@ -88,7 +96,13 @@ public final class RelayLink {
                     s.setSoTimeout(0);
                     return new Met(s, match);
                 }
-                if (b == NO && outcome != null) { outcome.reached = true; outcome.refused = true; }
+                if (b == NO && outcome != null) {
+                    outcome.reached = true; outcome.refused = true;
+                    int why = -1;
+                    try { s.setSoTimeout(1000); why = in.read(); } catch (IOException ignored) { }
+                    if (why == RelayKey.PRIVATE) outcome.needsKey = true;
+                    if (why == RelayKey.WRONG_KEY) outcome.wrongKey = true;
+                }
                 close(s);
                 return null;
             }
@@ -154,8 +168,10 @@ public final class RelayLink {
         try (Socket s = new Socket()) {
             s.connect(relay, timeoutMs);
             s.setSoTimeout(timeoutMs);
+            RelayKey.prove(s, relay, timeoutMs);
             s.getOutputStream().write(hello(new byte[TOKEN_LEN], new byte[PHONE_LEN]));
             int b = s.getInputStream().read();
+            if (b == NO) { int why = s.getInputStream().read(); if (why == RelayKey.PRIVATE || why == RelayKey.WRONG_KEY) throw new RelayKey.Refused(why); }
             if (b != WAIT) throw new IOException("not a Pup Tracker relay");
         }
         return System.currentTimeMillis() - t0;

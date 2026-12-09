@@ -28,6 +28,8 @@ relay/mailbox/
 relay/*.log
 relay/*.log.1
 relay/admin-code.txt
+relay/relay-key.txt
+relay/*.tmp
 
 # Private notes for Claude on this PC (home addresses etc.): never commit
 CLAUDE.local.md

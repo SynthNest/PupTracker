@@ -124,8 +124,11 @@ public final class RelayApp {
     JPanel typedRow;
     JButton remove;
     JTextField typedV4;
-    JCheckBox autostartBox, awakeBox;
-    JTextField address;
+    JCheckBox autostartBox, awakeBox, privateBox;
+    JTextField address, keyField, adminField;
+    JLabel accessState;
+    JButton copyKeyButton, copyAdminButton, showAdminButton;
+    volatile String adminCode = "";
     boolean toldAboutTray;
 
     RelayApp(File dir, int port, boolean background) {
@@ -224,9 +227,15 @@ public final class RelayApp {
             PupRelay r = new PupRelay(new InetSocketAddress(InetAddress.getByName(bind), port));
             r.keepIn(new File(dir, "mailbox"));
             r.serveUpdatesFrom(new File(dir, "updates")); // app updates (2.5.12), put there by publish-update.ps1 -UpdatesDir
+            // 2.7: the relay key (private relays) and the owner's remote control, both kept in the data folder.
+            r.keyFile(new File(dir, "relay-key.txt"));
+            adminCode = PupRelay.adminCodeFile(new File(dir, "admin-code.txt"));
+            r.adminCode(adminCode);
+            r.restartAction = () -> work.execute(this::restartRelay); // asked from the owner's phone: same window, new relay
             relay = r.start();
             relayProblem = "";
-            log("Relay listening on port " + port + ("::".equals(bind) ? " (IPv6 and IPv4)" : " on " + bind + " only"));
+            log("Relay " + PupRelay.VERSION + " listening on port " + port + ("::".equals(bind) ? " (IPv6 and IPv4)" : " on " + bind + " only")
+                    + (r.privateOnly ? ", private (only phones with the relay key)" : ", open to any Pup Tracker phone"));
         } catch (BindException e) {
             relayProblem = "Port " + port + " is already in use on this computer. Is the relay already running another way (start-relay.ps1)? Stop that first.";
             log(relayProblem);
@@ -234,6 +243,32 @@ public final class RelayApp {
             relayProblem = "Couldn't start: " + e.getMessage();
             log(relayProblem);
         }
+        ui(this::update);
+    }
+
+    /**
+     * Restart without closing the window (asked from the owner's phone, or after the key file changed): the relay
+     * stops, waits for its port, and starts again with the files as they are now. Letters waiting in the mailbox stay.
+     */
+    void restartRelay() {
+        PupRelay old;
+        synchronized (this) { old = relay; relay = null; }
+        log("Restarting the relay");
+        if (old != null) old.close();
+        ui(this::update);
+        for (int i = 0; i < 20 && relay == null; i++) {
+            try { Thread.sleep(i == 0 ? 500 : 1000); } catch (InterruptedException e) { return; }
+            relayProblem = "";
+            startRelay();
+            if (relay == null && !relayProblem.startsWith("Port ")) break;
+        }
+        ui(this::update);
+    }
+
+    /** Private on or off (from the window). */
+    void setPrivate(boolean on) {
+        PupRelay r = relay;
+        if (r == null || !r.setPrivate(on)) return;
         ui(this::update);
     }
 
@@ -587,6 +622,68 @@ public final class RelayApp {
         p.add(left(addressNote));
         p.add(Box.createVerticalStrut(14));
 
+        // Who may use it (2.7): the relay key, private mode, and the owner's remote-control code.
+        JLabel who = new JLabel("Who may use it");
+        who.setFont(who.getFont().deriveFont(Font.BOLD));
+        p.add(left(who));
+        p.add(Box.createVerticalStrut(4));
+        privateBox = new JCheckBox("Private: only phones that know this relay's key");
+        privateBox.addActionListener(e -> {
+            boolean on = privateBox.isSelected();
+            if (on) {
+                PupRelay r = relay;
+                int[] now = r == null ? new int[]{0, 0} : r.keyedAndPlainNow();
+                int ok = JOptionPane.showConfirmDialog(frame, "<html><body style='width:380px'>Only phones that know the relay key may use it then. "
+                        + "Phones on Pup Tracker 2.7 or newer learn the key by themselves: the owner's phone gets it with the remote-control code "
+                        + "below, and partners' phones get it from each other when they sync."
+                        + (now[1] > 0 ? "<br><br>" + now[1] + (now[1] == 1 ? " phone is" : " phones are") + " connected without the key right now. "
+                            + "They're disconnected; ones that have learned the key come straight back, older apps can't until they update "
+                            + "(app updates from this relay keep working)." : "")
+                        + "</body></html>", "Make the relay private?", JOptionPane.OK_CANCEL_OPTION);
+                if (ok != JOptionPane.OK_OPTION) { privateBox.setSelected(false); return; }
+            }
+            work.execute(() -> setPrivate(on));
+        });
+        p.add(left(privateBox));
+        accessState = wrap(" ", DIM);
+        p.add(left(accessState));
+        p.add(Box.createVerticalStrut(6));
+
+        JPanel kr = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        kr.add(new JLabel("Relay key:  "));
+        keyField = new JTextField(19);
+        keyField.setEditable(false);
+        keyField.setFont(new Font(Font.MONOSPACED, Font.PLAIN, keyField.getFont().getSize() + 1));
+        kr.add(keyField);
+        kr.add(Box.createHorizontalStrut(6));
+        copyKeyButton = new JButton("Copy address with key");
+        copyKeyButton.addActionListener(e -> copy(copyKeyButton, "Copy address with key", bestAddress() + "#" + keyField.getText()));
+        kr.add(copyKeyButton);
+        p.add(left(kr));
+        p.add(left(wrap("Give the address with the key only to people you'd let use this relay. Typed into the app's relay address box, "
+                + "it lets that phone in when the relay is private. To change the key: delete relay-key.txt in the data folder and "
+                + "restart the relay (phones then need the new one).", DIM)));
+        p.add(Box.createVerticalStrut(8));
+
+        JPanel cr = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
+        cr.add(new JLabel("Remote-control code:  "));
+        adminField = new JTextField(19);
+        adminField.setEditable(false);
+        adminField.setFont(new Font(Font.MONOSPACED, Font.PLAIN, adminField.getFont().getSize() + 1));
+        cr.add(adminField);
+        cr.add(Box.createHorizontalStrut(6));
+        showAdminButton = new JButton("Show");
+        showAdminButton.addActionListener(e -> { boolean show = "Show".equals(showAdminButton.getText()); showAdminButton.setText(show ? "Hide" : "Show"); update(); });
+        cr.add(showAdminButton);
+        cr.add(Box.createHorizontalStrut(6));
+        copyAdminButton = new JButton("Copy");
+        copyAdminButton.addActionListener(e -> copy(copyAdminButton, "Copy", adminCode));
+        cr.add(copyAdminButton);
+        p.add(left(cr));
+        p.add(left(wrap("For your own phone only: Settings → Stay in sync when apart → Set up or test a relay computer → Run this relay "
+                + "yourself? Type it there once to check on the relay, restart it and make it private from your phone.", DIM)));
+        p.add(Box.createVerticalStrut(14));
+
         JPanel bottom = new JPanel(new BorderLayout());
         remove = small("Remove setup…");
         remove.addActionListener(e -> {
@@ -664,7 +761,39 @@ public final class RelayApp {
         frame.pack();
     }
 
+    void copy(JButton b, String label, String text) {
+        Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(text), null);
+        b.setText("Copied ✓");
+        Timer t = new Timer(2000, ev -> b.setText(label));
+        t.setRepeats(false);
+        t.start();
+    }
+
+    /** The private setting, key and code, and who's connected with and without the key. */
+    void updateAccess() {
+        if (privateBox == null) return;
+        PupRelay r = relay;
+        boolean on = r != null && r.privateOnly;
+        String key = r == null ? "" : r.relayKeyCode();
+        privateBox.setEnabled(r != null && !key.isEmpty());
+        if (privateBox.isSelected() != on) privateBox.setSelected(on);
+        if (!key.equals(keyField.getText())) keyField.setText(key);
+        copyKeyButton.setEnabled(!key.isEmpty() && !bestAddress().isEmpty());
+        boolean show = "Hide".equals(showAdminButton.getText());
+        String code = adminCode == null ? "" : adminCode;
+        String shown = code.isEmpty() ? "" : show ? code : "••••-••••-••••-••••";
+        if (!shown.equals(adminField.getText())) adminField.setText(shown);
+        copyAdminButton.setEnabled(!code.isEmpty());
+        showAdminButton.setEnabled(!code.isEmpty());
+        if (r == null) { accessState.setText(html(" ", DIM)); return; }
+        int[] now = r.keyedAndPlainNow();
+        String text = (on ? "Private. " : "Open to any Pup Tracker phone that knows the address (messages stay locked either way). ")
+                + "Connected now: " + now[0] + " with the key, " + now[1] + " without.";
+        accessState.setText(html(text, on ? OK : DIM));
+    }
+
     void updateStatus() {
+        updateAccess();
         PupRelay r = relay;
         if (!relayProblem.isEmpty()) say(status, BAD, "● Not running. " + relayProblem);
         else if (r == null) say(status, DIM, setupDone() ? "● Starting…" : "● Not set up yet");

@@ -2563,6 +2563,8 @@
     $("#relay-admin-setup").hidden = known;
     $("#relay-admin-ready").hidden = !known;
     $("#relay-admin-intro").hidden = known;
+    if (!known) relayLock = null;
+    renderRelayLock();
   }
   function relayAdminSays(text) { $("#relay-admin-msg").textContent = text; }
   function relayStatusText(j) {
@@ -2576,13 +2578,55 @@
       st.update ? `It hands out app ${st.update}.` : "",
       st.canRestart ? "" : "It can't restart itself (started another way)."].filter(Boolean).join(" ");
   }
+  // The relay's private setting and key (2.7), from the last answer: { private, key, plainNow, plainPlaces, … } or null.
+  let relayLock = null;
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  function renderRelayLock() {
+    const box = $("#relay-lock");
+    const st = relayLock;
+    box.hidden = !st || st.private === undefined; // relays before 2.7 have no key
+    if (box.hidden) return;
+    $("#relay-lock-state").textContent = st.private
+      ? "🔒 Private: only phones with the relay's key may use it."
+      : "🔓 Open: any Pup Tracker phone that knows the address may use it.";
+    $("#relay-lock-seen").textContent = `Right now: ${plural(st.keyedNow || 0, "connection", "connections")} with the key, ${st.plainNow || 0} without. `
+      + `In the last day: ${plural(st.keyedPlaces || 0, "network", "networks")} used it with the key, ${st.plainPlaces || 0} without.`;
+    $("#relay-lock-toggle").textContent = st.private ? "🔓 Open it to everyone" : "🔒 Make it private";
+    $("#relay-lock-copy").hidden = !st.keyCode;
+  }
   function onRelayAdmin(d) {
-    $("#relay-admin-save").disabled = $("#relay-admin-status").disabled = $("#relay-admin-restart").disabled = false;
+    $("#relay-admin-save").disabled = $("#relay-admin-status").disabled = $("#relay-admin-restart").disabled = $("#relay-lock-toggle").disabled = false;
     if (!d.ok) { relayAdminSays(d.error || "That didn't work."); return; }
     if (d.command === "save") $("#relay-admin-code").value = "";
     renderRelayAdmin();
-    relayAdminSays((d.command === "save" ? "Code saved. " : "") + relayStatusText(d.status));
+    let st = null;
+    try { st = JSON.parse(d.status); } catch (e) { /* keep the old */ }
+    if (st && !st.restarting) { relayLock = Object.assign(st, { relay: d.relay }); renderRelayLock(); }
+    const lockNews = d.command === "private" ? "🔒 It's private now. " : d.command === "open" ? "🔓 It's open to every Pup Tracker phone again. " : "";
+    relayAdminSays((d.command === "save" ? "Code saved. " : "") + lockNews + relayStatusText(d.status));
   }
+  $("#relay-lock-toggle").addEventListener("click", async () => {
+    const st = relayLock;
+    if (!st) return;
+    if (!st.private) {
+      const left = (st.plainNow || 0) > 0 || (st.plainPlaces || 0) > 0;
+      const msg = "Phones without the relay's key will be turned away. Your partners' phones learn the key from yours at the next sync (on Pup Tracker 2.7 or newer). "
+        + (left ? "Some phones used it without the key lately: if one of them has an older Pup Tracker, it stops syncing through the relay until it updates (it still syncs on the same Wi-Fi, and app updates keep working). " : "")
+        + "You can open it again any time.";
+      if (!(await ask("Make the relay private?", msg, "Make it private"))) return;
+    }
+    $("#relay-lock-toggle").disabled = true;
+    relayAdminSays(st.private ? "Opening the relay…" : "Making the relay private…");
+    callNative("relayAdmin", st.private ? "open" : "private");
+  });
+  $("#relay-lock-copy").addEventListener("click", () => {
+    const st = relayLock;
+    if (!st || !st.keyCode) return;
+    const k = st.keyCode.replace(/(.{4})(?=.)/g, "$1-");
+    // Plain text for the share sheet (it has Copy too). Only for people the owner would let use the relay.
+    callNative("shareText", `Pup Tracker relay (with its key): ${st.relay}#${k}
+In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there.`);
+  });
   $("#relay-admin-save").addEventListener("click", () => {
     const code = $("#relay-admin-code").value.trim();
     if (!code) { relayAdminSays("Type the code from admin-code.txt first."); return; }
@@ -2818,7 +2862,7 @@
       } else lines.push("No relay computer yet: your phones sync when they're on the same Wi-Fi.");
     } else {
       for (const l of lineList) {
-        lines.push(l.connected ? `Connected to ${esc(l.relay)} ✓`
+        lines.push(l.connected ? `Connected to ${esc(l.relay)} ✓${(r.relayKeys || {})[l.relay] ? " 🔒" : ""}`
           : homeOnlyRelay(l.relay) ? `Can't reach ${esc(l.relay)} from here: that address only works on the relay computer's own Wi-Fi. Add the "Address for the app" that PupRelay shows.`
           : `Connecting to ${esc(l.relay)}…${LINE_PROBLEM[l.problem] ? ` (${LINE_PROBLEM[l.problem]})` : ""}`);
       }
@@ -2869,8 +2913,8 @@
     if (on) { syncSoon(true); offerLive(); }
   }
 
-  const LINE_PROBLEM = { unreachable: "no answer yet; trying again", "relay needs updating": "the relay computer runs an older relay: update it to 2.5", "relay is full": "the relay is busy", "not a Pup Tracker relay": "that address isn't a Pup Tracker relay", "no relay address": "couldn't look up the address" };
-  const RELAY_STATE = { ok: "last meeting worked ✓", alone: "reached it, but the other phone didn't come", unreachable: "couldn't reach it last time" };
+  const LINE_PROBLEM = { unreachable: "no answer yet; trying again", "relay needs updating": "the relay computer runs an older relay: update it to 2.5", "relay is full": "the relay is busy", "not a Pup Tracker relay": "that address isn't a Pup Tracker relay", "no relay address": "couldn't look up the address", "private relay": "the relay is private and this phone doesn't have its key: type the address with its key (address#KEY), or sync once on the same Wi-Fi with a partner who has it", "wrong relay key": "the relay didn't take this phone's key (it may have a new one): type the address with its key (address#KEY)" };
+  const RELAY_STATE = { ok: "last meeting worked ✓", alone: "reached it, but the other phone didn't come", unreachable: "couldn't reach it last time", private: "it's private and this phone has no key for it", wrongkey: "it didn't take this phone's key" };
 
   /** Save the relay field if it changed. Returns an error message, or "". */
   function saveRelays(value) {
@@ -2882,13 +2926,13 @@
     if (err) return String(err);
     setRemote(!!v);
     refreshSyncStatus();
-    const list = v.split(/[\s,]+/).filter(Boolean);
+    const list = v.split(/[\s,]+/).filter(Boolean).map((x) => x.split("#")[0]);
     if (list.length && list.every(homeOnlyRelay)) toast("Saved. That address only works on the relay computer's own Wi-Fi: for away from home, add the \"Address for the app\" that PupRelay shows too.");
     return "";
   }
 
   function onRelayCheck(data) {
-    const msg = data.ok ? `✓ ${data.relay} answered (${data.ms} ms).` : String(data.error || "The relay didn't answer.");
+    const msg = data.ok ? `✓ ${data.relay} answered (${data.ms} ms)${data.keyed === "true" ? ", and this phone has its key 🔒" : ""}.` : String(data.error || "The relay didn't answer.");
     ["#remote-relay-msg", "#far-relay-msg"].forEach((sel) => { const el = $(sel); if (el) el.textContent = msg; });
   }
 
@@ -2918,7 +2962,11 @@
       const g = $("#relay-guide"), open = g.hidden;
       g.hidden = !open;
       $("#relay-guide-toggle").setAttribute("aria-expanded", String(open));
-      if (open) { renderRelayAdmin(); $("#remote-relay").focus(); }
+      if (open) {
+        renderRelayAdmin();
+        $("#remote-relay").focus();
+        if (callNative("relayAdminRelay")) { relayAdminSays("Asking the relay…"); callNative("relayAdmin", "status"); } // shows whether it's private
+      }
     } else if (id === "remote-on") {
       setRemote(true);
     } else if (id === "remote-off") {

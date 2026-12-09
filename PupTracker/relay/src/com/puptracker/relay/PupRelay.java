@@ -49,6 +49,8 @@ public final class PupRelay {
     public static final int TOKEN_LEN = 32, PHONE_LEN = 16, HELLO_LEN = 7 + TOKEN_LEN + PHONE_LEN;
     public static final byte WAIT = 'W', GO = 'G', NO = 'X';
     public static final byte NO_BUSY = 1, NO_TIMEOUT = 2, NO_DUPLICATE = 3, NO_FULL = 4;
+    /** 2.7: this relay is private and the phone didn't show its key / showed a wrong one (or too many wrong ones). */
+    public static final byte NO_PRIVATE = 9, NO_WRONG_KEY = 10;
 
     // Limits, so a stranger who finds the relay can't tie it up.
     public int helloTimeoutMs = 10_000;
@@ -148,6 +150,8 @@ public final class PupRelay {
                 finally {
                     closeQuietly(s);
                     synchronized (lock) {
+                        plainSockets.remove(s);
+                        keyedSockets.remove(s);
                         open.decrementAndGet();
                         int n = perAddress.getOrDefault(addr, 1) - 1;
                         if (n <= 0) perAddress.remove(addr); else perAddress.put(addr, n);
@@ -172,9 +176,28 @@ public final class PupRelay {
         int got = 0;
         while (got < 4) { int n = in.read(hello, got, 4 - got); if (n < 0) return; got += n; }
         String start = new String(hello, 0, 4, StandardCharsets.US_ASCII);
+        // Open to anyone: the plain page, invite links, app updates (old phones must always be able to update) and the
+        // owner's remote control (it has its own code), so a private relay never locks anyone out of fixing things.
         if (start.equals("GET ") || start.equals("HEAD")) { webPage(s, in, start.equals("GET ")); return; }
-        if (start.equals("PUPL")) { handleLine(s, in); return; }
         if (start.equals("PUPA")) { handleAdmin(s, in); return; }
+        String addr = addrKey(s.getInetAddress());
+        boolean keyed = false;
+        if (start.equals("PUPK")) {
+            if (!proveKey(s, in, addr)) return;
+            keyed = true;
+            got = 0;
+            while (got < 4) { int n = in.read(hello, got, 4 - got); if (n < 0) return; got += n; }
+            start = new String(hello, 0, 4, StandardCharsets.US_ASCII);
+        }
+        noteUse(addr, keyed);
+        synchronized (lock) { (keyed ? keyedSockets : plainSockets).add(s); }
+        if (privateOnly && !keyed) {
+            OutputStream o = s.getOutputStream();
+            o.write(new byte[]{NO, NO_PRIVATE});
+            o.flush();
+            return;
+        }
+        if (start.equals("PUPL")) { handleLine(s, in); return; }
         while (got < HELLO_LEN) { int n = in.read(hello, got, HELLO_LEN - got); if (n < 0) return; got += n; }
         for (int i = 0; i < MAGIC.length; i++) if (hello[i] != MAGIC[i]) return;
         String token = hex(hello, 7, TOKEN_LEN);
@@ -898,6 +921,158 @@ public final class PupRelay {
         return b;
     }
 
+    // ================================================================= the relay key and private mode (2.7)
+    //
+    // Every relay has a key (16 characters, in relay-key.txt next to it, or shown by PupRelay.exe). Phones that know it
+    // prove it at the start of each connection; the key itself never crosses the network:
+    //   phone → relay: "PUPKEY01"
+    //   relay → phone: 'C' | challenge(16)        or 'X' NO_WRONG_KEY (too many wrong tries from there this hour)
+    //   phone → relay: HMAC(key, "PUPKEY1" | challenge), first 16 bytes
+    //   relay → phone: 'K' (then the usual protocol follows on the same connection)   or 'X' NO_WRONG_KEY
+    // A private relay serves only phones that proved the key (others get 'X' NO_PRIVATE); an open one serves everyone,
+    // as before 2.7. Phones learn the key from the owner's phone (remote control hands it over, sealed), from their
+    // partners (inside the encrypted sync) and from invites, so turning private on needs no typing on most phones.
+    // The plain page, invite links, app updates and remote control stay open (see handle()).
+
+    public static final byte[] KEY_MAGIC = "PUPKEY01".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] RELAY_KEY_LABEL = "PUPRELAYKEY1".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] KEY_PROOF_LABEL = "PUPKEY1".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] KEY_WRAP_LABEL = "PUPKEYWRAP1".getBytes(StandardCharsets.US_ASCII);
+    public int maxWrongKeysPerAddress = 20; // per address (or IPv6 /64), per hour
+    private volatile byte[] relayKey;       // null: no key (then nobody can prove one, and private mode can't be on)
+    private volatile String relayKeyCode;   // the code it's made from, handed to the owner's phone sealed
+    /** Only phones that proved the key may use the relay. */
+    public volatile boolean privateOnly;
+    private volatile File keyFile;          // where the code and the private setting are kept (null: not kept)
+    private final Map<String, Integer> wrongKeysFrom = new HashMap<>(); // guarded by lock, cleared hourly with adminHour
+    private final java.util.Set<Socket> plainSockets = new java.util.HashSet<>(), keyedSockets = new java.util.HashSet<>(); // open connections without / with the key, guarded by lock
+    private final Map<String, Long> keyedSeen = new HashMap<>(), plainSeen = new HashMap<>(); // addr → last seen, guarded by lock
+
+    /** The key both sides make from a (normalized) relay key code. */
+    public static byte[] relayKeyOf(String normalizedCode) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            md.update(RELAY_KEY_LABEL);
+            return md.digest(normalizedCode.getBytes(StandardCharsets.US_ASCII));
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
+    /** Sets the relay's key ("ABCD-EFGH-…"; dashes and case don't matter). */
+    public PupRelay relayKeyCode(String code) {
+        String c = normalizeAdminCode(code);
+        if (c == null) throw new IllegalArgumentException("not a relay key");
+        relayKeyCode = c;
+        relayKey = relayKeyOf(c);
+        return this;
+    }
+
+    /** The key as people see it ("ABCD-EFGH-JKLM-NPQR"), or "" without one. */
+    public String relayKeyCode() {
+        String c = relayKeyCode;
+        return c == null ? "" : c.substring(0, 4) + "-" + c.substring(4, 8) + "-" + c.substring(8, 12) + "-" + c.substring(12);
+    }
+
+    /**
+     * Reads the relay key and the private setting from this file, or makes a new key (open) there; keeps changes to the
+     * setting there too.
+     */
+    public PupRelay keyFile(File f) throws IOException {
+        String code = null;
+        boolean priv = false;
+        if (f.isFile()) {
+            for (String l : java.nio.file.Files.readAllLines(f.toPath(), StandardCharsets.US_ASCII)) {
+                String t = l.trim();
+                if (code == null && normalizeAdminCode(t) != null) code = t;
+                else if (t.toLowerCase(java.util.Locale.ROOT).startsWith("private:")) priv = t.toLowerCase(java.util.Locale.ROOT).contains("yes");
+            }
+        }
+        boolean fresh = code == null;
+        if (fresh) code = newAdminCode(new SecureRandom());
+        relayKeyCode(code);
+        privateOnly = priv;
+        keyFile = f;
+        if (fresh) saveKeyFile();
+        return this;
+    }
+
+    private synchronized void saveKeyFile() throws IOException {
+        File f = keyFile;
+        if (f == null) return;
+        String text = relayKeyCode() + "\r\nprivate: " + (privateOnly ? "yes" : "no") + "\r\n\r\n"
+                + "The key of this Pup Tracker relay. Phones that know it can use the relay even when it's private (only phones\r\n"
+                + "with the key). Phones learn it by themselves from the relay owner's phone and from their partners; to add it\r\n"
+                + "by hand, type the relay address as  address#KEY  (for example 203.0.113.7:48400#ABCD-EFGH-JKLM-NPQR).\r\n"
+                + "\"private: yes\" lets only phones with the key in. Change it from the app (Run this relay yourself?) or here,\r\n"
+                + "then restart the relay. Delete this file and restart the relay for a new key (phones then need the new one).\r\n";
+        java.io.File tmp = new File(f.getPath() + ".tmp");
+        java.nio.file.Files.write(tmp.toPath(), text.getBytes(StandardCharsets.US_ASCII));
+        java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /** Turns private mode on or off (kept in the key file). False when there's no key to be private with. */
+    public boolean setPrivate(boolean on) {
+        if (on && relayKey == null) return false;
+        privateOnly = on;
+        if (on) { // phones already connected without the key go too (those with it come straight back, proving it)
+            List<Socket> drop;
+            synchronized (lock) { drop = new ArrayList<>(plainSockets); }
+            for (Socket x : drop) closeQuietly(x);
+        }
+        try { saveKeyFile(); } catch (IOException e) { log("Couldn't save the private setting: " + e.getMessage()); }
+        log(on ? "Private: only phones with the relay key may use it now." : "Open: any Pup Tracker phone may use it now.");
+        return true;
+    }
+
+    /** The "PUPKEY01" step: true when the phone proved the key (and was told 'K'). */
+    private boolean proveKey(Socket s, InputStream in, String addr) throws IOException {
+        byte[] rest = new byte[KEY_MAGIC.length - 4];
+        new java.io.DataInputStream(in).readFully(rest);
+        for (int i = 4; i < KEY_MAGIC.length; i++) if (rest[i - 4] != KEY_MAGIC[i]) return false;
+        OutputStream out = s.getOutputStream();
+        byte[] key = relayKey;
+        boolean locked;
+        synchronized (lock) {
+            long hour = System.currentTimeMillis() / 3_600_000;
+            if (hour != adminHour) { adminHour = hour; adminFails = 0; adminFailsFrom.clear(); wrongKeysFrom.clear(); }
+            locked = wrongKeysFrom.getOrDefault(addr, 0) >= maxWrongKeysPerAddress;
+        }
+        if (key == null || locked) { out.write(new byte[]{NO, NO_WRONG_KEY}); out.flush(); return false; }
+        byte[] challenge = new byte[16];
+        random.nextBytes(challenge);
+        out.write(concat(new byte[]{'C'}, challenge));
+        out.flush();
+        byte[] proof = new byte[16];
+        new java.io.DataInputStream(in).readFully(proof);
+        if (!java.security.MessageDigest.isEqual(proof, java.util.Arrays.copyOf(hmac(key, KEY_PROOF_LABEL, challenge), 16))) {
+            synchronized (lock) { wrongKeysFrom.merge(addr, 1, Integer::sum); }
+            vlog("wrong relay key from " + masked(addr));
+            out.write(new byte[]{NO, NO_WRONG_KEY});
+            out.flush();
+            return false;
+        }
+        out.write('K');
+        out.flush();
+        return true;
+    }
+
+    /** Who used the relay with and without the key (by network, last day), so the owner knows when private is safe. */
+    private void noteUse(String addr, boolean keyed) {
+        long now = System.currentTimeMillis();
+        synchronized (lock) {
+            Map<String, Long> m = keyed ? keyedSeen : plainSeen;
+            if (m.size() > 5000) m.clear();
+            m.put(addr, now);
+        }
+    }
+
+    /** Open connections right now: {with the key, without it} (for PupRelay.exe's window). */
+    public int[] keyedAndPlainNow() { synchronized (lock) { return new int[]{keyedSockets.size(), plainSockets.size()}; } }
+
+    private int seenSince(Map<String, Long> m, long since) { // call under lock
+        m.values().removeIf(t -> t < since);
+        return m.size();
+    }
+
     // ================================================================= remote control by the relay's owner (2.6.1)
     //
     // Whoever runs the relay can check on it and restart it from their phone. They type the relay's remote-control
@@ -912,7 +1087,7 @@ public final class PupRelay {
     // relay → phone: 'O' | length(2) | JSON | HMAC(key, "PUPADMOK1" | challenge | command | JSON)
     //                or 'X' reason (ADMIN_WRONG, ADMIN_CANT, ADMIN_UNKNOWN)
 
-    public static final String VERSION = "2.6.1";
+    public static final String VERSION = "2.7.0";
     public static final byte[] ADMIN_MAGIC = "PUPADMN1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_KEY_LABEL = "PUPADMINKEY1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_ASK_LABEL = "PUPADMIN1".getBytes(StandardCharsets.US_ASCII);
@@ -1001,7 +1176,7 @@ public final class PupRelay {
         if (key == null) { out.write(new byte[]{NO, ADMIN_OFF}); out.flush(); return; }
         synchronized (lock) {
             long hour = System.currentTimeMillis() / 3_600_000;
-            if (hour != adminHour) { adminHour = hour; adminFails = 0; adminFailsFrom.clear(); }
+            if (hour != adminHour) { adminHour = hour; adminFails = 0; adminFailsFrom.clear(); wrongKeysFrom.clear(); }
             if (adminFails >= maxAdminFailsPerHour || adminFailsFrom.getOrDefault(addr, 0) >= maxAdminFailsPerAddress) {
                 out.write(new byte[]{NO, ADMIN_LOCKED}); out.flush(); return;
             }
@@ -1021,8 +1196,11 @@ public final class PupRelay {
         }
         String json;
         Runnable restart = null;
-        if (command[0] == 's') json = statusJson();
-        else if (command[0] == 'r') {
+        if (command[0] == 's') json = statusJson(key, challenge);
+        else if (command[0] == 'p' || command[0] == 'o') { // 2.7: private on / open
+            if (!setPrivate(command[0] == 'p')) { out.write(new byte[]{NO, ADMIN_CANT}); out.flush(); return; }
+            json = statusJson(key, challenge);
+        } else if (command[0] == 'r') {
             restart = restartAction;
             if (restart == null) { out.write(new byte[]{NO, ADMIN_CANT}); out.flush(); return; }
             json = "{\"restarting\":true}";
@@ -1032,7 +1210,7 @@ public final class PupRelay {
         out.write(body);
         out.write(hmac(key, ADMIN_OK_LABEL, challenge, command, body));
         out.flush();
-        log("remote control: " + (restart != null ? "restart" : "status") + " asked from " + masked(addr));
+        log("remote control: " + (restart != null ? "restart" : command[0] == 'p' ? "private" : command[0] == 'o' ? "open" : "status") + " asked from " + masked(addr));
         if (restart != null) {
             final Runnable r = restart;
             Thread t = new Thread(() -> { try { Thread.sleep(500); } catch (InterruptedException ignored) { } r.run(); }, "relay-restart");
@@ -1041,9 +1219,22 @@ public final class PupRelay {
     }
 
     /** What the owner's phone shows: version, how long it's been running, phones on it, letters waiting. */
-    String statusJson() {
-        int lineCount, kept, inboxCount; long keptB;
-        synchronized (lock) { lineCount = lines.size(); kept = this.kept.size(); keptB = keptBytes; inboxCount = inboxes.size(); }
+    String statusJson(byte[] adminKey, byte[] challenge) {
+        int lineCount, kept, inboxCount, keyedPlaces, plainPlaces, keyedNow, plainNow; long keptB;
+        long day = System.currentTimeMillis() - 24 * 3_600_000L;
+        synchronized (lock) {
+            lineCount = lines.size(); kept = this.kept.size(); keptB = keptBytes; inboxCount = inboxes.size();
+            keyedPlaces = seenSince(keyedSeen, day); plainPlaces = seenSince(plainSeen, day);
+            keyedNow = keyedSockets.size(); plainNow = plainSockets.size();
+        }
+        // The relay key, sealed for the owner's phone: XOR with an HMAC of this answer's challenge (2.7).
+        String sealedKey = "";
+        String code = relayKeyCode;
+        if (code != null && adminKey != null) {
+            byte[] c = code.getBytes(StandardCharsets.US_ASCII), pad = hmac(adminKey, KEY_WRAP_LABEL, challenge);
+            for (int i = 0; i < c.length; i++) c[i] ^= pad[i];
+            sealedKey = hex(c, 0, c.length);
+        }
         String update = "";
         File dir = updatesDir;
         if (dir != null) {
@@ -1055,7 +1246,9 @@ public final class PupRelay {
         }
         return "{\"version\":\"" + VERSION + "\",\"upMs\":" + (System.currentTimeMillis() - startedAt) + ",\"lines\":" + lineCount
                 + ",\"connections\":" + open.get() + ",\"joins\":" + matches.get() + ",\"kept\":" + kept + ",\"keptBytes\":" + keptB
-                + ",\"inboxes\":" + inboxCount + ",\"canRestart\":" + (restartAction != null) + ",\"update\":\"" + update + "\"}";
+                + ",\"inboxes\":" + inboxCount + ",\"canRestart\":" + (restartAction != null) + ",\"update\":\"" + update + "\""
+                + ",\"private\":" + privateOnly + ",\"keyedPlaces\":" + keyedPlaces + ",\"plainPlaces\":" + plainPlaces + ",\"keyedNow\":" + keyedNow + ",\"plainNow\":" + plainNow
+                + ",\"key\":\"" + sealedKey + "\"}";
     }
 
     /**
@@ -1227,7 +1420,7 @@ public final class PupRelay {
         File data = new File("mailbox");
         File updates = new File("updates");
         boolean verbose = false;
-        File logFile = null, adminFile = null, restartWith = null;
+        File logFile = null, adminFile = null, restartWith = null, keyFile = null;
         for (int i = 0; i < args.length; i++) {
             if ("--port".equals(args[i]) && i + 1 < args.length) port = Integer.parseInt(args[++i]);
             else if ("--data".equals(args[i]) && i + 1 < args.length) data = new File(args[++i]);
@@ -1236,9 +1429,10 @@ public final class PupRelay {
             else if ("--log".equals(args[i]) && i + 1 < args.length) logFile = new File(args[++i]);
             else if ("--admin".equals(args[i]) && i + 1 < args.length) adminFile = new File(args[++i]);
             else if ("--restart-with".equals(args[i]) && i + 1 < args.length) restartWith = new File(args[++i]);
+            else if ("--key".equals(args[i]) && i + 1 < args.length) keyFile = new File(args[++i]);
             else {
                 System.err.println("Usage: java PupRelay.java [--port " + DEFAULT_PORT + "] [--data mailbox-folder] [--updates updates-folder] [--verbose]"
-                        + " [--log relay.log] [--admin admin-code.txt] [--restart-with start-relay.ps1]");
+                        + " [--log relay.log] [--admin admin-code.txt] [--key relay-key.txt] [--restart-with start-relay.ps1]");
                 System.exit(2);
             }
         }
@@ -1252,6 +1446,11 @@ public final class PupRelay {
         r.verbose = verbose;
         r.keepIn(data);
         r.serveUpdatesFrom(updates);
+        if (keyFile != null) {
+            r.keyFile(keyFile);
+            r.log((r.privateOnly ? "Private: only phones with the relay key may use it." : "Open to any Pup Tracker phone.")
+                    + " The relay key is in " + keyFile.getAbsolutePath());
+        }
         if (adminFile != null) {
             r.adminCode(adminCodeFile(adminFile));
             r.log("Remote control is on: the code is in " + adminFile.getAbsolutePath());

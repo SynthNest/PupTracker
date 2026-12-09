@@ -399,6 +399,16 @@ yourself?** lets you check on it and restart it from your phone. Type the code f
 `start-relay.ps1`) once. The code never crosses the network (challenge and answer, signed both ways), wrong guesses lock
 remote control for the hour, and the only commands are "status" and "restart". See `relay/README.md`.
 
+### Private relay (2.7)
+Every relay now has a **relay key**. Make it private (tap **Make it private** under Run this relay yourself?, or tick
+**Private** in PupRelay.exe) and only phones that know the key can use it at all: everyone else is turned away before
+anything else happens. Nobody has to type the key: the owner's phone gets it from the relay (sealed with the
+remote-control code), and partners' phones get it from each other, inside the encrypted sync or a sealed letter through
+the relay. To let someone in by hand, share the address with the key (`203.0.113.7:48400#ABCD-EFGH-JKLM-NPQR`); it goes
+into the relay address box like any address. Like the remote-control code, the key never crosses the network (each
+connection answers a fresh challenge). App updates and invite links keep working for everyone, so an old phone can
+always update. The relay shows how many phones use it with and without the key, so you know when it's safe to switch.
+
 ## Requirements and limitations
 - Android 6.0 (API 23) or newer, with an up-to-date **Android System WebView** (Chrome 80 or newer recommended). If the WebView is too old, the app shows a message asking you to update it.
 - Reminders arrive at the exact minute where Android allows it. On Android 14 and newer, that needs **Alarms & reminders** to be allowed for the app; Settings in the app shows a button for it. Without it, reminders can be a minute or two late.
