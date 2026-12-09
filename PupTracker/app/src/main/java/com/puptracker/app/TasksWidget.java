@@ -86,6 +86,7 @@ public class TasksWidget extends AppWidgetProvider {
             for (int i = 0; i < tasks.length(); i++) {
                 JSONObject t = tasks.optJSONObject(i);
                 if (t == null || finishing.contains(t.optString("id"))) continue;
+                if (t.optLong("opens", 0) > now) continue; // a repeating task's next copy waits for its day (2.10.1)
                 if (row >= ROWS) { left++; continue; }
                 String tid = t.optString("id");
                 v.setViewVisibility(ROW[row], View.VISIBLE);

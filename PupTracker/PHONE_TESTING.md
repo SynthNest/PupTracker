@@ -112,7 +112,7 @@ Tick each one; note anything odd (screenshot plus what you tapped).
 **Proof (photos and a voice recording)**
 - [ ] On the owner's phone, add a task with "Proof to hand in": 2 photos and a voice recording.
 - [ ] On the pup's phone the task has a 📸 button instead of a tick box. Its reminder has only Snooze, no Done.
-- [ ] 📸 → **Take a photo** opens the camera; the photo appears in the hand-in. **Choose a photo** opens the photo picker. Nothing new appears in the phone's gallery.
+- [ ] 📸 → **Take a photo** opens the camera; the photo appears in the hand-in. There's no **Choose a photo** (2.10.1: live photos only). Nothing new appears in the phone's gallery.
 - [ ] **Record** asks for the microphone the first time, shows a timer, and **Stop** gives a recording you can play back. **Hand in** stays greyed out until everything asked for is there.
 - [ ] After **Hand in**, the task shows "Waiting for …" and **Take back**. The owner's phone chimes and shows **📸 Handed in** at the top of Tasks.
 - [ ] With the owner's app closed and Live notifications on, the owner gets a notification instead, and the photos are already there when they open it.
@@ -363,6 +363,13 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       "running for 0 min", and a check-in from your partner still arrives afterwards.
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
+
+## 4t. Repeats wait for their day, live proof photos (2.10.1)
+- [ ] Tick a daily task: the toast says "the next one opens tomorrow", and tomorrow's copy shows 🔒 "Opens tomorrow"
+      with no checkbox. After midnight it can be ticked (the Up next widget shows it within about 30 minutes).
+- [ ] A weekly task (say Saturdays): after ticking it, the next one opens on Sunday and can be done any day that week.
+- [ ] Tick a daily task a few days late: today's copy can still be done today.
+- [ ] Proof task → 📸: only **Take a photo**; it opens the camera.
 
 ## 4s. Pack leaderboard (2.10)
 - [ ] Dom with two subs (Dom leads both): make a group, both join. 🏆 in the group → Leaderboard on. Each sub gets
