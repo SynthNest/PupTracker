@@ -19,6 +19,10 @@
     <string name="live_on_title">Live notifications are on</string>
     <string name="live_connected">Connected</string>
     <string name="live_out_of_sync">Out of sync</string>
+    <string name="live_gps_on">📍 GPS on</string>
+    <string name="live_gps_live">📍 GPS: Live</string>
+    <string name="loc_watched_title">📍 %1$s is looking at your location</string>
+    <string name="loc_watched_text">You can switch sharing off any time in More → Tracker.</string>
     <string name="pair_wait_title">Pairing with your partner</string>
     <string name="pair_wait_text">Pup Tracker stays awake until their phone joins (up to 15 minutes). Tap to open.</string>
     <string name="live_generic">Something new from %1$s</string>

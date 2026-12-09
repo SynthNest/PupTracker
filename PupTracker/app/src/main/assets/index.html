@@ -12,6 +12,7 @@
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="topbar">
     <div class="brand"><span class="paw" aria-hidden="true">🐾</span><div><strong>PUP TRACKER</strong><small>Shared routines • positive reinforcement</small></div></div>
+    <button type="button" class="gps-pill" id="gps-pill" hidden>📍 GPS on</button>
     <button type="button" class="status-pill" id="status-pill"><i aria-hidden="true"></i> <span id="status-text">ON THIS DEVICE</span></button>
   </header>
 
@@ -186,6 +187,21 @@
     </section>
 
     <!-- PROGRESS -->
+    <!-- TRACKER (2.11): location sharing, only under an agreement and each person's own switch -->
+    <section id="tracker" class="view" role="region" aria-labelledby="tab-tracker" hidden>
+      <div class="section-head"><div><p class="eyebrow">ONLY WITH CONSENT</p><h2>📍 Tracker</h2></div></div>
+      <div id="tracker-list"></div>
+      <div class="panel note"><h3>How it works</h3>
+        <p>Nothing is shared until you both make a location-sharing agreement <em>and</em> each of you switches on sharing
+          your own location here. You can switch yours off any time, and that's always okay.</p>
+        <p>When someone looks for you, your phone says so (a notification, and "📍 GPS: Live" at the top) and sends where
+          it is every few seconds while they look. Then it stops. Nothing is kept: no history, only the latest spot, and
+          that's forgotten after a few minutes.</p>
+        <p>Locations go straight between your phones (or through your own relay, which can't read them). The spot opens
+          in Google Maps on the phone of the person looking, so Google sees it there.</p>
+      </div>
+    </section>
+
     <section id="history" class="view" role="region" aria-labelledby="tab-history" hidden>
       <div class="section-head"><div><p class="eyebrow">A LITTLE PROGRESS</p><h2 id="progress-title">Progress snapshot</h2></div></div>
       <div class="stats-grid">
@@ -420,6 +436,7 @@
   </nav>
   <div class="more-menu" id="more-menu" hidden>
     <button class="more-item" id="tab-history" data-tab="history"><span aria-hidden="true">📊</span> Progress</button>
+    <button class="more-item" id="tab-tracker" data-tab="tracker"><span aria-hidden="true">📍</span> Tracker</button>
     <button class="more-item" id="tab-profile" data-tab="profile"><span aria-hidden="true">🐾</span> Profile</button>
     <button class="more-item" id="tab-settings" data-tab="settings"><span aria-hidden="true">⚙️</span> Settings</button>
   </div>
@@ -621,6 +638,7 @@
         <option value="limit">Hard limit (never)</option>
         <option value="soft-limit">Soft limit (only after talking first)</option>
         <option value="aftercare">Aftercare and care needs</option>
+        <option value="location">Location sharing (both agree)</option>
       </select>
       <p class="muted tiny" id="agreement-kind-hint"></p>
       <label for="agreement-title">Short name</label>

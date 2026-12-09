@@ -36,6 +36,9 @@ final class SyncHub implements LanSync.Listener {
         else if (WidgetRunner.running()) WidgetRunner.sendEvent(type, data); // a widget tap's page without a screen
     }
 
+    /** A partner's phone asks where this phone is (2.11): only answered if this person shares with them. */
+    @Override public String onLocationAsk(String peer, String json) { return LocationShare.ask(app, peer, json); }
+
     @Override public String mergeFromPartner(String peer, String payloadJson) throws Exception {
         MainActivity a = MainActivity.resumedActivity();
         if (a != null) {

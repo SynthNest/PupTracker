@@ -112,6 +112,8 @@ public class SyncProtocolTest {
         final AtomicInteger fresh = new AtomicInteger();
         @Override public void onFresh() { fresh.incrementAndGet(); }
         @Override public String onAddresses(String info) { return "mine:" + info; }
+        volatile String locationAnswer; // null: this phone refuses (an older phone, or not sharing)
+        @Override public String onLocation(String json) { return locationAnswer == null ? null : locationAnswer + json; }
     }
 
     private interface Client<T> { T run(Socket s) throws Exception; }
@@ -227,6 +229,23 @@ public class SyncProtocolTest {
         assertArrayEquals(photo, got);
         assertNull("a file the partner doesn't have comes back empty",
                 exchange(host, s -> SyncProtocol.fetchMedia(s.getInputStream(), s.getOutputStream(), host.key, "au-abcdefgh1234", random)));
+    }
+
+    @Test public void locationIsAskedAndAnsweredWithTheSharedKeyOnly() throws Exception {
+        TestHost host = new TestHost();
+        host.key = SyncCrypto.randomBytes(random, 32);
+        host.locationAnswer = "where:";
+        assertEquals("where:{\"ask\":1}", exchange(host, s -> SyncProtocol.location(s.getInputStream(), s.getOutputStream(), host.key, "{\"ask\":1}", random)));
+        byte[] other = SyncCrypto.randomBytes(random, 32);
+        try {
+            exchange(host, s -> SyncProtocol.location(s.getInputStream(), s.getOutputStream(), other, "{\"ask\":1}", random));
+            fail("someone without the pairing key gets no answer");
+        } catch (Exception expected) { }
+        host.locationAnswer = null;
+        try {
+            exchange(host, s -> SyncProtocol.location(s.getInputStream(), s.getOutputStream(), host.key, "{\"ask\":1}", random));
+            fail("a phone that doesn't answer closes the connection");
+        } catch (Exception expected) { }
     }
 
     @Test public void mediaNeedsTheKeyAndAProperId() throws Exception {

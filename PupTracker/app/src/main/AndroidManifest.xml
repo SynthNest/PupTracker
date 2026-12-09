@@ -25,6 +25,11 @@
          Asked only when they tap Record. Photos use the camera app or the photo picker, so no
          camera or storage permission is needed. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <!-- Location sharing (2.11): only with partners this person chose, under an agreement both made. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/>
+    <uses-feature android:name="android.hardware.location.gps" android:required="false"/>
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <!-- App updates from the relay computer (2.5.12). Android still asks the person before every install. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>

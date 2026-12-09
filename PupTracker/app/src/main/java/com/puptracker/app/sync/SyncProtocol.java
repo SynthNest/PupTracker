@@ -50,6 +50,9 @@ public final class SyncProtocol {
     public static final byte TYPE_INVITE = 'J';
     /** Starts a fresh session key for the rest of the connection (2.8, see above). */
     public static final byte TYPE_FRESH = 'E';
+    /** Location sharing (2.11): a small JSON question ("where are you?") answered at once. Older phones refuse it. */
+    public static final byte TYPE_LOCATION = 'L';
+    public static final int MAX_LOCATION_JSON = 4096;
     private static final byte[] FRESH_LABEL = "PUPFRESH1".getBytes(StandardCharsets.US_ASCII);
     public static final int MAX_FRAME = 16 * 1024 * 1024;
 
@@ -73,6 +76,8 @@ public final class SyncProtocol {
         String onSync(String payloadJson) throws Exception;
         /** The partner asks for a proof photo or recording: its bytes, or null when we don't have it. */
         byte[] onMedia(String id);
+        /** The partner asks where this phone is (2.11): the answer JSON, or null to refuse. */
+        default String onLocation(String json) { return null; }
         /** A knock frame arrived instead of a request: true if it is valid and an internet session should follow. */
         default boolean onKnock(byte[] frame) { return false; }
         /** An invite knock arrived instead of a request: true if it is valid and a remote pairing should follow. */
@@ -95,6 +100,7 @@ public final class SyncProtocol {
         @Override public String onPaired(byte[] key, String clientInfoJson) throws Exception { throw new ProtocolException("not pairing"); }
         @Override public String onSync(String payloadJson) throws Exception { return h.onSync(payloadJson); }
         @Override public byte[] onMedia(String id) { return h.onMedia(id); }
+        @Override public String onLocation(String json) { return h.onLocation(json); }
         @Override public String onAddresses(String info) throws Exception { return h.onAddresses(info); }
     }
 
@@ -215,6 +221,12 @@ public final class SyncProtocol {
             writeFrame(out, typed(type, SyncCrypto.encrypt(key, myPub, replyAad(type, nonce), random)));
             host.onFresh();
             return new Served(false, new SessionKeyHost(host, session));
+        } else if (type == TYPE_LOCATION) {
+            byte[][] opened = open(host, blob, requestAad(type, nonce));
+            if (opened[1].length > MAX_LOCATION_JSON) throw new ProtocolException("too big");
+            String answer = host.onLocation(new String(opened[1], StandardCharsets.UTF_8));
+            if (answer == null) throw new ProtocolException("no location");
+            writeFrame(out, typed(type, SyncCrypto.encrypt(opened[0], answer.getBytes(StandardCharsets.UTF_8), replyAad(type, nonce), random)));
         } else if (type == TYPE_KNOCK) {
             if (host.onKnock(req)) return new Served(true, null);
             throw new ProtocolException("bad knock");
@@ -312,6 +324,14 @@ public final class SyncProtocol {
         byte[] blob = SyncCrypto.encrypt(key, myInfo.getBytes(StandardCharsets.UTF_8), requestAad(TYPE_ADDR, nonce), random);
         writeFrame(out, typed(TYPE_ADDR, blob));
         return new String(readReply(in, TYPE_ADDR, key, nonce), StandardCharsets.UTF_8);
+    }
+
+    /** Ask the partner's phone where it is (2.11). Returns its answer JSON. */
+    public static String location(InputStream in, OutputStream out, byte[] key, String json, SecureRandom random) throws IOException, GeneralSecurityException {
+        byte[] nonce = readHello(in);
+        byte[] blob = SyncCrypto.encrypt(key, json.getBytes(StandardCharsets.UTF_8), requestAad(TYPE_LOCATION, nonce), random);
+        writeFrame(out, typed(TYPE_LOCATION, blob));
+        return new String(readReply(in, TYPE_LOCATION, key, nonce), StandardCharsets.UTF_8);
     }
 
     /** Ask the partner for one proof file. Returns its bytes, or null when the partner doesn't have it. */

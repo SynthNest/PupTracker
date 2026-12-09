@@ -563,3 +563,14 @@ button.status-pill.paused{color:var(--gold)}
 .chip-yellow{display:inline-block;white-space:nowrap;font-size:10px;padding:1px 6px;border-radius:99px;background:#4a4220;color:#f5d97a}
 .yellow-panel{border-color:#6b5a33}
 .yellow-item .task-actions{gap:8px;flex-wrap:wrap}
+
+/* Location sharing (2.11) */
+.gps-pill{margin-left:auto;font-size:10px;color:#f5d97a;background:transparent;border:1px solid #6b5a33;border-radius:99px;padding:6px 10px;letter-spacing:.06em;white-space:nowrap;cursor:pointer}
+.gps-pill.live{color:#ffd1f0;border-color:#c06aa8;background:#4a2440;animation:gpsPulse 1.6s ease-in-out infinite}
+@keyframes gpsPulse{50%{box-shadow:0 0 0 4px rgba(230,164,239,.18)}}
+@media (prefers-reduced-motion:reduce){.gps-pill.live{animation:none}}
+.loc-card h3{display:flex;align-items:center;gap:8px}
+.loc-switch{display:flex;align-items:center;gap:10px;font-weight:600;margin:4px 0}
+.loc-switch input{width:22px;height:22px;accent-color:var(--pink,#e6a4ef)}
+.loc-look{margin-top:10px;padding:10px 12px;border-radius:14px;background:#2a1f33;border:1px solid #4a3a5a}
+.loc-now{color:#ffd1f0}

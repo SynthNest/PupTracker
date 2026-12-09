@@ -91,8 +91,10 @@
   const REACTIONS = ["❤️", "😂", "😮", "😢", "👍", "🔥", "🥺", "🐾"];
   // rule and consequence need both people's agreement; the others belong to the person who sets them.
   // "selfclick": what one self-click costs the pup (0–50 points), agreed by both.
-  const AGREEMENT_KINDS = ["rule", "consequence", "deduction", "selfclick", "missed", "limit", "soft-limit", "aftercare"];
-  const SHARED_KINDS = ["rule", "consequence", "deduction", "selfclick", "missed"];
+  const AGREEMENT_KINDS = ["rule", "consequence", "deduction", "selfclick", "missed", "limit", "soft-limit", "aftercare", "location"];
+  const SHARED_KINDS = ["rule", "consequence", "deduction", "selfclick", "missed", "location"];
+  /** Kinds a phone before 2.11 doesn't know: sent apart (agreementsMore), so such a phone doesn't refuse the whole sync. */
+  const NEWER_KINDS = ["location"];
   // What a pup can ask the owner for. The owner approves or declines each request.
   const REQUEST_KINDS = ["reward", "permission", "task", "attention"];
   const REQUEST_STATUS = ["pending", "approved", "declined", "withdrawn"];
@@ -305,7 +307,7 @@
       notificationPrivacy: "generic",
       paused: false, pausedAt: 0,
       roleNames: "organizer", checkinReminder: false, checkinTime: "20:00",
-      live: false, bgCheck: true, activityKeep: "forever", notesKeep: "forever", widgetNames: true, clockManual: false
+      live: false, bgCheck: true, activityKeep: "forever", notesKeep: "forever", widgetNames: true, clockManual: false, shareLocation: false
     };
   }
 
@@ -394,7 +396,32 @@
 
   function touchMember(state, now) {
     state.members = state.members || {};
-    state.members[state.deviceId] = memberFromProfile(state.profile, state.settings, now);
+    // Sharing my location needs the agreement too: when it ends (or its wording changes), my switch goes off, and it
+    // only comes on again when I switch it on myself (2.11).
+    if (state.settings.shareLocation && !locationAgreement(state, now)) state.settings.shareLocation = false;
+    state.members[state.deviceId] = { ...memberFromProfile(state.profile, state.settings, now), locShare: state.settings.shareLocation === true };
+  }
+
+  // ------------------------------------------------------------ location sharing (2.11)
+  /** The location-sharing agreement, if both have agreed to its current wording. */
+  function locationAgreement(state, now) {
+    if (!state.partner) return null;
+    return (state.agreements || []).filter((a) => !a.deleted && a.kind === "location" && agreementStatus(state, a, now).active)
+      .sort((x, y) => y.updatedAt - x.updatedAt)[0] || null;
+  }
+  /** Whether `who` shares their location in this relationship: the agreement, and their own switch. */
+  function sharesLocation(state, who, now) {
+    if (!locationAgreement(state, now)) return false;
+    if (who === state.deviceId) return state.settings.shareLocation === true;
+    return !!(state.members && state.members[who] && state.members[who].locShare);
+  }
+  /** Switch my own sharing on or off. On needs the agreement; off always works. */
+  function setShareLocation(state, on, ctx) {
+    if (on && !locationAgreement(state, ctx.now)) return { ok: false, reason: "First make a location-sharing agreement and both agree to it (Agreements)." };
+    state.settings.shareLocation = !!on;
+    touchMember(state, ctx.now);
+    addActivity(state, { at: ctx.now, by: ctx.by, type: on ? "location-on" : "location-off", ref: "", text: "" });
+    return { ok: true };
   }
 
   // ------------------------------------------------------------ roles (owner / pup)
@@ -3365,7 +3392,7 @@
     const out = { ...d };
     const bool = (k) => { if (s[k] !== undefined) { if (typeof s[k] !== "boolean") fail(errors, `${path}.${k}`, "must be true/false"); else out[k] = s[k]; } };
     const pick = (k, list) => { if (s[k] !== undefined) { if (!list.includes(s[k])) fail(errors, `${path}.${k}`, "unsupported value"); else out[k] = s[k]; } };
-    bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder"); bool("live"); bool("countdown"); bool("bgCheck"); bool("widgetNames"); bool("clockManual");
+    bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder"); bool("live"); bool("countdown"); bool("bgCheck"); bool("widgetNames"); bool("clockManual"); bool("shareLocation");
     pick("sound", SOUNDS); pick("notificationPrivacy", PRIVACY); pick("roleNames", Object.keys(ROLE_NAMES));
     pick("activityKeep", Object.keys(ACTIVITY_KEEP));
     pick("notesKeep", Object.keys(ACTIVITY_KEEP));
@@ -3621,6 +3648,7 @@
         photo: validPhoto(v.photo) ? v.photo : "",
         paused: v.paused === true,
         clockManual: v.clockManual === true,
+        locShare: v.locShare === true,
         updatedAt: Number.isFinite(v.updatedAt) ? v.updatedAt : 0
       };
     }
@@ -3763,7 +3791,9 @@
       data: {
         tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity, members: state.members,
         // Private check-ins never leave this phone.
-        checkins: (state.checkins || []).filter((c) => !c.private), notes: state.notes || [], agreements: state.agreements || [],
+        checkins: (state.checkins || []).filter((c) => !c.private), notes: state.notes || [],
+        agreements: (state.agreements || []).filter((a) => !NEWER_KINDS.includes(a.kind)),
+        agreementsMore: (state.agreements || []).filter((a) => NEWER_KINDS.includes(a.kind)),
         consequences: state.consequences || [], requests: state.requests || [], submissions: state.submissions || [],
         routines: state.routines || [], goals: state.goals || [], letters: state.letters || [], reviewPlan: state.reviewPlan || defaultReviewPlan(),
         reactions: state.reactions || [], chatStates: state.chatStates || [], chats: state.chats || []
@@ -3913,7 +3943,10 @@
     if (!isObj(p) || p.format !== SYNC_FORMAT || p.schemaVersion !== SCHEMA_VERSION || typeof p.from !== "string" || !ID_RE.test(p.from)) {
       return { ok: false, errors: ["Not a Pup Tracker sync message."] };
     }
-    const v = validateData({ ...p.data, settings: undefined, profile: undefined });
+    // Agreements of kinds newer than 2.10 come apart (agreementsMore); kinds this version doesn't know are left out.
+    const more = Array.isArray(p.data && p.data.agreementsMore) ? p.data.agreementsMore.filter((a) => isObj(a) && AGREEMENT_KINDS.includes(a.kind)) : [];
+    const agreements = Array.isArray(p.data && p.data.agreements) ? p.data.agreements.concat(more) : p.data && p.data.agreements;
+    const v = validateData({ ...p.data, agreements, agreementsMore: undefined, settings: undefined, profile: undefined });
     if (!v.ok) return v;
     return { ok: true, errors: [], from: p.from, data: { ...v.data, members: cleanMembers(p.data.members, p.from) || {} } };
   }
@@ -4000,7 +4033,7 @@
     validateData, migrateV1, parseBackup, serializeBackup, applyData, loadState, serializeState,
     BOOK_FORMAT, BOOK_BACKUP_FORMAT, MAX_PARTNERS, relKey, newBook, bookStates, serializeBook, loadBook, addRel, removeRel, shareProfile, serializeBookBackup,
     syncPayload, mergeShared, validateSyncPayload, applyMerge, applyNativeActions,
-    yellowBoard, decideYellow, canDecideYellow, yellowStatus,
+    yellowBoard, decideYellow, canDecideYellow, yellowStatus, locationAgreement, sharesLocation, setShareLocation, NEWER_KINDS,
     STREAK_BONUS, validateRoutineInput, saveRoutine, deleteRoutine, findRoutine, syncRoutineTasks, routineStreak, processRoutines, routineBoard, routinePerson, daysOff,
     REVIEW_MONTHS, defaultReviewPlan, setReviewPlan, lastReviewed, agreementsToReview, nextReviewAt, keepAgreement,
     validateGoalInput, saveGoal, deleteGoal, findGoal, goalFinished, canMarkGoal, markStage, undoStage,

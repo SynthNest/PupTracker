@@ -46,7 +46,8 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
   method is missing). `PupApp.onNative(type, data)` receives events from Java. State is in localStorage.
 - `app/src/main/assets/index.html`, `styles.css`: one page, dark purple/pink puppy look (keep it).
 - `app/src/main/java/com/puptracker/app/`:
-  - `MainActivity` (`Bridge`, every method checks `trusted()`); `SyncHub` (one `LanSync`).
+  - `MainActivity` (`Bridge`, every method checks `trusted()`); `SyncHub` (one `LanSync`); `LocationShare` (2.11:
+    answers location questions only for partners this person shares with; GPS only while someone looks).
   - `sync/`: `LanSync` (pairing, Wi-Fi sync, internet punch, relay lines, mailbox), `RelayLink`/`RelayLine`, `RelayAdmin` (owner remote control), `RelayKey` (private relays, 2.7), `RelayTransport` + `WsSocket` (relay as
     secure web traffic, 2.8), `UdpLink`,
     `RemotePair`, `RemoteLink`, `SyncCrypto`, `SyncProtocol`, `Mailbox`.

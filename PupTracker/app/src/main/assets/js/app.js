@@ -221,8 +221,213 @@
     persist();
     pushReminders();
     pushSnapshot();
+    tellLocationShares();
     if (dirty.size) queueAutoSync();
   }
+
+  // ------------------------------------------------------------ location sharing: the Tracker (2.11)
+
+  let sharesTold = null;
+  /** Tell the Android side who this person shares their location with: it answers only them. */
+  function tellLocationShares() {
+    const now = Date.now();
+    const ids = allRels().filter((st) => st.partner && C.sharesLocation(st, st.deviceId, now)).map((st) => st.partner.deviceId).sort();
+    const s = JSON.stringify(ids);
+    if (s === sharesTold) return;
+    sharesTold = s;
+    callNative("setLocationShares", s);
+  }
+  function locState() { return nativeJson("locationState") || { permission: "none", on: true, status: "", watching: [] }; }
+  let gpsLive = false;
+  /** "📍 GPS on" while sharing with anyone, "📍 GPS: Live" while someone is looking. */
+  function renderGpsPill() {
+    const now = Date.now();
+    const on = allRels().some((st) => st.partner && C.sharesLocation(st, st.deviceId, now));
+    $("#gps-pill").hidden = !on;
+    $("#gps-pill").textContent = gpsLive ? "📍 GPS: Live" : "📍 GPS on";
+    $("#gps-pill").classList.toggle("live", gpsLive);
+    $("#gps-pill").setAttribute("aria-label", gpsLive ? "Someone is looking at your location now. Open the Tracker." : "You share your location. Open the Tracker.");
+  }
+  $("#gps-pill").addEventListener("click", () => selectTab("tracker", false, true));
+
+  /** Looking for someone: peer → { since, asked, fix: {lat,lng,acc,gps,at}, note, opened }. Memory only, never saved. */
+  const looks = new Map();
+  let lookTimer = null;
+  const LOOK_EVERY_MS = 10000, LOOK_FOR_MS = 15 * 60000;
+
+  function startLooking(peer) {
+    const st = book.rels[peer];
+    if (!st || !C.sharesLocation(st, peer, Date.now())) return;
+    looks.set(peer, { since: Date.now(), asked: 0, fix: null, note: `Asking ${partnerNameOf(st)}'s phone…`, opened: false });
+    askNow(peer);
+    scheduleLooks();
+    renderTracker();
+  }
+  function stopLooking(peer) {
+    if (peer) looks.delete(peer); else looks.clear();
+    if (!looks.size) { clearTimeout(lookTimer); lookTimer = null; }
+    if (currentTab === "tracker") renderTracker();
+  }
+  function askNow(peer) {
+    const st = book.rels[peer], l = looks.get(peer);
+    if (!st || !l) return;
+    if (!C.sharesLocation(st, peer, Date.now())) { looks.delete(peer); return; }
+    l.asked = Date.now();
+    const ok = callNative("askLocation", peer, JSON.stringify({ ask: 1, name: st.profile.name || "Your partner" }));
+    if (ok === undefined) l.note = "Finding someone only works in the app on a phone.";
+  }
+  function scheduleLooks() {
+    clearTimeout(lookTimer);
+    if (!looks.size || document.hidden) return;
+    lookTimer = setTimeout(() => {
+      for (const [peer, l] of looks) {
+        if (Date.now() - l.since > LOOK_FOR_MS) { looks.delete(peer); continue; } // a look ends by itself
+        askNow(peer);
+      }
+      if (currentTab === "tracker") renderTracker();
+      scheduleLooks();
+    }, LOOK_EVERY_MS);
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && looks.size) { for (const p of looks.keys()) askNow(p); scheduleLooks(); } else clearTimeout(lookTimer); });
+
+  /** A partner's phone answered (or couldn't be reached). */
+  function onLocationAnswer(peer, json) {
+    const l = looks.get(peer), st = book.rels[peer];
+    if (!l || !st) return;
+    let a = {};
+    try { a = JSON.parse(json) || {}; } catch (e) { a = {}; }
+    const name = partnerNameOf(st);
+    const f = a.fix;
+    if (f && Number.isFinite(f.lat) && Number.isFinite(f.lng) && Math.abs(f.lat) <= 90 && Math.abs(f.lng) <= 180) {
+      const at = Date.now() - Math.max(0, Number(f.age) || 0) * 1000;
+      if (!l.fix || at >= l.fix.at) l.fix = { lat: f.lat, lng: f.lng, acc: Number(f.acc) || -1, gps: !!f.gps, at };
+    }
+    l.note = a.off ? `${name} has switched sharing off.`
+      : a.noperm ? `${name}'s phone won't let Pup Tracker read where it is right now (location permission). With the app closed, it needs "Allow all the time".`
+      : a.gpsoff ? `Location is switched off on ${name}'s phone.`
+      : a.away ? `Can't reach ${name}'s phone right now. It needs to be online, with Pup Tracker open or Live notifications on.`
+      : a.wait && !l.fix ? `${name}'s phone is finding its GPS position…`
+      : a.wait ? `Getting a fresher spot…` : "";
+    if (a.off) looks.delete(peer);
+    // The first spot opens in Google Maps by itself; after that, the button shows the newest.
+    if (l.fix && !l.opened && currentTab === "tracker" && !document.hidden) { l.opened = true; openSpot(peer); }
+    if (currentTab === "tracker") renderTracker();
+  }
+  function openSpot(peer) {
+    const l = looks.get(peer), st = book.rels[peer];
+    if (!l || !l.fix || !st) return;
+    const ok = callNative("openMap", l.fix.lat, l.fix.lng, partnerNameOf(st));
+    if (ok === false) toast("No maps app on this phone to show it in.");
+  }
+  function agoText(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    return s < 10 ? "just now" : s < 60 ? `${s} s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : "over an hour ago";
+  }
+
+  function renderTracker() {
+    const box = $("#tracker-list");
+    if (!box) return;
+    const now = Date.now(), ls = locState();
+    const watching = new Set(ls.watching || []);
+    const rels = allRels().filter((st) => st.partner);
+    if (!rels.length) { box.innerHTML = `<div class="empty">📍 Pair with someone first. Then you can agree to share where you are.</div>`; return; }
+    const permNote = ls.permission === "none" ? "Pup Tracker doesn't have location permission yet: switching sharing on asks for it."
+      : ls.permission === "foreground" && ls.askAlways ? `Your phone only answers while Pup Tracker is open. <button type="button" class="link-button" data-loc-always>Allow all the time</button> so it can answer when it's closed.`
+      : "";
+    box.innerHTML = rels.map((st) => withRel(st, () => {
+      const peer = st.partner.deviceId, name = partnerNameOf(st);
+      const agreed = !!C.locationAgreement(st, now);
+      const mine = C.sharesLocation(st, st.deviceId, now), theirs = C.sharesLocation(st, peer, now);
+      const pending = !agreed && (st.agreements || []).some((a) => !a.deleted && a.kind === "location");
+      const l = looks.get(peer);
+      let body;
+      if (!agreed) {
+        body = `<p class="muted">${pending ? `A location-sharing agreement with ${esc(name)} is waiting for one of you to agree (Agreements).` : `No location-sharing agreement with ${esc(name)} yet. Both of you have to agree first.`}</p>
+          <div class="task-actions"><button type="button" class="task-action" data-loc-agree="${esc(peer)}">📜 ${pending ? "Open Agreements" : "Make one"}</button></div>`;
+      } else {
+        const fix = l && l.fix;
+        const look = l ? `<div class="loc-look">
+            <p>${fix ? `<strong>📍 Spot ${esc(agoText(now - fix.at))}</strong> · ${fix.acc > 0 ? `±${fix.acc} m` : "accuracy unknown"}${fix.gps ? "" : " · approximate"}` : ""}${l.note ? `${fix ? "<br>" : ""}<span class="muted tiny">${esc(l.note)}</span>` : ""}</p>
+            <div class="task-actions">${fix ? `<button type="button" class="task-action accent" data-loc-map="${esc(peer)}">🗺️ Open in Google Maps</button>` : ""}<button type="button" class="task-action" data-loc-stop="${esc(peer)}">Stop looking</button></div>
+          </div>` : "";
+        body = `<label class="loc-switch"><input type="checkbox" data-loc-share="${esc(peer)}"${mine ? " checked" : ""}> <span>Share my location with ${esc(name)}</span></label>
+          <p class="muted tiny">${mine ? `${esc(name)} can find you while they look, and you're told each time.` : "Off: your phone tells nobody where it is."}${watching.has(peer) ? ` <strong class="loc-now">👀 ${esc(name)} is looking now.</strong>` : ""}</p>
+          ${mine && permNote ? `<p class="muted tiny">${permNote}</p>` : ""}
+          ${theirs ? (l ? look : `<div class="task-actions"><button type="button" class="task-action accent" data-loc-find="${esc(peer)}">📍 Find ${esc(name)}</button></div>`)
+            : `<p class="muted tiny">${esc(name)} isn't sharing their location with you.</p>`}`;
+      }
+      return tagRel(`<div class="panel card loc-card"><div class="card-head"><h3>${miniAvatar(peer)} ${esc(name)}</h3></div>${body}</div>`);
+    })).join("");
+  }
+
+  $("#tracker-list").addEventListener("change", async (e) => {
+    const box = e.target.closest("[data-loc-share]");
+    if (!box) return;
+    const st = book.rels[box.dataset.locShare];
+    if (!st) return;
+    if (!box.checked) {
+      C.setShareLocation(st, false, { now: Date.now(), by: st.deviceId });
+      save(); renderAll(); toast("Location sharing off");
+      return;
+    }
+    box.checked = false;
+    const ls = locState();
+    if (ls.permission === "none") {
+      if (!await ask("Allow location?", `So ${partnerNameOf(st)} can find you, Pup Tracker needs to read where your phone is. It only does that while someone you share with is looking, and tells you each time. Android asks next.`, "Continue")) return;
+      locAfterPermission = st.partner.deviceId;
+      callNative("requestLocationPermission", "while");
+      return;
+    }
+    turnSharingOn(st);
+  });
+  let locAfterPermission = "", locWantAlways = false;
+  async function turnSharingOn(st) {
+    state = st;
+    const r = C.setShareLocation(st, true, { now: Date.now(), by: st.deviceId });
+    if (!r.ok) { toast(r.reason); return; }
+    save(); renderAll();
+    const ls = locState();
+    if (!ls.on) toast("Location is switched off on this phone. Switch it on in Android settings so it can answer.");
+    else toast(`Sharing with ${partnerNameOf(st)} 📍`);
+    if (ls.permission === "foreground" && ls.askAlways && await ask("Answer with the app closed too?", `So ${partnerNameOf(st)} can find you while Pup Tracker is closed, choose "Allow all the time" on the next screen. You can skip this: then your phone only answers while the app is open.`, "Continue")) {
+      locWantAlways = true;
+      callNative("requestLocationPermission", "always");
+    }
+  }
+  function onLocationPermission(state_) {
+    const peer = locAfterPermission;
+    locAfterPermission = "";
+    if (locWantAlways) {
+      locWantAlways = false;
+      // Android may not ask again (asked before): its page for the app has it, under Permissions → Location.
+      if (state_ === "foreground") { toast('Choose Permissions → Location → "Allow all the time"'); callNative("openAppSettings"); }
+    }
+    if (currentTab === "tracker") renderTracker();
+    if (!peer) return;
+    const st = book.rels[peer];
+    if (state_ === "none") { toast("Without location permission your phone can't share where it is."); return; }
+    if (st) turnSharingOn(st);
+  }
+
+  $("#tracker-list").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-loc-find],[data-loc-stop],[data-loc-map],[data-loc-agree],[data-loc-always]");
+    if (!b) return;
+    if (b.dataset.locFind) startLooking(b.dataset.locFind);
+    else if (b.dataset.locStop) stopLooking(b.dataset.locStop);
+    else if (b.dataset.locMap) openSpot(b.dataset.locMap);
+    else if (b.dataset.locAgree) {
+      const st = book.rels[b.dataset.locAgree];
+      selectTab("agreements", false, true);
+      if (st && !(st.agreements || []).some((a) => !a.deleted && a.kind === "location")) {
+        openAgreementDialog(null);
+        $("#agreement-kind").value = "location"; syncKindHint();
+        if (!$("#agreement-title").value) $("#agreement-title").value = "Sharing where we are";
+      }
+    } else if (b.hasAttribute("data-loc-always")) {
+      locWantAlways = true;
+      callNative("requestLocationPermission", "always");
+    }
+  });
 
   // ------------------------------------------------------------ live notifications (see LiveService)
 
@@ -1059,7 +1264,7 @@
   }
 
   const ACTIVITY_VERBS = {
-    "task-added": "added", "task-missed": "missed", "task-forgiven": "forgave the missed task", "task-still-due": "said this is still due:", "task-can-wait": "said this can wait:", "task-edited": "updated", "task-deleted": "removed", "task-completed": "completed",
+    "task-added": "added", "task-missed": "missed", "task-forgiven": "forgave the missed task", "task-still-due": "said this is still due:", "task-can-wait": "said this can wait:", "location-on": "started sharing their location", "location-off": "stopped sharing their location", "task-edited": "updated", "task-deleted": "removed", "task-completed": "completed",
     "task-reopened": "reopened", "reward-added": "added the reward", "reward-edited": "updated the reward",
     "reward-deleted": "removed the reward", "reward-redeemed": "enjoyed", "paused": "paused participation",
     "resumed": "resumed participation", "clicked": "clicked", "self-click": "clicked themselves", "paired": "paired with", "unpaired": "unlinked from",
@@ -1178,6 +1383,7 @@
     $("#focus-note").hidden = !f;
     if (f) { $("#focus-text").textContent = `Showing only ${partnerNameOf(f)}'s things.`; $("#focus-note").style.setProperty("--pc", personColor(f.partner.deviceId)); }
     renderHeader(); renderRequests(); renderTasks(); renderRewards(); renderConnect(); renderAgreements(); renderProgress(); renderTogether();
+    tellLocationShares(); renderGpsPill(); if (currentTab === "tracker") renderTracker();
     renderNavBadges();
     if ($("#chat-dialog").open) renderChat(false);
   }
@@ -1185,7 +1391,7 @@
   // ------------------------------------------------------------ tabs (WAI-ARIA tabs pattern)
 
   // Bottom bar: Tasks, Rewards, Check-in, Agreements, and More (Progress, Profile, Settings).
-  const MORE_TABS = { history: ["📊", "Progress"], profile: ["🐾", "Profile"], settings: ["⚙️", "Settings"] };
+  const MORE_TABS = { history: ["📊", "Progress"], tracker: ["📍", "Tracker"], profile: ["🐾", "Profile"], settings: ["⚙️", "Settings"] };
   function selectTab(id, focus, scroll) {
     currentTab = id;
     $$("[data-tab]").forEach((t) => {
@@ -1207,6 +1413,7 @@
     if (id === "connect") renderLetters();
     if (id === "agreements") renderReviewPlan();
     if (id === "history") fitActivityList();
+    if (id === "tracker") renderTracker(); else stopLooking();
   }
   function openMore() { $("#more-menu").hidden = false; $("#tab-more").setAttribute("aria-expanded", "true"); const f = $("#more-menu .more-item"); if (f) f.focus(); }
   function closeMore() { $("#more-menu").hidden = true; $("#tab-more").setAttribute("aria-expanded", "false"); }
@@ -2236,7 +2443,8 @@
     consequence: { title: "Agreed consequences", hint: "Something you both agree, in advance, can follow a broken rule. Only usable when both of you agree to it. The person receiving it can always decline." },
     limit: { title: "Hard limits", hint: "A firm no. It applies straight away, and only you can change or remove it." },
     "soft-limit": { title: "Soft limits", hint: "Only after talking it through first. Only you can change or remove it." },
-    aftercare: { title: "Aftercare and care needs", hint: "What helps you feel safe and cared for. Only you can change or remove it." }
+    aftercare: { title: "Aftercare and care needs", hint: "What helps you feel safe and cared for. Only you can change or remove it." },
+    location: { title: "Location sharing", hint: "Lets you find each other, only while one of you looks (More → Tracker). Agreeing shares nothing yet: each of you switches on sharing your own location, and can switch it off any time. Switching it off is always okay and never earns a consequence. Either of you can withdraw." }
   };
   let editingAgreementId = null;
 
@@ -4653,8 +4861,20 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
       case "focus":
         checkCopiedInvite();
         break;
+      case "location":
+        onLocationAnswer(String(data.peer || ""), String(data.json || "{}"));
+        break;
+      case "locationWatched":
+        gpsLive = data.status === "live";
+        renderGpsPill();
+        if (currentTab === "tracker") renderTracker();
+        break;
+      case "locationPermission":
+        onLocationPermission(String(data.state || "none"));
+        break;
       case "resume":
         checkClock();
+        gpsLive = locState().status === "live";
         takeInbox(); setTimeout(takeShared, 300);
         applyPendingActions(); applyWidgetActions(); takeOpenRequest(); checkMissed(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync(true); fetchProofMedia(false);
         resumeUpdates(); setTimeout(autoCheckUpdates, 3000);
@@ -4805,6 +5025,7 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
   takeOpenRequest();
   checkMissed();
   checkClock();
+  gpsLive = locState().status === "live";
   renderAll();
   save({ noSync: true });
   pruneProofMedia();
