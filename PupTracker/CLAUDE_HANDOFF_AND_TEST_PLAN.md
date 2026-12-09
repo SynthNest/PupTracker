@@ -2258,3 +2258,13 @@ showed only after the other phone opened the chat; with A's app in the backgroun
 "💬 Message from Nebula" and tapping it opened that chat; ＋ click + 3 points arrived as 🔔 +3 pts; Unsend removed it on
 B. Not verified on phones: group chats (need three phones; covered by the Node tests), the hub being woken with its
 app closed, Samsung's shade.
+
+## 57. v2.9.1 chat list and message sheet stay on screen (2026-12-09)
+**Owner's report (Samsung screenshots):** a long last message pushed the chat row past the Messages card, and the
+message options sheet sat off to the right. Cause: the row's one-line preview made the grid track (min-width auto)
+as wide as the whole text, so the page became wider than the screen, and the modal sheet was centred in that wider
+page. Fix (styles.css): `.chat-list` uses `minmax(0,1fr)` and its items `min-width:0`, names ellipsize too; the
+reaction row is an 8-column grid that shrinks (font `clamp`), the sheet is `min(100% - 24px, 400px)`; `main` has
+`overflow-x:clip` so nothing on a page can widen it again. **Verified:** emulator API 33 with font scale 1.3 and a
+long message: preview ends in "…" inside the card, page width = screen width, the sheet is centred with all 8
+reactions. Node 103, JVM 134, lint 0.
