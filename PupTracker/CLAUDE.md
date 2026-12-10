@@ -26,8 +26,9 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
   any tool.** After emulator/adb work, look at and remove these C: leftovers (only adb's auto-made files are there):
   `%USERPROFILE%\.android` (adbkey, adbkey.pub), `%USERPROFILE%\.emulator_console_auth_token`,
   `%LOCALAPPDATA%\Temp\hsperfdata_<user>`, `%USERPROFILE%\.gradle`.
-- **The real relay** (port 48400, `F:\PupTracker\relay`) must never be stopped or restarted by you; the owner does it
-  (`stop-relay.ps1` then `start-relay.ps1`) after relay code changes. Test relays run on **48401** only. No relay
+- **The real relay** (port 48400) is PupRelay.exe since 2026-12-09 (where: `CLAUDE.local.md`). It updates itself from
+  GitHub releases; never stop or restart it yourself unless the owner asks (they close it from its tray icon, or it
+  restarts itself after an update). Test relays run on **48401** only. No relay
   auto-start, no firewall/router changes, never approve UAC prompts, never accept terms for the owner.
 - **Never commit the home IP addresses** listed in `CLAUDE.local.md`; run the check there before every commit.
 - **Never commit signing secrets**: `keystore.properties`, `*.keystore`, `*.jks` are gitignored.
@@ -83,6 +84,7 @@ running it.
 3. `powershell -ExecutionPolicy Bypass -File publish-update.ps1 -Notes "What's new" -NoGitHub`: builds the signed
    release, checks the signer matches `relay\updates\signing-cert.txt` and the versionCode went up, writes the APK and
    `latest.json`, copies to `dist\PupTracker-<version>.apk`. The owner's relay serves it at once.
+   Add `-UpdatesDir` with the real relay's `data\updates` folder (see `CLAUDE.local.md`), or it won't serve them.
 4. Verify `latest.json` via `curl http://127.0.0.1:48400/pup-update/latest.json`, commit and push.
 5. `powershell -ExecutionPolicy Bypass -File publish-update.ps1 -GitHubOnly -Notes "What's new" [-RelayNotes "..."]`:
    builds PupRelay (exe zip + update jar), signs `relay-latest.txt` with `F:\PupTracker-keys\relay-update.key`, and
@@ -106,7 +108,8 @@ GitHub source (2.13): the app also reads `releases/latest/download/latest.json` 
 "Also look on GitHub", on by default) with exactly the same checks. Relay self-updates need `relay-latest.txt` signed
 with the relay update key (Ed25519; public half `PupRelay.UPDATE_KEY`). Losing that key means relays can't be updated
 any more (a new key needs a new PupRelay download for everyone); never commit it. Test a relay update only on 48401 with
-`-Dpuprelay.updateBase=http://127.0.0.1:PORT/` in a test copy's `app\PupRelay.cfg` (see handoff §64).
+`-Dpuprelay.updateBase=http://127.0.0.1:PORT/` in a test copy's `app\PupRelay.cfg` (see handoff §64). Always test the
+exe the way people start it too: double-click / no options (2.9.0 crashed only then).
 
 ## Emulator testing
 - Start tools only from PowerShell after `. F:\Tools\env.ps1`. AVDs: `PupTest33` (emulator-5554, "Pup", phone A),
@@ -137,7 +140,7 @@ any more (a new key needs a new PupRelay download for everyone); never commit it
 - Bash one-liners with apostrophes inside single-quoted scripts break; use the Edit tool for prose edits.
 - The old relay answers unknown paths with its plain page (HTTP 200), so app code must validate responses.
 - Release builds can't be inspected with `js.sh`/`run-as`; drive them through the UI.
-- The real relay runs as a single source file (`java PupRelay.java`), so relay code must stay inside PupRelay.java:
+- Relays may still run as a single source file (`java PupRelay.java`, start-relay.ps1), so relay code must stay inside PupRelay.java:
   `WsSocket` is a nested class there and a separate file in the app; `WebRelayTest` keeps the two identical.
 - The app's JVM tests compile relay code against android.jar: JDK-only APIs (e.g.
   `SSLSocketFactory.createSocket(Socket, InputStream, boolean)`) must be called by reflection on the public class.

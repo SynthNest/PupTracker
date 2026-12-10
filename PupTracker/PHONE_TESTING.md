@@ -369,7 +369,7 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       (or on mobile data without a relay): it still finds the newest version (from GitHub).
 - [ ] Untick it and check again with the relay off: "Couldn't reach the relay computer or GitHub". Tick it again.
 - [ ] Install an update that came from GitHub: Android asks as usual; on Samsung, Auto Blocker steps as before.
-- [ ] PupRelay.exe (2.9.0 or newer) on a Windows PC: the window shows "Relay 2.9.0 · Up to date (checked …)" a few minutes
+- [ ] PupRelay.exe (2.9.1 or newer) on a Windows PC: the window shows "Relay 2.9.1 · Up to date (checked …)" a few minutes
       after it starts. When a newer relay is published, within 8 hours (or right after a phone with the new app opens
       it) the relay log says "Downloaded relay …" then "Restarting into relay …", and phones reconnect by themselves.
 - [ ] Untick **Keep the relay up to date by itself**: the window says a newer relay is out but doesn't install it.
@@ -501,7 +501,7 @@ Both phones on 2.7.0, remote-control code saved on the owner's phone (4k).
 
 ## 4b. PupRelay.exe (Windows relay with a setup window)
 Try this on a Windows computer that isn't already running the relay (or stop it first: `stop-relay.ps1`).
-- [ ] Unzip `PupRelay-2.9.0-windows.zip` (from the GitHub release) into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).
+- [ ] Unzip `PupRelay-2.9.1-windows.zip` (from the GitHub release) into Documents, double-click PupRelay.exe (More info → Run anyway if Windows asks).
 - [ ] Click **Set it up for me**, then Yes on the Windows prompt. Firewall shows ✓ Allowed.
 - [ ] Router: ✓ forwarded, or "Couldn't find automatic setup" → **Do it myself…** shows this computer's address and the
       router's page. If the router didn't say the public address, type it in the box and click **Use it**.

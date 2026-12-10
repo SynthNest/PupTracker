@@ -31,12 +31,13 @@ public final class Launcher {
         System.setProperty("puprelay.launcher", String.valueOf(VERSION));
         File data = null;
         for (int i = 0; i + 1 < args.length; i++) if ("--data".equals(args[i])) data = new File(args[i + 1]);
-        if (data == null) data = RelayApp.defaultDataDir();
-        File app = new File(data, "app");
-        try {
+        File app = null;
+        try { // anything at all goes wrong here: the built-in relay still starts
+            if (data == null) data = RelayApp.defaultDataDir();
+            app = new File(data, "app");
             if (runUpdate(app, args)) return;
-        } catch (Throwable t) { // anything at all: the built-in relay still starts
-            note(app, "couldn't start an update: " + t);
+        } catch (Throwable t) {
+            if (app != null) note(app, "couldn't start an update: " + t);
         }
         RelayApp.main(args);
     }

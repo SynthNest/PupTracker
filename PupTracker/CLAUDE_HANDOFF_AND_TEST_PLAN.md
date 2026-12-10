@@ -2554,3 +2554,15 @@ Windows PowerShell's pipe into `git credential fill` garbles the first line, so 
 - Emulator B (API 33) with a 2.13 build labelled 54 and the relay blocked inside the emulator (iptables): found 2.13.0
   `from: github`, downloaded, Android asked, Update → real release 2.13.0 installed, app opened with its data intact.
   Restored afterwards (debug 2.13.0, blocks removed, unroot).
+
+**Relay 2.9.1 and the owner's relay on PupRelay.exe (2026-12-09).** With the owner's go-ahead the script relay was
+stopped and PupRelay.exe installed on F: with the old relay's `relay-key.txt`, `admin-code.txt`, `mailbox\` and
+`updates\` copied into its `data` folder (same file names). Started with no options it died at once without a
+message: `RelayApp.writable()` called `File.createTempFile("w", …)`, and Java needs a 3+ character prefix, so the
+IllegalArgumentException escaped (only IOException was caught). This was older than 2.13 but every test passed
+`--data`, which skips that check. Fixed in relay 2.9.1 (prefix "pup-write-test", RuntimeException caught, and
+`Launcher` now wraps finding the data folder too). The GitHub release's 2.9.0 jar and zip were replaced by 2.9.1 and
+`relay-latest.txt` re-signed; the zip downloaded from GitHub then started fine with no `--data`. The owner ran setup:
+firewall rule added (their UAC yes), router UPnP not found (fine: the manual Xfinity forward exists), start with
+Windows on, keep awake on, auto-update on, open relay (as before). 4 phones connected; port 48400 reachable on the
+public IPv4; its first update check said up to date. `stop-relay.ps1` now says when PupRelay.exe holds the port.
