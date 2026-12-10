@@ -303,10 +303,15 @@ button.proof-thumb{padding:0;width:100%;min-height:0;display:block;font:inherit;
 .routine-list{display:grid;gap:12px}
 .routine{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px;display:grid;gap:10px}
 .routine.complete{border-color:#4f8a6a}
-.routine-head{display:flex;align-items:center;gap:10px}
+.routine-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px;cursor:pointer}
+.routine-tools{display:flex;align-items:center;gap:8px;margin-left:auto}
+.routine-fold{flex:none;width:32px;height:36px;padding:0;border-radius:10px;background:transparent;border:0;color:var(--muted);font-size:18px}
+.routine-fold::before{content:"▾";display:inline-block;transition:transform .15s}
+.routine.folded .routine-fold::before{transform:rotate(-90deg)}
+.routine.folded{gap:0}
 .routine-emoji{font-size:26px;line-height:1}
-.routine-name{flex:1;min-width:0}
-.routine-name strong{overflow-wrap:anywhere}
+.routine-name{flex:1 1 9em;min-width:0}
+.routine-name strong{overflow-wrap:break-word}
 .streak-chip{white-space:nowrap;font-weight:700;font-size:14px;padding:3px 9px;border-radius:99px;background:#3a2a1f;color:var(--gold)}
 .routine-done{margin:0;color:var(--mint);font-weight:600}
 .routine .task-list{gap:8px}

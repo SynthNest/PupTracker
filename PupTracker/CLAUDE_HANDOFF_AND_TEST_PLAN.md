@@ -2769,3 +2769,19 @@ showed it. Tapping the gift notification opened A's Rewards at Saved rewards.
 Note: early in the run A rejected all of B's syncs ("data this version can't read") because B's own device id had
 changed: an earlier test today injected a task without `seriesId`, so B's saved data failed to load and the app made a
 fresh start (old data kept aside, as designed). Restored B's id and name; not a 2.14 problem.
+
+## 74. v2.14.1 Folding routines, scrolling open tasks (2026-12-10)
+**Asked:** a scroll bar for tasks someone has to do, and for routines; routines collapsible so a long one (the owner's
+5-step Morning Routine) takes less space. (Also asked: does a click make the clicker sound with the app open? Yes:
+`announceIncoming` plays one click per click (max 10), buzzes and toasts; not if Sound is off or the click is over 2
+minutes old; no system notification while open.)
+**Done:** `.scroll-box` on `#task-list`, `#routine-list` and each overseen person's list (`renderOversee`); this
+reverses 2.13.8's choice to leave open tasks and routines page-scrolled. Routines fold: tapping the head (not Edit or
+the streak chip) or the ▾ button (`.routine-fold`, aria-expanded) toggles; stored per phone in localStorage
+`pup_routine_folds` as `<rel>:<routineId>` → "c" (folded until opened) or "o:<YYYY-MM-DD>" (opened that day; max 200
+keys). A routine all done today folds by itself unless opened today. Folded shows the head only; its meta gets
+"✨ n/n today". The head now wraps: streak, Edit and ▾ sit in `.routine-tools` and move to a second line when the name
+needs the room (on a large-font emulator the name had broken as "Mornin g").
+**Tests:** Node 126, JVM 149, lint 0 (UI only, no rule changes).
+**Emulator (API 33, PupTest33):** folded and unfolded by tap; folding survived an app restart; ticking both steps
+folded it with "✨ 2/2 today"; test ticks undone, fold setting cleared.
