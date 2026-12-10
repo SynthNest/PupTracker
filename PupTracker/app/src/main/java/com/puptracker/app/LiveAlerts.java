@@ -340,6 +340,11 @@ final class LiveAlerts {
             case "goal-new": return R.string.live_generic_goal_new;
             case "agreement-answer": return "no".equals(status) ? R.string.live_generic_withdrew : R.string.live_generic_agreed;
             case "pause": return "off".equals(status) ? R.string.live_generic_resumed : R.string.live_generic_paused;
+            // 2.14: saved rewards
+            case "ticket-used": return R.string.live_generic_ticket_used;
+            case "ticket-returned": return R.string.live_generic_ticket_returned;
+            case "ticket-gift": return R.string.live_generic_ticket_gift;
+            case "ticket-saved": return R.string.live_generic_ticket_saved;
             default: break;
         }
         if (id.startsWith("n:")) return R.string.live_generic_note;

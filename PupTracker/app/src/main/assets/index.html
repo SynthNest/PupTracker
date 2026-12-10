@@ -112,6 +112,11 @@
     <section id="rewards" class="view" role="region" aria-labelledby="tab-rewards" hidden>
       <div class="section-head"><div><p class="eyebrow">POSITIVE REINFORCEMENT</p><h2>Reward shelf</h2></div><button class="primary" id="add-reward-open">＋ Add reward</button></div>
       <p class="balance-line" id="balance-line">You have <strong id="reward-balance">0</strong> points to spend.</p>
+      <div class="panel card" id="ticket-panel" hidden>
+        <div class="card-head"><h3>🎟️ Saved rewards</h3><button class="secondary small" id="gift-open">🎁 Gift one</button></div>
+        <p class="muted tiny" id="ticket-hint">Rewards saved for later wait here until they're used.</p>
+        <div class="ticket-list scroll-box" id="ticket-list"></div>
+      </div>
       <div class="reward-grid" id="reward-grid"></div>
       <h3 class="subhead">Treats enjoyed</h3>
       <ul class="plain-list scroll-box" id="redeem-history"></ul>
@@ -724,6 +729,7 @@
       <div id="request-reward-row" hidden>
         <label for="request-reward">Reward</label>
         <select id="request-reward" aria-describedby="err-request"></select>
+        <label class="check"><input type="checkbox" id="request-later"> 🎟️ Save it for later: it waits in Saved rewards until I use it</label>
       </div>
       <label for="request-text" id="request-text-label">Your request</label>
       <textarea id="request-text" maxlength="200" aria-describedby="err-request"></textarea>
@@ -816,11 +822,37 @@
     </form>
   </dialog>
 
+  <!-- Gift a reward (2.14): a saved reward for the partner that costs them nothing -->
+  <dialog id="gift-dialog" aria-labelledby="gift-dialog-title">
+    <form method="dialog" id="gift-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">A LITTLE SURPRISE</p><h2 id="gift-dialog-title">Gift a reward</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <p class="muted tiny" id="gift-lead">It goes to their Saved rewards, free, and they use it when they like.</p>
+      <label for="gift-reward">Reward</label>
+      <select id="gift-reward"></select>
+      <div id="gift-title-row">
+        <label for="gift-title">What is it?</label>
+        <input id="gift-title" maxlength="40" placeholder="e.g. Pick the next concert" aria-describedby="err-gift">
+      </div>
+      <label for="gift-note">A note (optional)</label>
+      <textarea id="gift-note" maxlength="200" placeholder="e.g. Because you were so good this week"></textarea>
+      <label for="gift-useby">Use by (optional)</label>
+      <input type="date" id="gift-useby" aria-describedby="err-gift">
+      <p class="field-error" id="err-gift" role="alert"></p>
+      <div class="dialog-actions"><span class="spacer"></span><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="gift-send">🎁 Give it</button></div>
+    </form>
+  </dialog>
+
   <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
     <form method="dialog">
       <h2 id="confirm-title">Are you sure?</h2>
       <p id="confirm-message" class="muted"></p>
-      <div class="dialog-actions"><button type="button" class="secondary" value="cancel" id="confirm-cancel">Cancel</button><button type="button" class="primary" id="confirm-ok">OK</button></div>
+      <div id="confirm-useby-row" hidden>
+        <label for="confirm-useby">Use by (optional)</label>
+        <input type="date" id="confirm-useby" aria-describedby="err-confirm-useby">
+        <p class="muted tiny">If it isn't used by then, it expires and any points come back.</p>
+        <p class="field-error" id="err-confirm-useby" role="alert"></p>
+      </div>
+      <div class="dialog-actions"><button type="button" class="secondary" value="cancel" id="confirm-cancel">Cancel</button><button type="button" class="secondary" id="confirm-extra" hidden>Extra</button><button type="button" class="primary" id="confirm-ok">OK</button></div>
     </form>
   </dialog>
 

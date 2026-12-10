@@ -2733,3 +2733,39 @@ check-ins 300 (was 20), missed 200 (30), redeem history 200 (20).
 **Emulator (API 33, PupTest33b):** 14 check-ins → the list stopped at 529 of 988 px and scrolled with a visible bar; a
 ticked task in Completed had no Edit; the keep select is there. Test data removed (waited 15 s before stopping, so
 localStorage was written: in §71 a removal was lost by stopping the emulator 2 s after it).
+
+## 73. v2.14.0 Saved rewards (tickets), gifts, use-by (2026-12-10)
+**Asked:** a reward approved now but used later ("pick the next concert, when I choose"), sitting where the holder
+sees it until they redeem it. Owner approved the proposal and the extras (use-by date with a reminder, "Gift a reward").
+**Model:** a new synced list `tickets` (limit 300). Record: `id, kind (saved|gift), rewardId, title, emoji, note, cost,
+holder, giver, requestId, at, expiresAt, status (saved|used|returned|expired), usedAt, updatedAt, updatedBy, deleted`.
+- Paying: the charge is ledger `l-tk-<ticketId>` (type redeem, for the holder) when the ticket is made: on the owner's
+  approval of a `later` request (ticket id `tk-<requestId>`, no `l-rq-` charge) or on an equal-mode "Save for later".
+  Gifts cost 0. Refunds (hand back, expiry, withdrawn request) are `l-tkr-<ticketId>` by the holder; the owner's phone
+  accepts a pup's positive entry only if it's a `tkr` refund matching an `l-tk-` charge of the same points
+  (`trustedFromPartner`), so a pup can't invent refunds.
+- Authority (`mergeTicket`): only the holder's changes count (`updatedBy === holder`); the facts (cost, holder, giver,
+  title, expiry) come from the earliest record, so a partner can't edit or take back a ticket. `settleTickets` (on
+  persist and on merge) expires tickets past `expiresAt` and refunds paid ones once; it also returns tickets whose
+  request was withdrawn.
+- Use-by: `useByFrom("YYYY-MM-DD")` = end of that day, not past, within 400 days. Reminder `tk-…` at 10:00 the day
+  before, only on the holder's phone.
+- Alerts: `tks:` saved (equal mode, not from a request), `tku:` used, `tkr:` handed back, `tkg:` gift (with note);
+  Java kinds ticket-saved/-used/-returned/-gift with private wording; taps open Rewards → #ticket-panel. The old
+  "reward used" alert skips `l-tk-` charges. Used/expired tickets show in Treats enjoyed.
+- Old apps: they ignore `tickets` and keep sending none; `applyMerge` keeps local tickets then. An old owner app
+  approving a `later` request charges it as use-now (the request's `later` flag is simply ignored), so both phones
+  should be on 2.14.
+**UI:** request form "🎟️ Save it for later"; approve asks for an optional use-by (`ask()` gained `useBy` and an extra
+button); equal-mode Redeem asks Use now / Save for later; 🎟️ Saved rewards panel above the reward list with
+"🎁 Gift one" (shortened from "Gift a reward", which wrapped to two lines on a 1080 px screen) and dashed ticket cards.
+**Tests:** Node 126 (3 new: request→ticket→use with forgery checks; hand back / fake refund / expiry; gifts, equal
+mode, old-partner merge, backup), JVM 149 (PrivateTextTest covers the 4 kinds), lint 0.
+**Emulator (API 33, A = owner side "Pup", B = "Nebula", equal mode, test relay 48401):** B Redeem showed the three
+buttons; Save for later put the ticket in Saved rewards (15 pts, Hand back / Use it now); A (in the background, Live
+on) got "🎟️ … saved a reward for later"; B gifted "Extra cuddles" with a note → A got "🎁 … gave you a reward" and the
+card showed "Gift from …" with the note; B used its ticket → A got "🎟️ … is using a saved reward", B's Treats enjoyed
+showed it. Tapping the gift notification opened A's Rewards at Saved rewards.
+Note: early in the run A rejected all of B's syncs ("data this version can't read") because B's own device id had
+changed: an earlier test today injected a task without `seriesId`, so B's saved data failed to load and the app made a
+fresh start (old data kept aside, as designed). Restored B's id and name; not a 2.14 problem.

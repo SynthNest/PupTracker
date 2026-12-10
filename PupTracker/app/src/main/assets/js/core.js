@@ -37,7 +37,7 @@
     checkinNote: 200, checkins: 1000, noteText: 200, notes: 500, praiseMax: 50,
     agreementTitle: 70, agreementDetails: 400, agreements: 200,
     penaltyMax: 50, consequenceReason: 200, consequences: 500, openConsequences: 3,
-    requestText: 200, requests: 500, openRequests: 10, deductionsPerDay: 3,
+    requestText: 200, requests: 500, openRequests: 10, deductionsPerDay: 3, tickets: 300, ticketNote: 200,
     photo: 60000, clicks: 20, alerts: 40, alertText: 160,
     proofPhotosMax: 5, proofNote: 200, submissions: 1000,
     routineTitle: 40, routines: 30, routineSteps: 10,
@@ -376,6 +376,7 @@
       agreements: [],
       consequences: [],
       requests: [],
+      tickets: [],
       submissions: [],
       routines: [],
       goals: [],
@@ -1469,16 +1470,144 @@
     return { ok: true };
   }
 
-  function redeemReward(state, id, ctx) {
+  function redeemReward(state, id, ctx, opts) {
     const r = state.rewards.find((x) => x.id === id && !x.deleted);
     if (!r) return { ok: false, reason: "missing" };
     // In owner/pup mode the pup asks for a reward and the owner approves (see sendRequest).
     if (roles(state).mode === "owner-pup") return { ok: false, reason: "request" };
     const { balance } = foldLedger(state.ledger, ctx.by);
     if (balance < r.cost) return { ok: false, reason: "insufficient", needed: r.cost - balance };
+    // Save it for later (2.14): the points are spent now, and a ticket waits until it's used.
+    if (opts && opts.later) {
+      const t = makeTicket(state, { id: newId("tk"), reward: r, holder: ctx.by, giver: ctx.by, kind: "saved" }, ctx);
+      return { ok: true, ticket: t };
+    }
     state.ledger.push({ id: newId("l"), type: "redeem", rewardId: id, title: r.title, points: -r.cost, at: ctx.now, by: ctx.by, for: ctx.by });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "reward-redeemed", ref: id, text: r.title });
     return { ok: true };
+  }
+
+  // ------------------------------------------------------------ saved rewards (tickets, 2.14)
+  //
+  // A reward can be saved for later: its points are spent when it's approved (or redeemed as equals), and a ticket
+  // waits with the person who got it until they use it. Gifts are tickets that cost nothing. Only the holder can use
+  // or hand back a ticket; handing back a paid one returns its points (l-tkr-<id>, matching the charge l-tk-<id>).
+  // A use-by date is optional; when it passes, the ticket expires and a paid one's points come back (nothing is lost).
+
+  const TICKET_STATUS = ["saved", "used", "returned", "expired"];
+  const TICKET_KINDS = ["saved", "gift"];
+  const DAY_MS = 86400000;
+
+  /** End of the chosen local day ("YYYY-MM-DD"), or 0 for none; invalid or past dates give an error. */
+  function useByFrom(date, now) {
+    if (!date) return { ok: true, at: 0 };
+    const m = DATE_RE.exec(String(date));
+    if (!m) return { ok: false, message: "Pick a date to use it by." };
+    const at = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1).getTime() - 1;
+    if (!(at > now)) return { ok: false, message: "Pick a day that hasn't passed yet." };
+    if (at - now > 400 * DAY_MS) return { ok: false, message: "Pick a day within a year." };
+    return { ok: true, at };
+  }
+
+  function makeTicket(state, o, ctx) {
+    const r = o.reward || {};
+    const cost = o.kind === "gift" ? 0 : Math.max(0, r.cost || o.cost || 0);
+    const t = {
+      id: o.id, kind: o.kind, rewardId: r.id && ID_RE.test(r.id) ? r.id : "", title: cleanText(r.title || o.title, LIMITS.rewardTitle),
+      emoji: cleanText(r.emoji || o.emoji || "🎁", 8) || "🎁", note: cleanText(o.note, LIMITS.ticketNote), cost,
+      holder: o.holder, giver: o.giver, requestId: o.requestId || "", at: ctx.now, expiresAt: o.expiresAt || 0,
+      status: "saved", usedAt: 0, updatedAt: ctx.now, updatedBy: o.holder, deleted: false
+    };
+    state.tickets = trimNewest((state.tickets || []).concat([t]), LIMITS.tickets);
+    if (cost > 0) state.ledger.push({ id: "l-tk-" + t.id, type: "redeem", rewardId: t.rewardId || undefined, title: `🎟️ ${t.title}`, points: -cost, at: ctx.now, by: ctx.by, for: o.holder });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: o.kind === "gift" ? "ticket-gift" : "ticket-saved", ref: t.id, text: t.title });
+    return t;
+  }
+
+  function findTicket(state, id) { return (state.tickets || []).find((t) => t.id === id && !t.deleted) || null; }
+
+  /** Saved tickets (not used, handed back or expired), newest first. who: only that holder's. */
+  function savedTickets(state, now, who) {
+    return (state.tickets || []).filter((t) => !t.deleted && t.status === "saved" && !(t.expiresAt && now > t.expiresAt) && (!who || t.holder === who))
+      .sort((a, b) => b.at - a.at);
+  }
+
+  /** Give the partner a reward ticket that costs them nothing (a surprise). Either person can, in any mode. */
+  function giftTicket(state, input, ctx) {
+    const i = input || {};
+    const no = (field, message) => ({ ok: false, errors: [{ field, message }] });
+    if (!state.partner) return no("_", "Pair with your partner first.");
+    const rw = i.rewardId ? state.rewards.find((x) => x.id === i.rewardId && !x.deleted) : null;
+    const title = cleanText(rw ? rw.title : i.title, LIMITS.rewardTitle);
+    if (!title) return no("title", "Choose a reward or write one.");
+    const by = useByFrom(i.useBy, ctx.now);
+    if (!by.ok) return no("useBy", by.message);
+    if (savedTickets(state, ctx.now).length >= LIMITS.tickets / 2) return no("_", "There are a lot of saved rewards already. Use some first.");
+    const t = makeTicket(state, { id: newId("tk"), kind: "gift", reward: rw ? { id: rw.id, title: rw.title, emoji: rw.emoji } : { title, emoji: i.emoji }, note: i.note, holder: state.partner.deviceId, giver: ctx.by, expiresAt: by.at }, ctx);
+    return { ok: true, ticket: t };
+  }
+
+  /** The holder uses a saved ticket now: it moves to "Treats enjoyed" and the other person is told. */
+  function useTicket(state, id, ctx) {
+    const t = findTicket(state, id);
+    if (!t || t.holder !== ctx.by) return { ok: false, reason: "not-yours" };
+    if (t.status !== "saved") return { ok: false, reason: t.status };
+    if (t.expiresAt && ctx.now > t.expiresAt) return { ok: false, reason: "expired" };
+    Object.assign(t, { status: "used", usedAt: ctx.now, updatedAt: Math.max(ctx.now, t.updatedAt + 1), updatedBy: t.holder });
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "ticket-used", ref: t.id, text: t.title });
+    return { ok: true, ticket: t };
+  }
+
+  /** The holder hands a saved ticket back; a paid one's points come back. Nobody else can take it away. */
+  function returnTicket(state, id, ctx) {
+    const t = findTicket(state, id);
+    if (!t || t.holder !== ctx.by) return { ok: false, reason: "not-yours" };
+    if (t.status !== "saved") return { ok: false, reason: t.status };
+    Object.assign(t, { status: "returned", updatedAt: Math.max(ctx.now, t.updatedAt + 1), updatedBy: t.holder });
+    const points = refundTicket(state, t, ctx.now);
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "ticket-returned", ref: t.id, text: t.title });
+    return { ok: true, points };
+  }
+
+  function refundTicket(state, t, at) {
+    const charge = state.ledger.find((e) => e.id === "l-tk-" + t.id);
+    if (!charge || state.ledger.some((e) => e.id === "l-tkr-" + t.id)) return 0;
+    const pts = Math.abs(charge.points);
+    state.ledger.push({ id: "l-tkr-" + t.id, type: "adjust", points: pts, at: Math.max(at, charge.at), by: t.holder, for: forOf(charge), title: cleanText(`↩️ ${t.title}`, 140) });
+    return pts;
+  }
+
+  /**
+   * Run on every save and sync: tickets past their use-by date expire (a paid one's points come back), and tickets
+   * whose request was withdrawn on the other phone are returned. Both phones make the same entries (ids from the
+   * ticket). Returns true if anything changed.
+   */
+  function settleTickets(state, now) {
+    let changed = false;
+    for (const t of state.tickets || []) {
+      if (t.deleted) continue;
+      const q = t.requestId ? (state.requests || []).find((x) => x.id === t.requestId) : null;
+      if (t.status === "saved" && q && q.status === "withdrawn") {
+        Object.assign(t, { status: "returned", updatedAt: Math.max(now, t.updatedAt + 1), updatedBy: t.holder }); changed = true;
+      } else if (t.status === "saved" && t.expiresAt && now > t.expiresAt) {
+        Object.assign(t, { status: "expired", updatedAt: Math.max(t.expiresAt, t.updatedAt + 1), updatedBy: t.holder }); changed = true;
+      }
+      if ((t.status === "returned" || t.status === "expired") && refundTicket(state, t, t.status === "expired" ? t.expiresAt : now)) changed = true;
+    }
+    return changed;
+  }
+
+  /** A reminder the day before a saved ticket's use-by date, on the holder's phone. */
+  function ticketReminders(state, now, detailed) {
+    const out = [];
+    for (const t of savedTickets(state, now, state.deviceId)) {
+      if (!t.expiresAt) continue;
+      const at = t.expiresAt + 1 - DAY_MS - 14 * 3600000; // 10:00 the day before
+      if (!(at > now)) continue;
+      out.push({ id: "tk-" + t.id.slice(3), kind: "info", at, title: detailed ? `🎟️ ${t.title}` : "Pup Tracker",
+        text: detailed ? `Use it by tomorrow${t.cost ? `, or its ${t.cost} points come back` : ""}.` : "A saved reward is due to be used by tomorrow 🎟️" });
+    }
+    return out;
   }
 
   // ------------------------------------------------------------ reminders
@@ -1586,6 +1715,7 @@
       }
     }
     out.push(...letterReminders(state, now, detailed));
+    out.push(...ticketReminders(state, now, detailed));
     const review = reviewReminder(state, now);
     if (review) out.push(review);
     out.sort((a, b) => a.at - b.at);
@@ -1991,6 +2121,15 @@
 
   function moreAlertsFor(state, toId, now, name, add) {
     const me = state.deviceId, r = roles(state);
+    // Saved rewards (2.14): a ticket used, given, saved as equals, or handed back.
+    for (const t of state.tickets || []) {
+      if (t.deleted) continue;
+      const what = `${t.emoji} ${t.title}`;
+      if (t.holder === me && t.status === "used") add(`tku:${t.id}`, t.usedAt, "ticket-used", `🎟️ ${name} is using a saved reward`, what);
+      if (t.holder === me && t.status === "returned") add(`tkr:${t.id}`, t.updatedAt, "ticket-returned", `↩️ ${name} handed back a saved reward`, what);
+      if (t.giver === me && t.holder === toId && t.kind === "gift") add(`tkg:${t.id}`, t.at, "ticket-gift", `🎁 ${name} gave you a reward`, what + (t.note ? ` · ${t.note}` : ""));
+      if (t.giver === me && t.holder === me && t.kind === "saved" && !t.requestId && r.mode === "equal") add(`tks:${t.id}`, t.at, "ticket-saved", `🎟️ ${name} saved a reward for later`, what);
+    }
     const tasks = new Map((state.tasks || []).map((t) => [t.id, t]));
     const approved = new Set((state.submissions || []).filter((x) => !x.deleted && x.status === "approved").map((x) => x.taskId));
     // Do they hear about what I finish? The owner of a pup, or a partner as equals.
@@ -2005,7 +2144,7 @@
         else if (watches) add(`dn:${e.id}:mine`, e.at, "done", `✅ ${name} finished a task`, e.title + pts(e.points));
       }
       if (e.type === "forgive" && forOf(e) === toId) add(`fg:${e.id}`, e.at, "forgive", `💖 ${name} forgave a missed task`, String(e.title || "").replace(/^Forgiven:\s*/, "") + (e.points ? ` (+${Math.abs(e.points)} pts back)` : ""));
-      if (e.type === "redeem" && forOf(e) === me && !String(e.id).startsWith("l-rq-")) add(`ru:${e.id}`, e.at, "reward-used", `🎁 ${name} used a reward`, `${e.title} (${Math.abs(e.points)} pts)`);
+      if (e.type === "redeem" && forOf(e) === me && !String(e.id).startsWith("l-rq-") && !String(e.id).startsWith("l-tk-")) add(`ru:${e.id}`, e.at, "reward-used", `🎁 ${name} used a reward`, `${e.title} (${Math.abs(e.points)} pts)`);
       if (String(e.id).startsWith("l-sc") && r.mode === "owner-pup" && r.owner === toId) add(`sc:${e.id}`, e.at, "self-click", `🔔 ${name} clicked themselves`, `${Math.abs(e.points)} pts`);
     }
     // A routine: once, when all of a day's steps are done (by me, for me).
@@ -3247,6 +3386,7 @@
     if (open >= LIMITS.openRequests) return no("_", "You already have plenty of requests waiting. Give your partner a moment.");
     const q = {
       id: newId("rq"), at: ctx.now, by: ctx.by, to: state.partner.deviceId, kind: i.kind, text, rewardId, title, cost,
+      ...(i.kind === "reward" && i.later ? { later: true } : {}),
       status: "pending", reply: "", updatedAt: ctx.now, updatedBy: ctx.by, deleted: false
     };
     state.requests.push(q);
@@ -3259,11 +3399,18 @@
   function answerRequest(state, id, approve, input, ctx) {
     const q = (state.requests || []).find((x) => x.id === id && !x.deleted);
     if (!q || q.to !== ctx.by || q.status !== "pending") return { ok: false, errors: [{ field: "_", message: "This request has already been answered." }] };
+    let ticket = null;
     if (approve && q.kind === "reward") {
       const earner = earnerFor(state, q.by);
       const bal = foldLedger(state.ledger, earner).balance;
       if (bal < q.cost) return { ok: false, errors: [{ field: "_", message: `Not enough points any more (${bal} of ${q.cost}).` }] };
-      if (!state.ledger.some((e) => e.id === "l-rq-" + q.id)) {
+      // Saved for later (2.14): a ticket waits with them; the approver may give it a use-by date.
+      if (q.later) {
+        const by = useByFrom((input || {}).useBy, ctx.now);
+        if (!by.ok) return { ok: false, errors: [{ field: "useBy", message: by.message }] };
+        const rw = state.rewards.find((x) => x.id === q.rewardId);
+        if (!findTicket(state, "tk-" + q.id)) ticket = makeTicket(state, { id: "tk-" + q.id, kind: "saved", reward: { id: q.rewardId, title: q.title, emoji: rw && rw.emoji, cost: q.cost }, holder: earner, giver: ctx.by, requestId: q.id, expiresAt: by.at }, ctx);
+      } else if (!state.ledger.some((e) => e.id === "l-rq-" + q.id)) {
         state.ledger.push({ id: "l-rq-" + q.id, type: "redeem", rewardId: q.rewardId, title: q.title, points: -q.cost, at: ctx.now, by: ctx.by, for: earner });
       }
     }
@@ -3271,7 +3418,7 @@
     q.reply = cleanText((input || {}).reply, LIMITS.requestText);
     q.updatedAt = Math.max(ctx.now, q.updatedAt + 1); q.updatedBy = ctx.by;
     addActivity(state, { at: ctx.now, by: ctx.by, type: approve ? "request-approved" : "request-declined", ref: q.id, text: requestLabel(q) });
-    return { ok: true, request: q };
+    return { ok: true, request: q, ticket };
   }
 
   function withdrawRequest(state, id, ctx) {
@@ -3517,6 +3664,23 @@
     };
   }
 
+  function validateTicketRecord(t, path, errors) {
+    if (!isObj(t)) return fail(errors, path, "must be an object");
+    validateMeta(t, path, errors, ["at", "updatedAt"]);
+    for (const k of ["holder", "giver"]) if (typeof t[k] !== "string" || !ID_RE.test(t[k])) fail(errors, `${path}.${k}`, "invalid");
+    if (!TICKET_KINDS.includes(t.kind)) fail(errors, `${path}.kind`, "unsupported value");
+    if (!TICKET_STATUS.includes(t.status)) fail(errors, `${path}.status`, "unsupported value");
+    for (const [k, max] of [["title", LIMITS.rewardTitle], ["note", LIMITS.ticketNote], ["emoji", 8]]) if (typeof t[k] !== "string" || t[k].length > max) fail(errors, `${path}.${k}`, "invalid");
+    for (const k of ["rewardId", "requestId"]) if (typeof t[k] !== "string" || (t[k] && !ID_RE.test(t[k]))) fail(errors, `${path}.${k}`, "invalid");
+    if (!Number.isInteger(t.cost) || t.cost < 0 || t.cost > LIMITS.rewardCostMax) fail(errors, `${path}.cost`, "invalid");
+    for (const k of ["expiresAt", "usedAt"]) if (!Number.isFinite(t[k]) || t[k] < 0) fail(errors, `${path}.${k}`, "invalid");
+  }
+  function cleanTicket(t) {
+    return { id: t.id, kind: t.kind, rewardId: t.rewardId, title: cleanText(t.title, LIMITS.rewardTitle), emoji: cleanText(t.emoji, 8) || "🎁",
+      note: cleanText(t.note, LIMITS.ticketNote), cost: t.cost, holder: t.holder, giver: t.giver, requestId: t.requestId, at: t.at,
+      expiresAt: t.expiresAt, status: t.status, usedAt: t.usedAt, updatedAt: t.updatedAt, updatedBy: String(t.updatedBy || t.holder), deleted: t.deleted };
+  }
+
   function validateRequestRecord(q, path, errors) {
     if (!isObj(q)) return fail(errors, path, "must be an object");
     validateMeta(q, path, errors, ["at", "updatedAt"]);
@@ -3528,13 +3692,15 @@
     }
     if (typeof q.rewardId !== "string" || (q.rewardId && !ID_RE.test(q.rewardId))) fail(errors, `${path}.rewardId`, "invalid");
     if (!Number.isInteger(q.cost) || q.cost < 0 || q.cost > LIMITS.rewardCostMax) fail(errors, `${path}.cost`, "invalid");
+    if (q.later !== undefined && typeof q.later !== "boolean") fail(errors, `${path}.later`, "invalid");
   }
 
   function cleanRequest(q) {
     return {
       id: q.id, at: q.at, by: q.by, to: q.to, kind: q.kind, text: cleanText(q.text, LIMITS.requestText),
       rewardId: q.rewardId, title: cleanText(q.title, LIMITS.rewardTitle), cost: q.cost, status: q.status,
-      reply: cleanText(q.reply, LIMITS.requestText), updatedAt: q.updatedAt, updatedBy: String(q.updatedBy || q.by), deleted: q.deleted
+      reply: cleanText(q.reply, LIMITS.requestText), updatedAt: q.updatedAt, updatedBy: String(q.updatedBy || q.by), deleted: q.deleted,
+      ...(q.later ? { later: true } : {})
     };
   }
 
@@ -3591,7 +3757,7 @@
     if (!isObj(d)) return { ok: false, errors: ["data: must be an object"] };
     for (const k of ["tasks", "ledger", "rewards"]) if (!Array.isArray(d[k])) fail(errors, k, "must be a list");
     // activity, checkins, notes and agreements are optional so older backups and partners still work.
-    for (const k of ["activity", "checkins", "notes", "agreements", "consequences", "requests", "submissions", "routines", "goals", "letters", "reactions", "chatStates", "chats"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
+    for (const k of ["activity", "checkins", "notes", "agreements", "consequences", "requests", "submissions", "routines", "goals", "letters", "reactions", "chatStates", "chats", "tickets"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
     if (errors.length) return { ok: false, errors };
     const checkins = d.checkins || [], notes = d.notes || [], agreements = d.agreements || [], consequences = d.consequences || [], requests = d.requests || [];
     const submissions = d.submissions || [];
@@ -3600,6 +3766,8 @@
     if (routines.length > LIMITS.routines * 5) fail(errors, "routines", "too many entries");
     if (goals.length > LIMITS.goals * 5) fail(errors, "goals", "too many entries");
     if (letters.length > LIMITS.letters * 2) fail(errors, "letters", "too many entries");
+    const tickets = d.tickets || [];
+    if (tickets.length > LIMITS.tickets * 2) fail(errors, "tickets", "too many entries");
     const reactions = d.reactions || [], chatStates = d.chatStates || [], chats = d.chats || [];
     if (reactions.length > LIMITS.reactions * 2) fail(errors, "reactions", "too many entries");
     if (chatStates.length > LIMITS.chatStates * 2) fail(errors, "chatStates", "too many entries");
@@ -3616,13 +3784,14 @@
     consequences.forEach((q, i) => validateConsequenceRecord(q, `consequences[${i}]`, errors));
     checkUnique(consequences, "consequences", errors);
     requests.forEach((q, i) => validateRequestRecord(q, `requests[${i}]`, errors));
+    tickets.forEach((t, i) => validateTicketRecord(t, `tickets[${i}]`, errors));
     checkUnique(requests, "requests", errors);
     submissions.forEach((x, i) => validateSubmissionRecord(x, `submissions[${i}]`, errors));
     checkUnique(submissions, "submissions", errors);
     routines.forEach((r, i) => validateRoutineRecord(r, `routines[${i}]`, errors));
     goals.forEach((g, i) => validateGoalRecord(g, `goals[${i}]`, errors));
     letters.forEach((l, i) => validateLetterRecord(l, `letters[${i}]`, errors));
-    checkUnique(routines, "routines", errors); checkUnique(goals, "goals", errors); checkUnique(letters, "letters", errors);
+    checkUnique(routines, "routines", errors); checkUnique(goals, "goals", errors); checkUnique(letters, "letters", errors); checkUnique(tickets, "tickets", errors);
     reactions.forEach((r, i) => validateReactionRecord(r, `reactions[${i}]`, errors));
     chatStates.forEach((r, i) => validateChatStateRecord(r, `chatStates[${i}]`, errors));
     chats.forEach((g, i) => validateGroupRecord(g, `chats[${i}]`, errors));
@@ -3652,6 +3821,7 @@
         agreements: agreements.map(cleanAgreement),
         consequences: trimNewest(consequences.map(cleanConsequence), LIMITS.consequences),
         requests: trimNewest(requests.map(cleanRequest), LIMITS.requests),
+        tickets: trimNewest(tickets.map(cleanTicket), LIMITS.tickets),
         submissions: trimNewest(submissions.map(cleanSubmission), LIMITS.submissions),
         routines: routines.map(cleanRoutine),
         goals: goals.map(cleanGoal),
@@ -3722,7 +3892,7 @@
         profile: state.profile, settings: state.settings,
         tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity,
         checkins: state.checkins, notes: state.notes, agreements: state.agreements, consequences: state.consequences,
-        requests: state.requests, submissions: state.submissions || [],
+        requests: state.requests, submissions: state.submissions || [], tickets: state.tickets || [],
         routines: state.routines || [], goals: state.goals || [], letters: state.letters || [], reviewPlan: state.reviewPlan || defaultReviewPlan(),
         reactions: state.reactions || [], chatStates: state.chatStates || [], chats: state.chats || []
       }
@@ -3736,6 +3906,7 @@
     state.checkins = data.checkins || []; state.notes = data.notes || []; state.agreements = data.agreements || [];
     state.consequences = data.consequences || [];
     state.requests = data.requests || [];
+    state.tickets = data.tickets || [];
     state.submissions = data.submissions || [];
     state.routines = data.routines || [];
     state.goals = data.goals || [];
@@ -3956,7 +4127,7 @@
         agreementsMore: (state.agreements || []).filter((a) => NEWER_KINDS.includes(a.kind)),
         consequences: state.consequences || [], requests: state.requests || [], submissions: state.submissions || [],
         routines: state.routines || [], goals: state.goals || [], letters: state.letters || [], reviewPlan: state.reviewPlan || defaultReviewPlan(),
-        reactions: state.reactions || [], chatStates: state.chatStates || [], chats: state.chats || []
+        reactions: state.reactions || [], chatStates: state.chatStates || [], chats: state.chats || [], tickets: state.tickets || []
       }
     };
   }
@@ -4020,9 +4191,9 @@
         const times = (STREAK_BONUS.find(([d]) => String(d) === m[2]) || [])[1];
         return !!times && routines.has(m[1]) && e.points <= LIMITS.praiseMax * times;
       }
-      m = /^l-(qr|rqr)-(.+)$/.exec(e.id);
+      m = /^l-(qr|rqr|tkr)-(.+)$/.exec(e.id);
       if (m) {
-        const charge = all.get((m[1] === "qr" ? "l-q-" : "l-rq-") + m[2]);
+        const charge = all.get({ qr: "l-q-", rqr: "l-rq-", tkr: "l-tk-" }[m[1]] + m[2]);
         return !!charge && Math.abs(charge.points) === e.points;
       }
       return false;
@@ -4043,6 +4214,14 @@
     if (a.status === "withdrawn" && answered(b)) return b;
     if (b.status === "withdrawn" && answered(a)) return a;
     return newer(a, b);
+  }
+
+  /** A ticket only changes in its holder's hands (2.14): a change made by anyone else never wins. Its facts never change. */
+  function mergeTicket(a, b) {
+    const ok = (x) => x.updatedBy === x.holder;
+    const w = ok(a) !== ok(b) ? (ok(a) ? a : b) : newer(a, b);
+    const first = a.at <= b.at ? a : b;
+    return { ...w, kind: first.kind, holder: first.holder, giver: first.giver, cost: first.cost, title: first.title, emoji: first.emoji, rewardId: first.rewardId, requestId: first.requestId, at: first.at, expiresAt: first.expiresAt };
   }
 
   function newer(a, b) {
@@ -4091,8 +4270,9 @@
     const routines = mergeById(local.routines || [], remote.routines || [], newer).sort(byCreation);
     const goals = mergeById(local.goals || [], remote.goals || [], newer).sort(byCreation);
     const letters = trimNewest(mergeById(local.letters || [], remote.letters || [], newer), LIMITS.letters);
+    const tickets = trimNewest(mergeById(local.tickets || [], remote.tickets || [], mergeTicket), LIMITS.tickets);
     const reviewPlan = newer(local.reviewPlan || defaultReviewPlan(), remote.reviewPlan || defaultReviewPlan());
-    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests, submissions, routines, goals, letters, reviewPlan, ...mergeChatData(local, remote) };
+    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests, submissions, routines, goals, letters, tickets, reviewPlan, ...mergeChatData(local, remote) };
   }
 
   /** Validate a partner's sync payload before merging. */
@@ -4131,6 +4311,8 @@
     });
     state.consequences = (merged.consequences || []).map((q) => ({ ...q }));
     state.requests = (merged.requests || []).map((q) => ({ ...q }));
+    // An older partner doesn't send tickets: keep ours.
+    if (merged.tickets) state.tickets = merged.tickets.map((t) => ({ ...t }));
     state.submissions = (merged.submissions || []).map((x) => ({ ...x, photos: x.photos.slice() }));
     state.routines = (merged.routines || []).map((r) => ({ ...r, days: r.days.slice(), steps: r.steps.map((x) => ({ ...x, proof: x.proof ? { ...x.proof } : null })) }));
     state.goals = (merged.goals || []).map((g) => ({ ...g, stages: g.stages.map((x) => ({ ...x })) }));
@@ -4142,6 +4324,7 @@
     assignLedgerOwners(state);
     // If one phone accepted while the other let it go, make sure the points come back.
     reconcileConsequencePoints(state);
+    settleTickets(state, now);
     state.members = { ...merged.members };
     // Our own profile is authoritative for our own member record.
     touchMember(state, Math.max(now, (state.members[state.deviceId] && state.members[state.deviceId].updatedAt) || 0));
@@ -4168,6 +4351,7 @@
   return {
     SCHEMA_VERSION, BACKUP_FORMAT, LEGACY_BACKUP_FORMAT, SYNC_FORMAT, LIMITS,
     REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, OWNER_AVATARS, ALL_AVATARS, AVATAR_FRAMES, AVATAR_BADGES, LEAD_TIMES, ACTIVITY_KEEP, activityCutoff, recentActivity, pruneActivity, recentCheckins, pruneCheckins, doneLocked, tickLocks, editLock,
+    savedTickets, giftTicket, useTicket, returnTicket, settleTickets, useByFrom, TICKET_STATUS,
     validPhoto, avatarLook,
     CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, SHARED_KINDS, CONSEQUENCE_STATUS, ROLE_NAMES, REQUEST_KINDS, REQUEST_STATUS,
     roles, roleOf, roleLock, settleRoles, roleChangeBlocked, forgetPartner, earnerFor, pointsPerson, canManage, forOf,

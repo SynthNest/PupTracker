@@ -2618,3 +2618,112 @@ test("Completed lists only what was done within this phone's 'Keep for'; nothing
   assert.equal(C.foldLedger(s.ledger).balance, a.points + b.points, "points stay");
   assert.equal(C.loadState(C.serializeState(s), null, ctx(now)).state.settings.doneKeep, "1d");
 });
+
+// ------------------------------------------------------------ 2.14: saved rewards (tickets)
+
+function pupWithPoints(points) {
+  const { owner, pup } = ownerPup();
+  const W = "2027-02-01T";
+  const r = C.saveReward(owner, null, { title: "Pick the next concert", emoji: "🎸", cost: 30, description: "" }, O(W + "09:00")).reward;
+  const t = C.addTask(owner, { title: "Big job", due: W + "20:00", points, repeat: { freq: "none" } }, O(W + "09:00")).task;
+  syncBoth(owner, pup, at(W + "09:01"));
+  C.completeTask(pup, t.id, P(W + "10:00"));
+  syncBoth(owner, pup, at(W + "10:01"));
+  return { owner, pup, r, W };
+}
+const bal = (s) => C.foldLedger(s.ledger, "d-b").balance;
+
+test("saved rewards: asked for later, approved with a use-by date, used by the pup when they choose", () => {
+  const { owner, pup, r, W } = pupWithPoints(50);
+  const q = C.sendRequest(pup, { kind: "reward", rewardId: r.id, later: true }, P(W + "11:00")).request;
+  assert.equal(q.later, true);
+  syncBoth(owner, pup, at(W + "11:01"));
+  assert.equal(C.answerRequest(owner, q.id, true, { useBy: "2027-01-01" }, O(W + "11:02")).ok, false, "a past date is refused");
+  const a = C.answerRequest(owner, q.id, true, { useBy: "2027-02-28" }, O(W + "11:02"));
+  assert.ok(a.ok && a.ticket);
+  syncBoth(owner, pup, at(W + "11:03"));
+  for (const s of [owner, pup]) { assert.equal(bal(s), 20, "points spent when approved"); assert.equal(C.savedTickets(s, at(W + "12:00")).length, 1); }
+  const tk = C.savedTickets(pup, at(W + "12:00"))[0];
+  assert.equal(tk.holder, "d-b"); assert.equal(tk.emoji, "🎸");
+  // Only the holder can use it or hand it back; the owner can't take it away, even through sync.
+  assert.equal(C.useTicket(owner, tk.id, O(W + "12:00")).ok, false);
+  assert.equal(C.returnTicket(owner, tk.id, O(W + "12:00")).ok, false);
+  const forged = owner.tickets.find((t) => t.id === tk.id);
+  Object.assign(forged, { status: "used", usedAt: at(W + "12:01"), updatedAt: at(W + "12:01"), updatedBy: "d-a" });
+  syncBoth(owner, pup, at(W + "12:02"));
+  for (const s of [owner, pup]) assert.equal(s.tickets.find((t) => t.id === tk.id).status, "saved", "a change by someone else never wins");
+  // A reminder the day before it runs out, on the pup's phone only.
+  pup.settings.notifications = true; owner.settings.notifications = true;
+  assert.ok(C.computeReminders(pup, at(W + "12:00")).some((x) => x.id === "tk-" + tk.id.slice(3)));
+  assert.ok(!C.computeReminders(owner, at(W + "12:00")).some((x) => x.id === "tk-" + tk.id.slice(3)));
+  // The pup uses it weeks later; the owner hears about it.
+  assert.ok(C.useTicket(pup, tk.id, P("2027-02-20T19:00")).ok);
+  assert.equal(C.useTicket(pup, tk.id, P("2027-02-20T19:01")).ok, false, "once");
+  const al = C.alertsFor(pup, "d-a", at("2027-02-20T19:05")).find((x) => x.id === "tku:" + tk.id);
+  assert.ok(al); assert.equal(al.kind, "ticket-used"); assert.match(al.text, /Pick the next concert/);
+  syncBoth(owner, pup, at("2027-02-20T19:06"));
+  assert.equal(owner.tickets.find((t) => t.id === tk.id).status, "used");
+  assert.equal(bal(owner), 20, "no points change on use");
+  assert.equal(C.alertsFor(pup, "d-a", at("2027-02-20T19:05")).filter((x) => x.kind === "reward-used").length, 0, "saving isn't 'used a reward'");
+});
+
+test("saved rewards: handing back returns the points (the owner's phone accepts it); running out does too", () => {
+  const { owner, pup, r, W } = pupWithPoints(70);
+  const q1 = C.sendRequest(pup, { kind: "reward", rewardId: r.id, later: true }, P(W + "11:00")).request;
+  const q2 = C.sendRequest(pup, { kind: "reward", rewardId: r.id, later: true }, P(W + "11:00")).request;
+  syncBoth(owner, pup, at(W + "11:01"));
+  C.answerRequest(owner, q1.id, true, {}, O(W + "11:02"));
+  C.answerRequest(owner, q2.id, true, { useBy: "2027-02-03" }, O(W + "11:02"));
+  syncBoth(owner, pup, at(W + "11:03"));
+  assert.equal(bal(pup), 10);
+  const [t1] = [pup.tickets.find((t) => t.requestId === q1.id)];
+  const back = C.returnTicket(pup, t1.id, P(W + "12:00"));
+  assert.ok(back.ok); assert.equal(back.points, 30);
+  syncBoth(owner, pup, at(W + "12:01"));
+  for (const s of [owner, pup]) assert.equal(bal(s), 40, "the refund counts on both phones");
+  // A made-up refund for more than was paid is refused by the owner's phone.
+  pup.ledger.push({ id: "l-tkr-tk-fake", type: "adjust", points: 99, at: at(W + "12:02"), by: "d-b", for: "d-b", title: "↩️ fake" });
+  syncBoth(owner, pup, at(W + "12:03"));
+  assert.equal(bal(owner), 40, "the owner's phone doesn't count it");
+  pup.ledger = pup.ledger.filter((e) => e.id !== "l-tkr-tk-fake");
+  // The second one isn't used by Feb 3: it runs out and the points come back (on whichever phone notices first).
+  const later = at("2027-02-04T08:00");
+  assert.equal(C.savedTickets(owner, later).length, 0);
+  C.settleTickets(owner, later);
+  C.settleTickets(pup, later);
+  syncBoth(owner, pup, later + 60000);
+  for (const s of [owner, pup]) {
+    assert.equal(bal(s), 70, "all points back");
+    assert.equal(s.tickets.find((t) => t.requestId === q2.id).status, "expired");
+    assert.equal(s.ledger.filter((e) => e.id.startsWith("l-tkr-")).length, 2, "one refund each, never twice");
+  }
+});
+
+test("saved rewards: gifts cost nothing; as equals a redeem can be saved; older partners lose nothing", () => {
+  const { owner, pup, r, W } = pupWithPoints(10);
+  assert.equal(C.giftTicket(owner, { title: "" }, O(W + "12:00")).ok, false);
+  const g = C.giftTicket(owner, { rewardId: r.id, note: "You earned it", useBy: "" }, O(W + "12:00"));
+  assert.ok(g.ok); assert.equal(g.ticket.cost, 0); assert.equal(g.ticket.holder, "d-b");
+  const al = C.alertsFor(owner, "d-b", at(W + "12:05")).find((x) => x.id === "tkg:" + g.ticket.id);
+  assert.equal(al.kind, "ticket-gift"); assert.match(al.text, /You earned it/);
+  syncBoth(owner, pup, at(W + "12:06"));
+  assert.equal(bal(pup), 10, "a gift costs nothing");
+  assert.ok(C.returnTicket(pup, g.ticket.id, P(W + "13:00")).ok);
+  assert.equal(bal(pup), 10, "and gives nothing back");
+  // As equals: redeem now or save it.
+  const { a, b } = linked();
+  const rw = C.saveReward(a, null, { title: "Breakfast in bed", emoji: "🥞", cost: 5, description: "" }, as("d-a", W + "09:00")).reward;
+  const t = C.addTask(a, { title: "Job", due: W + "20:00", points: 10, repeat: { freq: "none" } }, as("d-a", W + "09:00")).task;
+  C.completeTask(a, t.id, as("d-a", W + "10:00"));
+  const s = C.redeemReward(a, rw.id, as("d-a", W + "11:00"), { later: true });
+  assert.ok(s.ok && s.ticket);
+  assert.equal(C.foldLedger(a.ledger, "d-a").balance, 5);
+  assert.ok(C.alertsFor(a, "d-b", at(W + "11:05")).some((x) => x.kind === "ticket-saved"));
+  // A partner on an older version sends no tickets: ours stay.
+  const old = C.syncPayload(b, at(W + "11:06")); delete old.data.tickets;
+  const v = C.validateSyncPayload(JSON.parse(JSON.stringify(old)));
+  C.applyMerge(a, C.mergeShared(a, v.data), at(W + "11:07"));
+  assert.equal(C.savedTickets(a, at(W + "11:08")).length, 1);
+  // Saved in a backup and loaded again.
+  assert.equal(C.loadState(C.serializeState(a), null, ctx(at(W + "11:09"))).state.tickets.length, 1);
+});
