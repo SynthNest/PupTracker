@@ -390,6 +390,9 @@ button.proof-thumb{padding:0;width:100%;min-height:0;display:block;font:inherit;
 .partner-card .row.wrap{gap:8px}
 #relay-guide-toggle,#relay-guide{margin-top:10px}
 .relay-steps{padding-left:20px}
+.relay-howto{display:grid;gap:10px;font-size:.92em;line-height:1.4}
+.relay-howto .row{margin-top:6px}
+.relay-link{font-family:ui-monospace,monospace;font-size:.85em;word-break:break-all;color:var(--accent,#e7a3ff)}
 
 /* Several partners (2.6.0): who's who at a glance, everyone or one person at a time */
 button.status-pill{background:none;font:inherit;font-size:10px;font-weight:600;color:var(--mint);cursor:pointer;min-height:32px}

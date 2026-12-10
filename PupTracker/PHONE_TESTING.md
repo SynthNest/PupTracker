@@ -364,6 +364,14 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4z. Setting up a relay from the phone; relays follow app updates (2.13.1)
+- [ ] Settings → Stay in sync when apart → **Set up or test a relay computer**: six numbered steps. **Send the link to
+      my computer** opens the share sheet with the GitHub link; **Copy link** says "Link copied."
+- [ ] Follow the steps on a Windows PC that never had PupRelay: the zip from the link, Extract All, PupRelay.exe opens
+      (More info → Run anyway if asked), Set it up for me works, the address checks ✓ from the phone.
+- [ ] Update the app (2.13.1 → the next one): within about 5 minutes, without opening the app, the relay log says
+      "A phone has a newer app (…)" and, if a newer relay is out, "Restarting into relay …".
+
 ## 4y. Updates from GitHub, and PupRelay updating itself (2.13)
 - [ ] Settings → App updates shows **Also look on GitHub** ticked. **Check for updates** with the relay computer off
       (or on mobile data without a relay): it still finds the newest version (from GitHub).
