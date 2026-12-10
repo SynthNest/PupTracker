@@ -47,7 +47,12 @@ final class LiveAlerts {
     static final String PREFS = "pup_live";
     private static final String SEEN = "pup_live_seen";
     static final String CH_PARTNER = "partner";
-    static final String CH_CLICKS = "clicks";
+    /**
+     * 2.13.4: a new id, because a channel's sound can't be changed once it exists. The old "clicks" channel stored the
+     * clicker by resource number, which changed in 2.5.11, so phones that had it played their default sound instead.
+     */
+    static final String CH_CLICKS = "clicks-2";
+    private static final String CH_CLICKS_OLD = "clicks";
     static final String CH_QUIET = "partner_quiet";
     static final String CH_LIVE = "live";
     private static final String INBOX = "live-inbox.json";       // before 2.0: one partner
@@ -213,6 +218,7 @@ final class LiveAlerts {
             ch.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
             nm.createNotificationChannel(ch);
         }
+        if (nm.getNotificationChannel(CH_CLICKS_OLD) != null) nm.deleteNotificationChannel(CH_CLICKS_OLD);
         if (nm.getNotificationChannel(CH_CLICKS) == null) {
             NotificationChannel ch = new NotificationChannel(CH_CLICKS, c.getString(R.string.channel_clicks), NotificationManager.IMPORTANCE_HIGH);
             ch.setDescription(c.getString(R.string.channel_clicks_description));
@@ -236,7 +242,8 @@ final class LiveAlerts {
         }
     }
 
-    static Uri clickerUri(Context c) { return Uri.parse("android.resource://" + c.getPackageName() + "/" + R.raw.clicker); }
+    /** By name, not number: a resource's number can change between versions, its name doesn't (res/raw/keep.xml keeps it). */
+    static Uri clickerUri(Context c) { return Uri.parse("android.resource://" + c.getPackageName() + "/raw/clicker"); }
 
     static boolean canNotify(Context c) {
         NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);

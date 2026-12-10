@@ -2638,3 +2638,19 @@ Emulator A (API 33): routine by 21:09 added at 22:09 → "Today's 9:09 PM had al
 starts tomorrow", toast likewise, no steps; daily task at 21:09 → "first one Tomorrow 9:09 PM".
 **For the owner's phones:** steps already marked missed by 2.13.2 stay missed; the owner can forgive them (points
 come back). Unfinished late steps disappear once the update runs on either phone.
+
+## 68. v2.13.4 Clicks with the app closed play the clicker again (2026-12-09)
+**Reported:** the sound setting is the clicker, but a click from the owner (app closed) played the normal
+notification sound.
+**Cause.** `LiveAlerts.clickerUri` was `android.resource://pkg/<R.raw.clicker as a number>`, stored in the "clicks"
+channel when it was first made. The number was 0x7f040000 until 2.5.11 and 0x7f060000 since (widgets added resources);
+0x7f040000 is now `layout/widget_checkin`. A channel's sound can't be changed by the app, so every phone whose channel
+was made before 2.5.11 got Android's fallback, the default sound. The emulator's old channel showed exactly
+`android.resource://com.puptracker.app/2130968576`.
+**Fix.** `clickerUri` is `android.resource://pkg/raw/clicker` (by name; stable); `res/raw/keep.xml` keeps it under
+resource shrinking. New channel id `clicks-2`; `ensureChannels` deletes the old `clicks` channel. (The in-app sound and
+widget sound use the asset / `R.raw.clicker` at run time and were never affected.)
+**Verified.** Emulator A (API 33): after the update, `clicks` deleted=true and `clicks-2` sound=`.../raw/clicker`.
+End to end through a private test relay on 48401 (both emulators, A in the background with Live on): B's click posted
+on `clicks-2`, SystemUI played a USAGE_NOTIFICATION sound with no errors. Release APK still has `raw/clicker`. Emulators
+restored afterwards (relay 73.35…, A paused, Live off). JVM 147, Node 118, lint 0.
