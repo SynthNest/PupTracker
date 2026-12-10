@@ -73,9 +73,10 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect: Node 94+ pass, JVM 95+ pass, lint 0 errors. `RemotePairTest`/`RelayLinkTest` timing tests can flake while
-emulators load the PC; rerun with emulators stopped before believing a failure. Never claim a test passed without
-running it.
+Expect (2.14.0): Node 126+ pass, JVM 149+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+`app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
+`RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
+stopped before believing a failure. Never claim a test passed without running it.
 
 ## Releasing a version (updates reach phones through the relay and GitHub, relays through GitHub)
 1. Bump `versionCode` and `versionName` in `app/build.gradle`, and `version` in `package.json`. If relay code
@@ -85,12 +86,20 @@ running it.
    release, checks the signer matches `relay\updates\signing-cert.txt` and the versionCode went up, writes the APK and
    `latest.json`, copies to `dist\PupTracker-<version>.apk`. The owner's relay serves it at once.
    Add `-UpdatesDir` with the real relay's `data\updates` folder (see `CLAUDE.local.md`), or it won't serve them.
-4. Verify `latest.json` via `curl http://127.0.0.1:48400/pup-update/latest.json`, commit and push.
-5. `powershell -ExecutionPolicy Bypass -File publish-update.ps1 -GitHubOnly -Notes "What's new" [-RelayNotes "..."]`:
+   If you just built and tested, add `-NoBuild` (it reuses `app\build\outputs`); after a last-minute asset change,
+   check the APK really has it (`jar xf dist\PupTracker-<v>.apk assets/index.html` into a temp folder and grep).
+   From the PowerShell tool run the script as `cmd /c "powershell -ExecutionPolicy Bypass -File publish-update.ps1 … 2>&1"`.
+4. Verify `latest.json` via `curl http://127.0.0.1:48400/pup-update/latest.json`, then copy every changed file to the
+   clone (`diff -rq app/src /f/Tools/tmp/repo/PupTracker/app/src`, and the same for `tests`, `relay` and the docs,
+   finds ones you forgot), `git add -A`, run the home-IP check from `CLAUDE.local.md`, commit and push.
+5. `powershell -ExecutionPolicy Bypass -File publish-update.ps1 -GitHubOnly -NoBuild -UpdatesDir <same folder> -Notes "What's new" [-RelayNotes "..."]`
+   (`-GitHubOnly` takes the APK and `latest.json` from the updates folder: without the same `-UpdatesDir` it says
+   "Nothing published … yet"):
    builds PupRelay (exe zip + update jar), signs `relay-latest.txt` with `F:\PupTracker-keys\relay-update.key`, and
    publishes GitHub release `v<version>` (draft → all files → latest). Phones check daily; PupRelay.exe installs a newer
    relay within ~8 h or when a phone with the new app asks it. Check
-   `curl -sL https://github.com/SynthNest/PupTracker/releases/latest/download/latest.json`. Send the APK with
+   `curl -sL "https://github.com/SynthNest/PupTracker/releases/latest/download/latest.json?x=$RANDOM"` (GitHub may
+   serve the previous release for a minute or two; retry before worrying). Send the APK with
    SendUserFile if the owner wants it. The repo is public now: never commit anything private.
 
 Signing: every APK since 2.4.0 uses one key, now `F:\PupTracker-keys\pup-release.keystore` (named by the gitignored
@@ -126,7 +135,23 @@ exe the way people start it too: double-click / no options (2.9.0 crashed only t
     Windows paths (`F:/…`), not `/f/…`.
 - Test relay: `java PupRelay.java --port 48401 --data F:\Tools\tmp\upd-test-mail --updates F:\Tools\tmp\upd-test`
   (started via `Invoke-CimMethod Win32_Process Create`); point the emulator's relay at `10.0.2.2:48401` in Settings
-  → Stay in sync when apart → relay, and set it back afterwards (see `CLAUDE.local.md`).
+  → Stay in sync when apart → relay, and set it back afterwards (see `CLAUDE.local.md`). A private test relay: add
+  `--key <file> --log <file> --no-update-check`; the phones' relay address is then `10.0.2.2:48401#<first line of the
+  key file>`. In JS: set `#remote-relay`, click `#remote-relay-save`. Stop it afterwards (the java process whose
+  command line has `--port 48401`).
+- Two-phone checks (A = `PORT=9335`, B = `PORT=9336`): a change syncs through the relay in seconds; `#sync-now` forces
+  it and `#sync-msg` says how it went. To test notifications with the app closed: Live on (`#live-toggle`), A unpaused
+  (`#pause-toggle`), `adb shell input keyevent KEYCODE_HOME`; then `adb shell dumpsys notification --noredact | grep
+  android.title=` (or `cmd statusbar expand-notifications` + shot.sh to see the shade). Afterwards put back: relay
+  setting, A paused, Live off; wait ~15 s before `adb emu kill` so localStorage is written.
+- Sync not arriving? `adb logcat -d | grep PupSync` ("incoming connection rejected" on the receiver, "connection
+  closed" on the sender) and `#sync-msg` "Your partner sent data this version can't read" usually mean the two phones
+  disagree about who is who: compare `deviceId` and `partner.deviceId` in `localStorage.pup_state_v2` on both.
+  `C.validateSyncPayload` in Node on the sender's `files/live-snapshot-*.json` (pulled with `adb exec-out run-as … cat`)
+  tells you whether the data itself is the problem.
+- Injecting test data into localStorage: copy a real record and change it. A record missing fields (e.g. a task
+  without `seriesId`) makes loading fail; the app then keeps the data aside and starts fresh with a **new device id**,
+  which silently breaks the pairing (happened in 2.14 testing). Remove your test records afterwards.
 - Pretend Samsung (debug builds): boolean `testSamsung`=true in shared prefs `pup_update`.
 - Clock tests: `adb root`, `settings put global auto_time 0`, `date @<epoch>`; restore `auto_time 1`, `adb unroot`.
 
@@ -145,6 +170,27 @@ exe the way people start it too: double-click / no options (2.9.0 crashed only t
 - The app's JVM tests compile relay code against android.jar: JDK-only APIs (e.g.
   `SSLSocketFactory.createSocket(Socket, InputStream, boolean)`) must be called by reflection on the public class.
 - Debug builds: a file `files/test-web-relay` (adb run-as … touch) makes relays be reached as web traffic first.
+
+## Adding things: what has to move together
+- **A new synced list** (like `tickets` in 2.14): LIMITS + default in `createState`; `validateData` (list check, count
+  limit, record validation, `checkUnique`, clean); backup; `applyData`; `syncPayload`; `mergeShared` with a merge rule
+  that says whose changes count; `applyMerge` keeps the local list when a partner sends none (old apps ignore unknown
+  keys and never send it). Tests: an old partner's merge and a backup round-trip.
+- **Points a pup's phone writes** (refunds etc.) must be allowed by `trustedFromPartner` (a known id pattern that
+  matches a real charge), or the owner's phone drops them and the balances differ.
+- **A new notification kind:** an alert id prefix in `alertsFor`/`moreAlertsFor` (core.js); a case in
+  `LiveAlerts.privateText` + a `live_generic_*` string in `strings.xml` + `PrivateTextTest`; `ALERT_PLACES` in app.js
+  (which screen a tap opens); the list in README.
+- **Rules that protect points/consent** live in core.js with a test that tries the cheat (a pup forging, an old app's
+  record arriving). Since 2.13.7: ticked-off tasks lock (`lockedDone`, `LOCK_SINCE`), done tasks can't be edited
+  (`editLock`); "Keep for" settings (`activityCutoff`) only hide things on this phone and apply to all relationships.
+- A feature both phones must understand (like "save for later" requests): say in the report that both need the new
+  version, and what an older partner app does meanwhile.
+
+## Working with the owner
+- They test on Samsung phones with real partners and report back with screenshots; they say when something worked.
+  Ask before extra features, but do propose them: they usually like good ones.
+- During long work, drop a one-line "what I'm doing now" now and then.
 
 ## When finishing a piece of work
 Report what changed, the build/test commands and results, the APK path, what was verified on emulators (API level)
