@@ -2541,3 +2541,16 @@ stand-in offered 2.13.1-test (from: github), install downloaded from it and pass
 "Do you want to update this app?" (cancelled); the GitHub switch saves both ways. Not verified: install through the
 real GitHub before the first release exists (checked after publishing, see below), a real relay restart on the
 owner's PC (the real relay is the script, not the exe), real phones.
+
+**Published and checked on the real GitHub (2026-12-09).** The owner made the release in the web page (tag `Tasks`,
+"Pup Tracker 2.13.0"); its 6 files were then uploaded through the API with git's stored login (`relay-latest.txt`
+signed for the `Tasks` tag, since it holds the download addresses). A leftover draft `v2.13.0` from an interrupted
+script run may still be listed for the owner (harmless; delete it on the releases page). `publish-update.ps1` fix:
+Windows PowerShell's pipe into `git credential fill` garbles the first line, so it now goes through a temp file.
+- `releases/latest/download/*`: all files 200 via release-assets.githubusercontent.com; APK and jar byte-identical.
+- PupRelay.exe built as 2.8.9 (test folder, 48401 loopback, no stand-in): a phone hint → downloaded 2.9.0 from GitHub,
+  verified, restarted into it in ~1 s. Fresh data, no hint: the 3-minute check did the same. The updated 2.9.0's own
+  check 3 minutes later changed nothing (no loop).
+- Emulator B (API 33) with a 2.13 build labelled 54 and the relay blocked inside the emulator (iptables): found 2.13.0
+  `from: github`, downloaded, Android asked, Update → real release 2.13.0 installed, app opened with its data intact.
+  Restored afterwards (debug 2.13.0, blocks removed, unroot).
