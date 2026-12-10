@@ -240,7 +240,7 @@ public final class RelayApp {
     // download matches it (PupRelay.latestRelease, downloadRelease); then PupRelay starts again with it (Launcher).
 
     static final long UPDATE_EVERY_MS = 8 * 3600_000L;
-    static final long UPDATE_SOONEST_MS = 30 * 60_000L; // a phone's hint doesn't make it ask more often than this
+    static final long UPDATE_SOONEST_MS = 5 * 60_000L; // a phone's hint doesn't make it ask more often than this (2.9.2: was 30 min)
     volatile String updateNote = "";
     volatile long knownApp, lastCheck;
     java.util.concurrent.ScheduledFuture<?> nextCheck;

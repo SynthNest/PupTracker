@@ -1168,7 +1168,7 @@ public final class PupRelay {
     // relay → phone: 'O' | length(2) | JSON | HMAC(key, "PUPADMOK1" | challenge | command | JSON)
     //                or 'X' reason (ADMIN_WRONG, ADMIN_CANT, ADMIN_UNKNOWN)
 
-    public static final String VERSION = "2.9.1";
+    public static final String VERSION = "2.9.2";
     public static final byte[] ADMIN_MAGIC = "PUPADMN1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_KEY_LABEL = "PUPADMINKEY1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_ASK_LABEL = "PUPADMIN1".getBytes(StandardCharsets.US_ASCII);

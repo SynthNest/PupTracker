@@ -955,6 +955,16 @@ public class MainActivity extends Activity {
         }
 
         /** Android's share sheet with a short text (a connection code), so the couple can send it however they like. */
+        /** Puts plain text (at most 2000 characters) on the clipboard (2.13.1: the relay download link). */
+        @JavascriptInterface public boolean copyText(String text) {
+            if (!trusted() || text == null || text.length() > 2000) return false;
+            runOnUiThread(() -> {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("Pup Tracker", text));
+            });
+            return true;
+        }
+
         @JavascriptInterface public void shareText(String text) {
             if (!trusted() || text == null || text.isEmpty() || text.length() > 4000) return;
             runOnUiThread(() -> {

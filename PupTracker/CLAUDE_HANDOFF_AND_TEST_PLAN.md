@@ -2566,3 +2566,21 @@ IllegalArgumentException escaped (only IOException was caught). This was older t
 firewall rule added (their UAC yes), router UPnP not found (fine: the manual Xfinity forward exists), start with
 Windows on, keep awake on, auto-update on, open relay (as before). 4 phones connected; port 48400 reachable on the
 public IPv4; its first update check said up to date. `stop-relay.ps1` now says when PupRelay.exe holds the port.
+
+## 65. v2.13.1 Relay setup guided from the phone; relays follow app updates at once (relay 2.9.2) (2026-12-09)
+The owner asked for a Settings button that installs PupRelay on a PC from a phone plugged in by USB. Not possible:
+over USB a phone is at most a storage drive and Windows runs nothing from devices by itself (AutoRun for devices was
+removed long ago). The owner chose a guided setup instead. Settings → Stay in sync when apart → **Set up or test a
+relay computer** now has six numbered steps: get PupRelay (**Send the link to my computer** = share sheet with
+`https://github.com/SynthNest/PupTracker/releases/latest`, **Copy link** = clipboard with a selection fallback),
+Extract All, the SmartScreen "Run anyway", Set it up for me (firewall prompt, router / Do it myself…), type the
+address PupRelay shows + Save + Check relay, check off Wi-Fi; plus a line that it keeps itself up to date. The
+remote-control hint now says PupRelay shows the code (Show). `Start here.txt` mentions updates and the phone guide.
+A single-file installer instead of the zip needs a packaging tool (WiX for jpackage --type exe/msi), so it waits for
+the owner's go-ahead to download one.
+
+**Relays follow an app update at once.** Before: the phone told its relays its version only when the app was next
+opened (2.13's check after a version change), and a relay ignored hints for 30 minutes after a check. Now
+`BootReceiver` on `MY_PACKAGE_REPLACED` calls `Updater.tellRelays` (goAsync, a thread, ≤8 s: one latest.json
+request with `X-Pup-App` per relay, answers ignored), and RelayApp's hint limit is 5 minutes (`UPDATE_SOONEST_MS`).
+Hints still only count when the version is above the newest app the relay knows of (`app` in relay-latest.txt).

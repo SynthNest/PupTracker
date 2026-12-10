@@ -22,6 +22,9 @@ locked with their own key: this computer passes it along but can't read it. No a
    someone in by hand, click "Copy address with key" and send them that.
 
 After that it runs quietly: look for the paw icon by the clock. Leave the computer on.
+It keeps itself up to date: about three times a day, and as soon as a phone with a newer Pup Tracker connects, it
+checks Pup Tracker's GitHub page, installs a newer relay and restarts by itself (only one signed by Pup Tracker).
+The app walks you through all of this too: Settings > Stay in sync when apart > Set up or test a relay computer.
 If your router doesn't allow automatic setup, the window shows the steps to do it by hand.
 
 To undo everything: open PupRelay, click "Remove setup...", then delete this folder.

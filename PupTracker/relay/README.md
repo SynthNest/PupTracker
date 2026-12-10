@@ -163,7 +163,8 @@ for updates) and `relay-latest.txt` with its signature `relay-latest.txt.sig`.
 
 **PupRelay.exe** asks GitHub for `relay-latest.txt` 3 minutes after it starts, then about every 8 hours, and also when a
 phone asking for app updates says (header `X-Pup-App`) it has a newer app than the newest one the relay knows of (at
-most every 30 minutes). It installs a newer relay only if:
+most every 5 minutes; 30 before 2.9.2). Since app 2.13.1 a phone pings its relays the moment it has been updated
+(Android's "app updated" signal), so relays follow an app release within minutes. It installs a newer relay only if:
 - `relay-latest.txt` is signed (Ed25519) with the Pup Tracker update key, whose public half is `PupRelay.UPDATE_KEY`.
   The private half is `F:\PupTracker-keys\relay-update.key` on the owner's PC (never committed; back it up). Someone
   who got into the GitHub account still couldn't put code on relay computers.

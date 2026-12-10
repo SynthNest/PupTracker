@@ -3661,6 +3661,13 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
     return res.peer;
   }
 
+  // Where people get PupRelay (2.13.1): the app's GitHub releases, newest first.
+  const RELAY_DOWNLOAD = "https://github.com/SynthNest/PupTracker/releases/latest";
+  function copyRelayLink() {
+    const ok = callNative("copyText", RELAY_DOWNLOAD) === true; // the web view's own clipboard isn't allowed here
+    toast(ok ? "Link copied." : "Couldn't copy: long-press the link to copy it.");
+  }
+
   document.addEventListener("click", (e) => {
     // The button itself, even when the tap lands on the emoji or text inside it.
     const t = e.target, id = (t.closest && t.closest("button") || t).id;
@@ -3673,6 +3680,11 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
         $("#remote-relay").focus();
         if (callNative("relayAdminRelay")) { relayAdminSays("Asking the relay…"); callNative("relayAdmin", "status"); } // shows whether it's private
       }
+    } else if (id === "relay-dl-send") {
+      callNative("shareText", `Pup Tracker relay for Windows: ${RELAY_DOWNLOAD}
+Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay.exe, then click "Set it up for me".`);
+    } else if (id === "relay-dl-copy") {
+      copyRelayLink();
     } else if (id === "remote-on") {
       setRemote(true);
     } else if (id === "remote-off") {

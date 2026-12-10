@@ -313,13 +313,17 @@
         <p class="field-error" id="remote-error" role="alert"></p>
         <button class="secondary" id="relay-guide-toggle" aria-expanded="false" aria-controls="relay-guide">🖥️ Set up or test a relay computer</button>
         <div class="join-box" id="relay-guide" hidden>
-          <ol class="muted tiny relay-steps">
-            <li>On a Windows computer at one of your homes that stays on, unzip <strong>PupRelay</strong> (the PupRelay…windows.zip that comes with Pup Tracker) and double-click <strong>PupRelay.exe</strong>.</li>
-            <li>Click <strong>Set it up for me</strong>. It lets itself through the firewall, opens port 48400 on your router where the router allows it (or shows you how), and starts with Windows.</li>
-            <li>Copy the <strong>Address for the app</strong> it shows into the box below and tap <strong>Save</strong>.</li>
-            <li>Tap <strong>Check relay</strong>. "✓ … answered" means this phone reaches it. Your partner's phone learns the address at your next sync, so only one of you needs to enter it.</li>
-            <li>To check it works away from home, turn Wi-Fi off on this phone and tap <strong>Check relay</strong> again.</li>
+          <p class="muted tiny">A relay is a Windows computer at one of your homes that stays on. It keeps your phones in sync when you're apart, and can't read anything. It takes about 5 minutes; this phone can't install it for you (Windows doesn't let a phone do that), so here's each step.</p>
+          <ol class="relay-steps relay-howto">
+            <li><strong>Get PupRelay onto the computer.</strong> On the computer, open <span class="relay-link" id="relay-dl-link">github.com/SynthNest/PupTracker/releases/latest</span> and download <strong>PupRelay-…-windows.zip</strong>. Easiest: send yourself the link.
+              <div class="row wrap"><button class="secondary small" id="relay-dl-send">📤 Send the link to my computer</button><button class="secondary small" id="relay-dl-copy">Copy link</button></div></li>
+            <li><strong>Unzip it.</strong> Right-click the zip → <strong>Extract All…</strong>, and put it somewhere it can stay, like Documents. (Don't run it from inside the zip.)</li>
+            <li><strong>Open PupRelay.exe.</strong> If Windows says <em>"Windows protected your PC"</em>, click <strong>More info</strong> → <strong>Run anyway</strong>. That only means it isn't signed with a paid certificate.</li>
+            <li><strong>Click "Set it up for me"</strong>, then <strong>Yes</strong> when Windows asks to allow changes (that lets the relay through the firewall: only this program, only port 48400). It also opens the port on your router if the router allows it; if it says it couldn't, click <strong>Do it myself…</strong> there and it shows you how.</li>
+            <li><strong>Connect this phone.</strong> Type the <strong>Address for the app</strong> PupRelay shows into the box below, tap <strong>Save</strong>, then <strong>Check relay</strong>. "✓ … answered" means it works. Your partner's phone gets it by itself at your next sync.</li>
+            <li><strong>Check it from away.</strong> Turn Wi-Fi off on this phone and tap <strong>Check relay</strong> again.</li>
           </ol>
+          <p class="muted tiny">After that it runs by itself (a paw icon by the clock), starts with Windows, and keeps itself up to date: when a new version is out, or as soon as a phone with a newer app connects, it updates and restarts on its own.</p>
           <p class="muted tiny">On a Mac or Linux computer, or to run it without the setup window, see <strong>relay/README.md</strong> in the Pup Tracker files (it needs Java). Set the computer not to sleep.</p>
           <label for="remote-relay">Relay address</label>
           <div class="row"><input id="remote-relay" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="203.0.113.7:48400"><button class="secondary small" id="remote-relay-save">Save</button></div>
@@ -327,7 +331,7 @@
           <p class="muted tiny" id="remote-relay-msg" role="status"></p>
           <div class="relay-admin" id="relay-admin">
             <h4>Run this relay yourself?</h4>
-            <p class="muted tiny" id="relay-admin-intro">Check on it and restart it from here. Type its remote-control code once: it's in <strong>admin-code.txt</strong> next to start-relay.ps1 on the relay computer. Keep the code to yourself; only a phone with it can restart the relay.</p>
+            <p class="muted tiny" id="relay-admin-intro">Check on it and restart it from here. Type its remote-control code once: PupRelay shows it (click <strong>Show</strong> next to Remote-control code), or it's in <strong>admin-code.txt</strong> in the relay's data folder. Keep the code to yourself; only a phone with it can restart the relay.</p>
             <div class="row" id="relay-admin-setup"><input id="relay-admin-code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH-JKLM-NPQR" aria-label="Remote-control code"><button class="secondary small" id="relay-admin-save">Save</button></div>
             <div class="row wrap" id="relay-admin-ready" hidden><button class="secondary small" id="relay-admin-status">Check on it</button><button class="danger-outline small" id="relay-admin-restart">Restart relay</button><button type="button" class="link-button" id="relay-admin-forget">Forget code</button></div>
             <p class="muted tiny" id="relay-admin-msg" role="status"></p>

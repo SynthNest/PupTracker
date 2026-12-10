@@ -473,12 +473,20 @@ people on two different relays simply both connect to both (and keep syncing if 
   partner (not typed or received from the relay itself) counts as that partner's. An open relay can't be told apart and
   counts as your own (its owner lets anyone use it anyway).
 
+### Setting up a relay from the phone (2.13.1)
+Settings → Stay in sync when apart → **Set up or test a relay computer** walks a new person through it step by step:
+**Send the link to my computer** (shares the GitHub download page through any app they like, e.g. email to themselves)
+or **Copy link**, unzipping, the "Windows protected your PC" warning, **Set it up for me**, the router, then typing
+the address PupRelay shows and checking it. (A phone can't install anything on a PC over USB: Windows doesn't allow
+that for any device.)
+
 ### PupRelay keeps itself up to date (2.13)
 PupRelay.exe checks the project's GitHub releases about three times a day, and also as soon as a phone shows up with a
 newer app than it knows of. A newer relay is downloaded, checked, and started in place of the old one within seconds
 (phones reconnect by themselves). It installs only a relay whose update file is signed with the Pup Tracker update key
 (built into PupRelay; the private half never leaves the owner's PC), whose download matches that file's size and
 SHA-256, and which is newer. A version that fails to start 3 times is set aside and the relay built into the exe runs.
+Since 2.13.1 a phone tells its relays the moment the app has been updated, so relays follow within minutes.
 "Keep the relay up to date by itself" in its window switches this off. A relay run as `java PupRelay.java` doesn't
 update itself; it says in its log when a newer one is out.
 

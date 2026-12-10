@@ -272,6 +272,27 @@ final class Updater {
         }, "pup-update-check").start();
     }
 
+    /**
+     * Right after this app was updated (2.13.1): tell its relays the new version (X-Pup-App on a latest.json request),
+     * so a PupRelay that doesn't know of it yet looks for a relay update at once. Nothing else is sent; answers are
+     * ignored. Blocks for at most about 8 seconds in all.
+     */
+    static void tellRelays(Context app) {
+        final long until = System.currentTimeMillis() + 8000;
+        Thread t = new Thread(() -> {
+            try {
+                for (Map.Entry<String, List<InetSocketAddress>> r : SyncHub.lanSync(app).updateRelays()) {
+                    for (InetSocketAddress a : r.getValue()) {
+                        if (System.currentTimeMillis() > until) return;
+                        try { fetch(a, PATH + "latest.json", MAX_MANIFEST, null, null); break; } catch (IOException ignored) { /* its other address */ }
+                    }
+                }
+            } catch (RuntimeException ignored) { /* never let this get in the way of the update */ }
+        }, "pup-update-tell");
+        t.start();
+        try { t.join(8000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+
     // ---------------------------------------------------------------------------------------------- download
 
     /** Download the newest version (if needed), check it, then hand it to Android to ask the person. */
