@@ -307,7 +307,7 @@
       notificationPrivacy: "generic",
       paused: false, pausedAt: 0,
       roleNames: "organizer", checkinReminder: false, checkinTime: "20:00",
-      live: false, bgCheck: true, activityKeep: "forever", notesKeep: "forever", checkinsKeep: "forever", widgetNames: true, clockManual: false, shareLocation: false
+      live: false, bgCheck: true, activityKeep: "forever", notesKeep: "forever", checkinsKeep: "forever", doneKeep: "forever", widgetNames: true, clockManual: false, shareLocation: false
     };
   }
 
@@ -707,6 +707,8 @@
     if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const task = findTask(state, id);
     if (!task) return { ok: false, errors: [{ field: "id", message: "Task not found." }] };
+    const lock = editLock(state, task, ctx.now);
+    if (lock) return { ok: false, reason: lock, errors: [{ field: "_", message: lock === "done" ? "This task is done, so it can't be changed." : "The next one hasn't opened yet. You can change it once it opens." }] };
     const v = validateTaskInput(input, { align: true });
     if (!v.ok) return { ok: false, errors: v.errors };
     const startChanged = task.due.slice(0, 10) !== v.value.due.slice(0, 10) || (task.repeat && task.repeat.freq) !== v.value.repeat.freq;
@@ -716,6 +718,17 @@
     Object.assign(task, v.value, { updatedAt: ctx.now, updatedBy: ctx.by }, moved ? { dueSetAt: ctx.now } : {});
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-edited", ref: task.id, text: task.title });
     return { ok: true, task };
+  }
+
+  /**
+   * Why a task can't be edited right now (2.13.8), or "": "done" once it's done (a pup's own tick can be undone
+   * first; a locked one never), "not-yet" for a repeating task's next copy until it opens. folded: optional.
+   */
+  function editLock(state, task, now, folded) {
+    if (!task) return "";
+    const f = folded || foldLedger(state.ledger);
+    if (f.done.has(task.id)) return "done";
+    return opensAt(state, task, f) > now ? "not-yet" : "";
   }
 
   /** Soft delete (a tombstone is needed for sync). Points already earned stay earned. */
@@ -1400,12 +1413,14 @@
   }
 
   /** Open, done and missed tasks. Routine steps are shown in their routine's checklist instead (but a missed one is listed). */
-  function visibleTasks(state) {
+  function visibleTasks(state, now) {
     const folded = foldLedger(state.ledger);
     const sortKey = (t) => (parseLocal(t.due) ? t.due : "9999");
     const live = state.tasks.filter((t) => !t.deleted);
     const open = live.filter((t) => !t.routineId && !folded.done.has(t.id) && !folded.failed.has(t.id)).sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
-    const done = live.filter((t) => !t.routineId && folded.done.has(t.id))
+    // With `now`: only ones done within this phone's "Keep for" (settings.doneKeep, 2.13.8). Nothing is deleted.
+    const doneFrom = now === undefined ? -Infinity : activityCutoff({ activityKeep: state.settings && state.settings.doneKeep }, now);
+    const done = live.filter((t) => !t.routineId && folded.done.has(t.id) && folded.done.get(t.id).at >= doneFrom)
       .sort((a, b) => folded.done.get(b.id).at - folded.done.get(a.id).at);
     const missed = live.filter((t) => folded.failed.has(t.id))
       .sort((a, b) => folded.failed.get(b.id).at - folded.failed.get(a.id).at);
@@ -3540,6 +3555,7 @@
     pick("activityKeep", Object.keys(ACTIVITY_KEEP));
     pick("notesKeep", Object.keys(ACTIVITY_KEEP));
     pick("checkinsKeep", Object.keys(ACTIVITY_KEEP));
+    pick("doneKeep", Object.keys(ACTIVITY_KEEP));
     if (s.checkinTime !== undefined) { if (parseHHMM(s.checkinTime) === null) fail(errors, `${path}.checkinTime`, "must be HH:mm"); else out.checkinTime = s.checkinTime; }
     if (s.volume !== undefined) { if (typeof s.volume !== "number" || !(s.volume >= 0 && s.volume <= 1)) fail(errors, `${path}.volume`, "must be 0–1"); else out.volume = s.volume; }
     if (s.leadMinutes !== undefined) { if (!Number.isInteger(s.leadMinutes) || s.leadMinutes < 0 || s.leadMinutes > 10080) fail(errors, `${path}.leadMinutes`, "invalid"); else out.leadMinutes = s.leadMinutes; }
@@ -4151,7 +4167,7 @@
 
   return {
     SCHEMA_VERSION, BACKUP_FORMAT, LEGACY_BACKUP_FORMAT, SYNC_FORMAT, LIMITS,
-    REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, OWNER_AVATARS, ALL_AVATARS, AVATAR_FRAMES, AVATAR_BADGES, LEAD_TIMES, ACTIVITY_KEEP, activityCutoff, recentActivity, pruneActivity, recentCheckins, pruneCheckins, doneLocked, tickLocks,
+    REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, OWNER_AVATARS, ALL_AVATARS, AVATAR_FRAMES, AVATAR_BADGES, LEAD_TIMES, ACTIVITY_KEEP, activityCutoff, recentActivity, pruneActivity, recentCheckins, pruneCheckins, doneLocked, tickLocks, editLock,
     validPhoto, avatarLook,
     CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, SHARED_KINDS, CONSEQUENCE_STATUS, ROLE_NAMES, REQUEST_KINDS, REQUEST_STATUS,
     roles, roleOf, roleLock, settleRoles, roleChangeBlocked, forgetPartner, earnerFor, pointsPerson, canManage, forOf,

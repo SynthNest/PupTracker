@@ -2573,3 +2573,48 @@ test("check-ins: 'Keep for' lists only recent ones and forgets older ones on thi
   assert.equal(back.source, "v2");
   assert.equal(back.state.settings.checkinsKeep, "1d", "the choice is saved");
 });
+
+// ------------------------------------------------------------ 2.13.8: no edits once done or before the next one opens
+
+test("a done task can't be edited; a repeating task's next copy only once it opens", () => {
+  const { owner, pup } = ownerPup();
+  const W = "2027-01-05T";
+  const one = C.addTask(owner, { title: "Dishes", due: W + "20:00", points: 10, repeat: { freq: "none" } }, O(W + "09:00")).task;
+  const daily = C.addTask(owner, { title: "Walk", due: W + "18:00", points: 5, repeat: { freq: "daily" } }, O(W + "09:00")).task;
+  syncBoth(owner, pup, at(W + "09:01"));
+  assert.equal(C.editLock(owner, one, at(W + "10:00")), "");
+  assert.ok(C.updateTask(owner, one.id, { title: "Dishes + pans", due: W + "20:00", points: 10, repeat: { freq: "none" } }, O(W + "10:00")).ok);
+  // Done (here by the owner, so it's locked too): no more changes.
+  C.completeTask(owner, one.id, O(W + "11:00"));
+  const r = C.updateTask(owner, one.id, { title: "Changed", due: W + "20:00", points: 50, repeat: { freq: "none" } }, O(W + "11:01"));
+  assert.equal(r.ok, false); assert.equal(r.reason, "done");
+  assert.equal(owner.tasks.find((t) => t.id === one.id).title, "Dishes + pans");
+  // The pup's own tick: undo it first, then it can be changed again.
+  syncBoth(owner, pup, at(W + "11:02"));
+  C.completeTask(pup, daily.id, P(W + "12:00"));
+  syncBoth(owner, pup, at(W + "12:01"));
+  assert.equal(C.editLock(owner, daily, at(W + "12:02")), "done");
+  const next = owner.tasks.find((t) => t.seriesId === daily.seriesId && t.id !== daily.id && !t.deleted);
+  assert.ok(next, "the next copy is there");
+  assert.equal(C.editLock(owner, next, at(W + "12:02")), "not-yet");
+  assert.equal(C.updateTask(owner, next.id, { title: "Long walk", due: next.due, points: 5, repeat: { freq: "daily" } }, O(W + "12:03")).reason, "not-yet");
+  assert.equal(C.editLock(owner, next, at("2027-01-06T00:01")), "", "it opens the next day");
+  assert.ok(C.updateTask(owner, next.id, { title: "Long walk", due: next.due, points: 5, repeat: { freq: "daily" } }, O("2027-01-06T00:01")).ok);
+  assert.ok(C.reopenTask(owner, daily.id, O(W + "12:04")).ok, "the pup's own tick isn't locked");
+  assert.equal(C.editLock(owner, daily, at(W + "12:05")), "");
+});
+
+test("Completed lists only what was done within this phone's 'Keep for'; nothing is deleted", () => {
+  const s = emptyState(at("2027-01-01T09:00"));
+  const a = addT(s, { title: "Old one", due: "2027-01-02T20:00" }, "2027-01-01T09:00");
+  const b = addT(s, { title: "New one", due: "2027-01-10T20:00" }, "2027-01-01T09:00");
+  C.completeTask(s, a.id, ctx("2027-01-02T10:00"));
+  C.completeTask(s, b.id, ctx("2027-01-10T10:00"));
+  const now = at("2027-01-10T12:00");
+  assert.deepEqual(C.visibleTasks(s, now).done.map((t) => t.title), ["New one", "Old one"]);
+  s.settings.doneKeep = "1d";
+  assert.deepEqual(C.visibleTasks(s, now).done.map((t) => t.title), ["New one"]);
+  assert.equal(C.visibleTasks(s).done.length, 2, "without a time, everything (rules use this)");
+  assert.equal(C.foldLedger(s.ledger).balance, a.points + b.points, "points stay");
+  assert.equal(C.loadState(C.serializeState(s), null, ctx(now)).state.settings.doneKeep, "1d");
+});
