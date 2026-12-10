@@ -364,6 +364,11 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zc. Clicks with the app closed play the clicker (2.13.4)
+- [ ] With Live notifications on and the app closed, have your partner click you: the notification plays the
+      **clicker**, not the phone's normal notification sound (also on a phone that had Live notifications before 2.5.11).
+- [ ] Android settings → Apps → Pup Tracker → Notifications: one "Clicks" category (the old one is gone).
+
 ## 4zb. Nothing is late before it could be done (2.13.3)
 - [ ] In the evening, the owner adds a morning routine (due by a time already passed today): the card says it starts
       tomorrow, no step shows Late, no points come off (even with a Missed tasks agreement). Tomorrow it works as usual.
