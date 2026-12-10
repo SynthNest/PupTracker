@@ -1343,6 +1343,11 @@
     list.scrollTop = 0;
   }
   window.addEventListener("resize", () => { if (currentTab === "history") fitActivityList(); });
+  $("#relay-share").addEventListener("change", (e) => {
+    callNative("setRelaySharing", !!e.target.checked);
+    toast(e.target.checked ? "Your partners may now use your relay with their other partners too." : "Your relay is only used between you and each of your partners now.");
+    refreshSyncStatus();
+  });
   $("#notes-keep").addEventListener("change", (e) => {
     if (!(e.target.value in C.ACTIVITY_KEEP)) return;
     // Every relationship on this phone keeps notes for the same time (it's a choice about this phone).
@@ -3525,6 +3530,7 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
     if (!show) return;
     const relays = r.relays || [], lineList = r.lines || [];
     const lines = [], warn = [];
+    const relayCount = new Set([...relays, ...lineList.map((l) => l.relay)]).size;
     // Internet sync goes through a relay now (2.5.10): there's no switch of its own any more. A saved relay turns it
     // on, clearing the relays turns it off; a phone left with it on and no relay (from before) gets a button to stop.
     if (!r.on) {
@@ -3534,7 +3540,8 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
       } else lines.push("No relay computer yet: your phones sync when they're on the same Wi-Fi.");
     } else {
       for (const l of lineList) {
-        lines.push(l.connected ? `Connected to ${esc(l.relay)} ✓${(r.relayKeys || {})[l.relay] ? " 🔒" : ""}`
+        const whose = relayCount > 1 || (r.relayFrom || {})[l.relay] ? ` (${esc(relayLabel(l.relay, r, rels))})` : "";
+        lines.push(l.connected ? `Connected to ${esc(l.relay)}${whose} ✓${(r.relayKeys || {})[l.relay] ? " 🔒" : ""}`
           : homeOnlyRelay(l.relay) ? `Can't reach ${esc(l.relay)} from here: that address only works on the relay computer's own Wi-Fi. Add the "Address for the app" that PupRelay shows.`
           : `Connecting to ${esc(l.relay)}…${LINE_PROBLEM[l.problem] ? ` (${LINE_PROBLEM[l.problem]})` : ""}`);
       }
@@ -3565,6 +3572,18 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
         unseen: (n) => `${n}: not seen at the relay yet. Their phone needs this version and the same relay (it learns it at your next sync).`
       };
       for (const [key, names] of groups) lines.push(GROUP_LINE[key](esc(names.length > 4 ? `${names.slice(0, 3).join(", ")} & ${names.length - 3} more` : andList(names)), names.length > 1));
+      // Borrowed relays (2.12): someone else's computer, used only with them unless they allow more.
+      for (const relay of relays) {
+        const from = (r.relayFrom || {})[relay];
+        if (!from) continue;
+        const st = rels.find((x) => x.partner.deviceId === from), n = esc(st ? partnerNameOf(st) : "a partner");
+        lines.push(`${esc(relay)} is ${n}'s relay computer: this phone uses it with ${n}, and with others only if ${n} allows it.`);
+      }
+      // Which relay each partner meets this phone at, when there's more than one relay around (2.12).
+      if (relayCount > 1 && rels.length > 1) {
+        const via = rels.map((st) => { const v = ((peerStatus(st.partner.deviceId).remote || {}).via || [])[0]; return v ? `${esc(partnerNameOf(st))} → ${esc(relayLabel(v, r, rels))}` : ""; }).filter(Boolean);
+        if (via.length) lines.push(`Meeting relays: ${via.join(" · ")}.`);
+      }
       if (r.test) lines.push("Test mode: Wi-Fi is skipped.");
       const who = namesShort();
       if (!state.settings.live) warn.push(`<p class="remote-warn">⚠️ While Pup Tracker isn't on screen, ${esc(who)} can't reach this phone, so changes wait ${relays.length || lineList.length ? (state.settings.bgCheck !== false ? "at the relay computer until this phone's next background check (about every half hour) or until you open it" : "at the relay computer until you open it") : "until you both have it open"}. To stay in sync when you switch apps or lock the phone, turn on Live notifications.</p><button class="primary small" id="remote-live">Turn on Live notifications</button>`);
@@ -3572,8 +3591,23 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
     }
     $("#remote-status").innerHTML = lines.join("<br>");
     $("#remote-warn").innerHTML = warn.join("");
+    // Only the person whose relay it is decides whether partners pass it on (2.12).
+    const shareBox = $("#relay-share-box");
+    if (shareBox) {
+      shareBox.hidden = !(r.on && relays.some((x) => !(r.relayFrom || {})[x]));
+      $("#relay-share").checked = !!r.relayShare;
+    }
     const rl = $("#remote-relay");
     if (rl && document.activeElement !== rl) rl.value = relays.join(", ");
+  }
+
+  /** Whose relay this is, in words (2.12): "the relay you added", "Nebula's relay", or its address. */
+  function relayLabel(relay, r, rels) {
+    const from = (r.relayFrom || {})[relay];
+    if (from) { const st = rels.find((x) => x.partner.deviceId === from); return `${st ? partnerNameOf(st) : "a partner"}'s relay`; }
+    if ((r.relays || []).includes(relay)) return "the relay you added";
+    for (const st of rels) if ((((peerStatus(st.partner.deviceId).remote) || {}).peerRelays || []).includes(relay)) return `${partnerNameOf(st)}'s relay`;
+    return relay;
   }
 
   /** Internet sync on (a relay was saved) or off. */

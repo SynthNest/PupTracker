@@ -364,6 +364,18 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4x. Several relays, and whose relay it is (2.12)
+- [ ] Two phones on two different relays (each typed its own): Settings → Stay in sync when apart on each shows
+      "Connected to …" for both relays, and a click or a Tracker look arrives within seconds. Switch either relay
+      computer off: it still works through the other.
+- [ ] A phone with no relay pairs with you: it takes yours and says "<your name>'s relay computer: this phone uses it
+      with <you>, and with others only if <you> allow it". It can't make an invite for someone new ("belongs to …").
+- [ ] On the relay owner's phone, tick **Partners may use my relay with their other partners**: within a minute (both
+      apps open) the other phone can make an invite. Untick it: it can't again.
+- [ ] Unlink that partner: their relay disappears from the other phone's Settings.
+- [ ] With 3+ partners on different relays: Settings shows "Meeting relays: A → …, B → …" and every partner shows
+      "connected through the relay now".
+
 ## 4w. Tracker: location sharing (2.11)
 - [ ] More → Tracker on both phones: "No location-sharing agreement yet" → **Make one** → Agreements opens with
       "Location sharing" filled in → Add. The other phone agrees.

@@ -2440,3 +2440,56 @@ first-run sign-in skipped, nothing accepted). B's app closed + moved: A's newest
 B back to "GPS on", GPS unregistered ~45 s after the last question. B switched off while A looked: A shows "isn't
 sharing". Not verified: Samsung battery limits, real GPS indoors, the Wi-Fi path between real phones (emulators can't
 reach each other directly), the permission dialogs (granted with adb here).
+
+## 63. v2.12.0 Several relays: meeting relays and relay consent (2026-12-09)
+**Owner's question:** does it break anything when partners each run their own relay, should relays network together,
+and is it OK to use someone's relay automatically. Findings (reported before any change):
+- Two people on two relays already worked: each phone uses its relays plus the partner's (`relaysFor`), so both
+  connect to both. But `MAX_LINES = 3` was filled first come first served: with 4+ distinct relays among a person and
+  their partners, two partners could have no line in common (only clock meetings every 2–6 min, no waiting letters,
+  Tracker "away").
+- Leak: a phone without a relay adopts its partner's (`adoptRelays`) and then told it (with its private key) to all
+  its other partners, who used that computer without its owner agreeing.
+- Relay-to-relay networking: rejected for now (home PCs often can't reach each other, relays would learn where
+  inboxes live, a bad relay could drop or flood, much relay code). The owner agreed to the two fixes below.
+
+**Fix 1, meeting relays (LanSync):** `meetingOrder(key, relays)` sorts a pair's relays by SHA-256(pairing key ‖ 0 ‖
+address); both phones compute it over the same set (what each told the other), so they agree on the first, the
+pair's meeting relay. `planLines(ranked, max)`: every partner's meeting relay (no limit; ≤ 8 partners), then second
+choices, then the rest, while fewer than `MAX_LINES` (now 5). `updateLines` uses it; `lineRelays` lists the meeting
+relay first. Self-healing: if the two phones briefly disagree (stale info), they fall back to clock meetings, which
+exchange addresses.
+
+**Fix 2, relay consent:**
+- `relayFrom` (prefs, relay → partner id): relays taken from a partner. Typed ones have no entry. `adoptRelays` now
+  records the partner; `setRelays` forgets entries of removed relays, and a relay typed *with its key* becomes the
+  person's own; `unpair` removes that partner's relays (and keeps `relayShare` when the last partner goes).
+- `myRelaysFor(peer)` / `tellable(...)`: what a partner (or, with null, someone being paired) may know: own relays, ones
+  from that very partner, and ones from a partner who allows passing them on. `myInfoFor(peer)` replaces `myInfo()`
+  everywhere (addresses exchange, letters, connection codes, invites, pairing info, `withRelays`); pairing and invites
+  use `myRelaysFor(null)`. `relaysFor(id, info)` (lines, punch meetings) uses it too.
+- `RemoteLink.Info.shareable` ("relayshare host:port", older phones ignore it): set only for the sender's own relays
+  while its person allows (`relayShare`, Settings switch, `setRelaySharing` bridge, off by default). One step only: a
+  relay passed on is never marked passable again. When a giver's mark changes, the phone resends its info.
+- Migration (once, `relayFromSet`): a private relay whose key this phone didn't save (typed or from the relay) but a
+  partner told it counts as that partner's; open relays can't be told apart and stay "own".
+- New invite error when the only relay is someone else's and not shareable.
+
+**Bug found while testing (old, made worse by 2.12):** `storePeerInfo` drops info equal to this phone's own places
+("never take our own addresses"). Two phones without global addresses (emulators; mobile data without IPv6) on the
+same relay send identical info, so each threw the other's updates away: relay keys and the new share mark never
+arrived. `ownPlaces` now never matches info without any address or endpoint (nothing of ours to mistake then).
+
+**UI:** relay card labels ("(Pup's relay)"), a line per borrowed relay, "Meeting relays: A → … · B → …" with several
+partners and relays, the owner's switch (shown when the phone has a relay of its own). Partner status gets `via`.
+
+**Verified:** JVM 141 (new `RelayChoiceTest`: same order on both phones; the old failure case; 200 random groups of
+3–12 people with 0–2 relays each where every pair shares a planned line; extras capped, meeting relays not; the
+consent rule; the `relayshare` line and its filtering), Node 115, lint 0. Emulators (API 33): A on the real relay, B
+on its own private test relay (48401, `--key F:\Tools\tmp\key-test\relay-key.txt`): both connected to both, same
+meeting relay, Tracker location arrived. B with no relay adopted A's ("relayFrom" = A); B's invite refused with "belongs
+to Pup…" while A's sharing was off, worked once A switched it on, refused again after off (after the ownPlaces fix;
+before it, A's update never landed). Settings screens checked. Not verified: unlinking removes the borrowed relay (code
+only), 3+ phones on emulators (covered by the random-group test), real phones. Emulator relay lines get reset after a
+few idle minutes (emulator NAT), so presence flaps there; not seen on real phones.
+

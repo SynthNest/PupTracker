@@ -448,6 +448,26 @@ port, and then on port 443 (the web's own port). Each phone remembers which way 
 what's inside is sealed with your own keys exactly as before. For port 443 to work from outside, the relay's router has
 to pass TCP 443 on to the relay computer's port 48400 too (optional; see relay/README.md). The relay needs 2.8 for this.
 
+### Several partners, several relays (2.12)
+Partners don't have to share one relay. Each phone uses its own relay plus the ones its partners tell it about, so two
+people on two different relays simply both connect to both (and keep syncing if either computer is off).
+- **Every pair keeps one relay in common.** Both phones of a pair work out the same *meeting relay* from their pairing
+  key and always keep a connection there, however many other relays they have. Before 2.12 a phone kept at most 3
+  relay connections, first come first served, so in a group with 4 or more different relays two partners could end up
+  on none in common (then they only synced every few minutes, letters couldn't wait, and the Tracker said "away").
+  Now: every partner's meeting relay, then extras up to 5 connections in all.
+- **Someone else's relay is theirs to share.** A relay taken from a partner (a phone without its own takes its
+  partner's when they pair) is used with that partner only. It isn't passed on to your other partners, and it can't
+  be used to invite someone new, unless the relay's owner switches on **Partners may use my relay with their other
+  partners** (Settings → Stay in sync when apart; off by default; one step only, never further). Unlinking the partner
+  removes their relay from your phone. Settings shows whose each relay is ("Nebula's relay") and, with several
+  partners and relays, which relay each partner meets you at.
+- A relay never reads anything either way; what an owner shares is their computer's time, and the fact that it sees
+  when phones connect.
+- Phones updated from older versions work out which relays were borrowed: a private relay whose key came from a
+  partner (not typed or received from the relay itself) counts as that partner's. An open relay can't be told apart and
+  counts as your own (its owner lets anyone use it anyway).
+
 ## Requirements and limitations
 - Android 6.0 (API 23) or newer, with an up-to-date **Android System WebView** (Chrome 80 or newer recommended). If the WebView is too old, the app shows a message asking you to update it.
 - Reminders arrive at the exact minute where Android allows it. On Android 14 and newer, that needs **Alarms & reminders** to be allowed for the app; Settings in the app shows a button for it. Without it, reminders can be a minute or two late.

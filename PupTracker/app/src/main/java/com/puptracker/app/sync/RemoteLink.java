@@ -347,6 +347,11 @@ public final class RemoteLink {
         public final List<String> relays = new ArrayList<>(); // relay computers this phone uses (2.4), "host:port"
         /** Keys of those relays this phone knows (2.7): "host:port" → 16-character code. Older phones ignore them. */
         public final java.util.Map<String, String> relayKeys = new java.util.TreeMap<>();
+        /**
+         * Which of those relays the partner may tell its other partners about (2.12): the sender's own relays, when its
+         * person allows that. A relay without this may only be used between these two phones. Older phones ignore it.
+         */
+        public final List<String> shareable = new ArrayList<>();
         public String endpoint = "";
         public long at;
         /** The phone opens fresh session keys (2.8, SyncProtocol.TYPE_FRESH). Older phones ignore the line. */
@@ -354,7 +359,7 @@ public final class RemoteLink {
 
         /** Same places, ignoring when it was written. */
         public boolean samePlaces(Info o) {
-            return o != null && port == o.port && punchPort == o.punchPort && udpPort == o.udpPort && addrs.equals(o.addrs) && relays.equals(o.relays) && relayKeys.equals(o.relayKeys) && endpoint.equals(o.endpoint);
+            return o != null && port == o.port && punchPort == o.punchPort && udpPort == o.udpPort && addrs.equals(o.addrs) && relays.equals(o.relays) && relayKeys.equals(o.relayKeys) && shareable.equals(o.shareable) && endpoint.equals(o.endpoint);
         }
         /** Nothing to reach this phone by: no address, no public address, no relay. */
         public boolean isEmpty() { return addrs.isEmpty() && endpoint.isEmpty() && relays.isEmpty(); }
@@ -371,6 +376,7 @@ public final class RemoteLink {
         for (java.util.Map.Entry<String, String> e : i.relayKeys.entrySet()) {
             if (i.relays.contains(e.getKey())) sb.append("relaykey ").append(e.getKey()).append(' ').append(e.getValue()).append('\n');
         }
+        for (String r : i.shareable) if (i.relays.contains(r)) sb.append("relayshare ").append(r).append('\n');
         if (i.fresh) sb.append("fresh 1\n");
         sb.append("at ").append(i.at).append('\n');
         return sb.toString();
@@ -407,6 +413,7 @@ public final class RemoteLink {
                         if (r != null && c != null && i.relayKeys.size() < MAX_RELAYS) i.relayKeys.put(r, c);
                         break;
                     }
+                    case "relayshare": { String r = relayAddress(v); if (r != null && i.shareable.size() < MAX_RELAYS && !i.shareable.contains(r)) i.shareable.add(r); break; }
                     case "fresh": i.fresh = "1".equals(v); break;
                     case "at": i.at = Long.parseLong(v); break;
                     default: break;
@@ -414,6 +421,7 @@ public final class RemoteLink {
             } catch (NumberFormatException ignored) { }
         }
         if (i.port < 1024 || i.port > 65535 || i.punchPort < 1024 || i.punchPort > 65535) return null;
+        i.shareable.retainAll(i.relays);
         return i;
     }
 

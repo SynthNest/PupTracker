@@ -175,6 +175,13 @@ helps on networks that filter what traffic looks like rather than which port it 
 
 "Check on it" in the app (Run this relay yourself?) also says how many connections came as secure web traffic since the relay started.
 
+## Several relays and sharing yours (2.12)
+Partners can each run their own relay; their phones connect to both (each pair keeps one "meeting relay" in common).
+A partner's phone that took your relay's address from yours uses it only with you. It passes it on to its other
+partners (and their partners' phones would connect here) only if you switch on **Partners may use my relay with their
+other partners** in the app (Settings → Stay in sync when apart). Nothing changes on the relay itself for this; to
+really keep everyone else out, make the relay private (above) and only give the key to people you choose.
+
 ## What the relay can and can't see
 - It sees the phones' IP addresses, when they meet and how much they send (plain connections aren't TLS-wrapped, so
   whoever carries the traffic, like an ISP, sees that much too: who talks to the relay, when and how much, never what;

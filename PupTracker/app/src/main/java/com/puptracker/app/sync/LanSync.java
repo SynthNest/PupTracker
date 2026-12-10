@@ -451,7 +451,7 @@ public final class LanSync {
                     if (foreground || background) { ensureServer(); startNsd(); }
                 }
                 SyncCrypto.wipe(res.key);
-                adoptRelays(relaysIn(res.hostInfoJson), peer.optString("name"));
+                adoptRelays(relaysIn(res.hostInfoJson), peer.optString("deviceId"), peer.optString("name"));
                 JSONObject d = new JSONObject();
                 d.put("ok", true); d.put("initiator", true); d.put("peer", peer);
                 listener.onSyncEvent("pairResult", d);
@@ -619,6 +619,16 @@ public final class LanSync {
     public synchronized void unpair(String peer) {
         List<String> ids = peers();
         if (!ids.remove(peer)) return;
+        // A relay taken from this partner was theirs to lend: it goes when they do (2.12).
+        Map<String, String> from = relayOrigins();
+        if (from.containsValue(peer)) {
+            List<String> keep = new ArrayList<>();
+            for (String r : myRelays()) if (!peer.equals(from.get(r))) keep.add(r);
+            from.values().removeAll(Collections.singleton(peer));
+            saveRelayOrigins(from);
+            prefs().edit().putString("relays", android.text.TextUtils.join("\n", keep)).apply();
+            relayState = "";
+        }
         peerPrefs(peer).edit().clear().commit();
         setPeers(ids);
         lastRoutes.remove(peer); lastSentInfo.remove(peer); lastSentInfoAt.remove(peer);
@@ -630,9 +640,11 @@ public final class LanSync {
         stopNsd();
         if (!ids.isEmpty()) { if (server != null) startNsd(); return; }
         stopRemote();
-        // The relay computer is this person's own, not the partner's: keep it for the next pairing.
+        // The relay computer is this person's own, not the partner's: keep it for the next pairing, and whether they
+        // let partners pass it on.
         String relays = prefs().getString("relays", "");
-        prefs().edit().clear().putString("relays", relays).apply();
+        boolean share = relaySharing();
+        prefs().edit().clear().putString("relays", relays).putBoolean("relayShare", share).putString("relayFrom", "{}").putBoolean("relayFromSet", true).apply();
         try {
             KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
@@ -747,7 +759,7 @@ public final class LanSync {
                 if (foreground || background) startNsd();
             }
             SyncCrypto.wipe(key);
-            adoptRelays(relaysIn(clientInfoJson), peer.optString("name"));
+            adoptRelays(relaysIn(clientInfoJson), peer.optString("deviceId"), peer.optString("name"));
             JSONObject d = new JSONObject();
             d.put("ok", true); d.put("initiator", false); d.put("peer", peer);
             listener.onSyncEvent("pairResult", d);
@@ -792,7 +804,7 @@ public final class LanSync {
             String p = peer;
             if (!remoteOn() || p == null) return "";
             storePeerInfo(p, info, false);
-            String mine = RemoteLink.format(myInfo());
+            String mine = RemoteLink.format(myInfoFor(p));
             markInfoSent(p);
             return mine;
         }
@@ -972,7 +984,7 @@ public final class LanSync {
         byte[] key;
         synchronized (this) { key = isPeer(peer) ? loadKey(peer) : null; }
         if (key == null || !remoteOn()) { SyncCrypto.wipe(key); return ""; }
-        try { return RemoteLink.encodeCode(key, RemoteLink.format(myInfo()), random); }
+        try { return RemoteLink.encodeCode(key, RemoteLink.format(myInfoFor(peer)), random); }
         catch (Exception e) { return ""; }
         finally { SyncCrypto.wipe(key); }
     }
@@ -1003,7 +1015,7 @@ public final class LanSync {
         RemoteLink.Info i = RemoteLink.parse(info, remoteTestMode);
         if (i == null) return "That code couldn't be read. Ask for a new one.";
         if (i.at < System.currentTimeMillis() - CODE_MAX_AGE_MS) return "That code is more than a week old. Ask for a new one.";
-        if (i.samePlaces(myInfo())) return "That's this phone's own code. Paste the one from your partner's phone.";
+        if (ownPlaces(i)) return "That's this phone's own code. Paste the one from your partner's phone.";
         if (i.isEmpty()) return "Your partner's phone has no internet address right now. Ask them to try again on another network, or set a public address.";
         storePeerInfo(who[0], info, true);
         return "";
@@ -1045,6 +1057,8 @@ public final class LanSync {
         JSONObject keys = new JSONObject(); // which of them this phone has a key for (2.7)
         for (String rl : myRelays()) { String k = relayKeyFor(rl); if (k != null) keys.put(rl, RelayKey.format(k)); }
         r.put("relayKeys", keys);
+        r.put("relayFrom", new JSONObject(relayOrigins())); // relay → the partner it was taken from (2.12)
+        r.put("relayShare", relaySharing());
         r.put("relayState", relayState);
         r.put("lines", lineStatus());
         r.put("mine", new JSONArray(myAddresses()));
@@ -1060,6 +1074,8 @@ public final class LanSync {
         r.put("peerAddrs", new JSONArray(peer == null ? new ArrayList<String>() : peer.addrs));
         r.put("peerEndpoint", peer == null ? "" : peer.endpoint);
         r.put("peerRelays", new JSONArray(peer == null ? new ArrayList<String>() : peer.relays));
+        List<String> via = lineRelays.get(id); // the relays letters go through, the pair's meeting relay first (2.12)
+        r.put("via", new JSONArray(via == null ? new ArrayList<String>() : via));
         r.put("peerInfoAt", peer == null ? 0 : peer.at);
         String route = lastRoutes.get(id);
         r.put("lastRoute", route == null ? "" : route);
@@ -1072,22 +1088,54 @@ public final class LanSync {
         return r;
     }
 
-    RemoteLink.Info myInfo() {
+    /**
+     * This phone's places as told to one partner (null: someone being paired with), with only the relays that partner
+     * may know of (2.12, see myRelaysFor).
+     */
+    RemoteLink.Info myInfoFor(String peer) { return withRelaysFor(myPlaces(), peer); }
+
+    /** This phone's addresses and ports, without relays. */
+    private RemoteLink.Info myPlaces() {
         RemoteLink.Info i = new RemoteLink.Info();
         ServerSocket s = server;
         i.port = s != null && !s.isClosed() ? s.getLocalPort() : DEFAULT_PORT;
         i.addrs.addAll(myAddresses());
         i.udpPort = UdpLink.PORT;
         i.endpoint = prefs().getString("myEndpoint", "");
-        i.relays.addAll(myRelays());
-        for (String r : i.relays) { String k = relayKeyFor(r); if (k != null) i.relayKeys.put(r, k); } // partners learn them (2.7)
         i.at = System.currentTimeMillis();
         return i;
     }
 
+    private RemoteLink.Info withRelaysFor(RemoteLink.Info base, String peer) {
+        RemoteLink.Info i = new RemoteLink.Info();
+        i.port = base.port; i.punchPort = base.punchPort; i.udpPort = base.udpPort; i.addrs.addAll(base.addrs);
+        i.endpoint = base.endpoint; i.at = base.at; i.fresh = base.fresh;
+        i.relays.addAll(myRelaysFor(peer));
+        Map<String, String> from = relayOrigins();
+        boolean share = relaySharing();
+        for (String r : i.relays) {
+            String k = relayKeyFor(r);
+            if (k != null) i.relayKeys.put(r, k); // partners learn them (2.7)
+            if (share && !from.containsKey(r)) i.shareable.add(r); // only ever this person's own relays (2.12)
+        }
+        return i;
+    }
+
+    /** Whether these are this phone's own places, as told to anyone (never take them for a partner's). */
+    private boolean ownPlaces(RemoteLink.Info i) {
+        if (i == null) return false;
+        // Without an address there's nothing of this phone's to mistake: two phones without IPv6 on the same relay tell
+        // each other the same ports and relay, and each must still take the other's news (relay keys, sharing).
+        if (i.addrs.isEmpty() && i.endpoint.isEmpty()) return false;
+        RemoteLink.Info base = myPlaces();
+        if (i.samePlaces(withRelaysFor(base, null))) return true;
+        for (String id : peers()) if (i.samePlaces(withRelaysFor(base, id))) return true;
+        return false;
+    }
+
     private static String placesKey(RemoteLink.Info i) {
         RemoteLink.Info c = new RemoteLink.Info();
-        c.port = i.port; c.punchPort = i.punchPort; c.udpPort = i.udpPort; c.addrs.addAll(i.addrs); c.relays.addAll(i.relays); c.relayKeys.putAll(i.relayKeys); c.endpoint = i.endpoint; c.at = 0;
+        c.port = i.port; c.punchPort = i.punchPort; c.udpPort = i.udpPort; c.addrs.addAll(i.addrs); c.relays.addAll(i.relays); c.relayKeys.putAll(i.relayKeys); c.shareable.addAll(i.shareable); c.endpoint = i.endpoint; c.at = 0;
         return RemoteLink.format(c);
     }
 
@@ -1149,19 +1197,21 @@ public final class LanSync {
 
     private void storePeerInfo(String peer, String text, boolean force) {
         RemoteLink.Info i = RemoteLink.parse(text, remoteTestMode);
-        if (i == null || i.samePlaces(myInfo())) return; // never take our own addresses for the partner's
-        if (isPeer(peer)) adoptRelays(i.relays, peerPrefs(peer).getString("peerName", ""));
+        if (i == null || ownPlaces(i)) return; // never take our own addresses for the partner's
+        if (isPeer(peer)) adoptRelays(i.relays, peer, peerPrefs(peer).getString("peerName", ""));
         synchronized (this) {
             if (!isPeer(peer)) return;
             RemoteLink.Info old = peerInfo(peer);
             if (!force && old != null && i.at < old.at) return;
             peerPrefs(peer).edit().putString("peerInfo", text).apply();
             if (old == null || !old.relays.equals(i.relays)) updateLines(); // letters go through the partner's relay too
+            // What this phone may tell its other partners depends on what this one allows (2.12).
+            if (old != null && !old.shareable.equals(i.shareable) && relayOrigins().containsValue(peer)) { lastSentInfo.clear(); updateLines(); }
         }
     }
 
     private void markInfoSent(String peer) {
-        RemoteLink.Info mine = myInfo();
+        RemoteLink.Info mine = myInfoFor(peer);
         lastSentInfo.put(peer, placesKey(mine));
         lastSentInfoAt.put(peer, System.currentTimeMillis());
         rememberKnown(peer, mine);
@@ -1190,7 +1240,7 @@ public final class LanSync {
 
     private boolean needInfoSend(String peer) {
         Long at = lastSentInfoAt.get(peer);
-        return !placesKey(myInfo()).equals(lastSentInfo.get(peer)) || at == null || System.currentTimeMillis() - at > ADDR_RESEND_MS;
+        return !placesKey(myInfoFor(peer)).equals(lastSentInfo.get(peer)) || at == null || System.currentTimeMillis() - at > ADDR_RESEND_MS;
     }
 
     /** The local network first (unchanged from before internet sync), then the partner's internet addresses. */
@@ -1309,7 +1359,7 @@ public final class LanSync {
             listener.onSyncEvent("mediaReady", d);
         }
         try {
-            String theirs = SyncProtocol.exchangeAddresses(in, out, key, RemoteLink.format(myInfo()), random);
+            String theirs = SyncProtocol.exchangeAddresses(in, out, key, RemoteLink.format(myInfoFor(w.peer)), random);
             storePeerInfo(w.peer, theirs, false);
             markInfoSent(w.peer);
         } catch (Exception e) {
@@ -1346,7 +1396,7 @@ public final class LanSync {
         try (Socket s = connect(addr, port, MEDIA_TIMEOUT_MS)) {
             byte[] k = useFresh(peer, false) ? SyncProtocol.freshKey(s.getInputStream(), s.getOutputStream(), key, random) : key;
             String theirs;
-            try { theirs = SyncProtocol.exchangeAddresses(s.getInputStream(), s.getOutputStream(), k, RemoteLink.format(myInfo()), random); }
+            try { theirs = SyncProtocol.exchangeAddresses(s.getInputStream(), s.getOutputStream(), k, RemoteLink.format(myInfoFor(peer)), random); }
             finally { if (k != key) SyncCrypto.wipe(k); }
             storePeerInfo(peer, theirs, false);
             markInfoSent(peer);
@@ -1379,7 +1429,7 @@ public final class LanSync {
         Thread t;
         synchronized (this) { t = punchThread; }
         RemoteLink.Info i = peerInfo(peer);
-        return t != null && t.isAlive() && (!punchPairs(i).isEmpty() || !relaysFor(i).isEmpty() || covered(peer));
+        return t != null && t.isAlive() && (!punchPairs(i).isEmpty() || !relaysFor(peer, i).isEmpty() || covered(peer));
     }
 
     /** Try again next window, or give up and say so. */
@@ -1630,7 +1680,7 @@ public final class LanSync {
             } else if (work == null && !forcedPunch() && recentlyOnWifi(peer)) {
                 return; // together on the local network: nothing to punch for
             }
-            Punched met = punchBoth(peerInfo(peer), key, deadline);
+            Punched met = punchBoth(peer, peerInfo(peer), key, deadline);
             if (met == null) return;
             s = met.pipe;
             s.setReadTimeout(TIMEOUT_MS);
@@ -1717,12 +1767,12 @@ public final class LanSync {
      * on the same one. A partner on an older version doesn't announce a UDP port or relays, so only TCP is tried with
      * them. key: the pairing key, or an invite's secret while pairing. peer may be null (only relays are tried then).
      */
-    private Punched punchBoth(RemoteLink.Info peer, byte[] key, final long deadline) {
+    private Punched punchBoth(String peerId, RemoteLink.Info peer, byte[] key, final long deadline) {
         final List<InetSocketAddress[]> pairs = "udp".equals(punchMode) || "relay".equals(punchMode) ? new ArrayList<>() : punchPairs(peer);
         final int udpPort = UdpLink.portFor(key);
         final List<InetSocketAddress> targets = "tcp".equals(punchMode) || "relay".equals(punchMode) ? new ArrayList<>() : udpTargets(peer, udpPort);
         final List<java.net.DatagramSocket> socks = targets.isEmpty() ? new ArrayList<>() : udpSockets(targets, udpPort);
-        final List<String> relays = "udp".equals(punchMode) || "tcp".equals(punchMode) ? new ArrayList<>() : relaysFor(peer);
+        final List<String> relays = "udp".equals(punchMode) || "tcp".equals(punchMode) ? new ArrayList<>() : relaysFor(peerId, peer);
         if (pairs.isEmpty() && socks.isEmpty() && relays.isEmpty()) return null;
         final AtomicBoolean[] stops = {new AtomicBoolean(), new AtomicBoolean(), new AtomicBoolean()}; // by rank
         final LinkedBlockingQueue<Object[]> won = new LinkedBlockingQueue<>(); // {rank, connection or null}
@@ -1820,11 +1870,152 @@ public final class LanSync {
         return out;
     }
 
-    /** The relays to meet a partner at: this phone's and the ones the partner told us about. */
-    private List<String> relaysFor(RemoteLink.Info peer) {
+    /**
+     * The relays to meet a partner at: the ones this phone tells them about and the ones they told this phone about.
+     * id null: someone being paired with.
+     */
+    private List<String> relaysFor(String id, RemoteLink.Info peer) {
         if (peer != null) for (Map.Entry<String, String> e : peer.relayKeys.entrySet()) heardKeys.put(e.getKey(), e.getValue());
-        List<String> out = myRelays();
+        List<String> out = myRelaysFor(id);
         if (peer != null) for (String r : peer.relays) if (!out.contains(r) && out.size() < 2 * RemoteLink.MAX_RELAYS) out.add(r);
+        return out;
+    }
+
+    // ----------------------------------------------------------------- whose relay is it (2.12)
+    //
+    // A relay is someone's own computer. One typed on this phone is this person's to share. One taken from a partner
+    // (adoptRelays) is used only with that partner and told to nobody else, unless that partner's phone said its
+    // person allows it (RemoteLink.Info.shareable, only ever for their own relays: one step, never further).
+
+    /** Relays this phone took from a partner: "host:port" → that partner's id. Every other relay was typed here. */
+    private Map<String, String> relayOrigins() {
+        SharedPreferences p = prefs();
+        if (!p.getBoolean("relayFromSet", false)) migrateRelayOrigins();
+        Map<String, String> out = new java.util.TreeMap<>();
+        try {
+            JSONObject o = new JSONObject(p.getString("relayFrom", "{}"));
+            for (java.util.Iterator<String> it = o.keys(); it.hasNext(); ) {
+                String r = it.next(), id = o.optString(r, "");
+                if (RemoteLink.relayAddress(r) != null && !id.isEmpty()) out.put(r, id);
+            }
+        } catch (JSONException e) { /* none */ }
+        return out;
+    }
+
+    private void saveRelayOrigins(Map<String, String> m) {
+        prefs().edit().putString("relayFrom", new JSONObject(m).toString()).putBoolean("relayFromSet", true).apply();
+    }
+
+    /**
+     * Before 2.12 a relay taken from a partner was saved like a typed one. A private relay whose key this phone didn't
+     * save itself, but a partner told it, is taken to be from that partner. An open relay can't be told apart and
+     * counts as typed (its owner lets anyone use it).
+     */
+    private void migrateRelayOrigins() {
+        Map<String, String> out = new java.util.TreeMap<>();
+        Map<String, String> saved = savedRelayKeys();
+        for (String r : myRelays()) {
+            if (saved.containsKey(r)) continue;
+            String best = null;
+            long at = -1;
+            for (String id : peers()) {
+                RemoteLink.Info i = peerInfo(id);
+                if (i != null && i.relays.contains(r) && i.relayKeys.containsKey(r) && i.at > at) { best = id; at = i.at; }
+            }
+            if (best != null) out.put(r, best);
+        }
+        saveRelayOrigins(out);
+    }
+
+    /** Whether this person lets partners tell their other partners about this phone's own relays (off at first). */
+    private boolean relaySharing() { return prefs().getBoolean("relayShare", false); }
+
+    /** Allow or stop partners passing this phone's own relays on to their other partners (2.12). */
+    public void setRelaySharing(boolean on) {
+        if (relaySharing() == on) return;
+        prefs().edit().putBoolean("relayShare", on).apply();
+        lastSentInfo.clear(); // partners hear at the next sync, or now if they're on a line
+        try { letterWork.execute(() -> { for (String peer : peers()) sendPlacesByLetter(peer); }); } catch (RuntimeException ignored) { }
+    }
+
+    /**
+     * This phone's relays a partner may know of and meet it at (peer null: someone being paired with): its own ones,
+     * one taken from that very partner, and one taken from another partner who allows passing it on.
+     */
+    private List<String> myRelaysFor(String peer) {
+        List<String> mine = myRelays();
+        Map<String, String> from = relayOrigins();
+        if (from.isEmpty()) return mine;
+        Map<String, List<String>> passable = new HashMap<>();
+        for (String giver : new java.util.HashSet<>(from.values())) {
+            RemoteLink.Info i = isPeer(giver) ? peerInfo(giver) : null;
+            passable.put(giver, i == null ? Collections.<String>emptyList() : i.shareable);
+        }
+        return tellable(mine, from, peer, passable);
+    }
+
+    /**
+     * The rule of myRelaysFor, on its own: mine (this phone's relays), from (relay → the partner it was taken from),
+     * peer (who's asking; null: someone new), passable (giver → the relays they let this phone pass on).
+     */
+    static List<String> tellable(List<String> mine, Map<String, String> from, String peer, Map<String, List<String>> passable) {
+        List<String> out = new ArrayList<>();
+        for (String r : mine) {
+            String giver = from.get(r);
+            List<String> ok = giver == null ? null : passable.get(giver);
+            if (giver == null || giver.equals(peer) || ok != null && ok.contains(r)) out.add(r);
+        }
+        return out;
+    }
+
+    /** Who a relay of this phone came from, for messages ("your partner" when unknown). */
+    private String relayOwnerName(String relay) {
+        String giver = relayOrigins().get(relay);
+        String name = giver == null ? "" : peerPrefs(giver).getString("peerName", "");
+        return name.isEmpty() ? "your partner" : name;
+    }
+
+    /**
+     * A pair's relays in an order both phones work out alike (2.12): by a hash of the pairing key with each address.
+     * The first is the pair's meeting relay: both phones keep a line there, however many other relays they have.
+     */
+    static List<String> meetingOrder(byte[] key, List<String> relays) {
+        final Map<String, String> rank = new HashMap<>();
+        try {
+            for (String r : relays) {
+                java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+                md.update(key);
+                md.update((byte) 0);
+                md.update(r.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                rank.put(r, RelayLine.hex(md.digest(), 0, 32));
+            }
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+        List<String> out = new ArrayList<>(new java.util.LinkedHashSet<>(relays));
+        Collections.sort(out, (a, b) -> rank.get(a).compareTo(rank.get(b)));
+        return out;
+    }
+
+    /**
+     * Which relays to keep lines to (2.12): every partner's meeting relay first, so each pair shares one even when
+     * partners use many different relays, then each one's second, then the rest, while there are fewer than max.
+     * ranked: partner → their relays in meetingOrder. Returns relay → the partners whose letters go through it.
+     */
+    static Map<String, List<String>> planLines(Map<String, List<String>> ranked, int max) {
+        java.util.LinkedHashSet<String> pick = new java.util.LinkedHashSet<>();
+        for (int round = 0; ; round++) {
+            boolean more = false;
+            for (List<String> rs : ranked.values()) {
+                if (round >= rs.size()) continue;
+                more = true;
+                if (round == 0 || pick.size() < max) pick.add(rs.get(round));
+            }
+            if (!more) break;
+        }
+        Map<String, List<String>> out = new java.util.LinkedHashMap<>();
+        for (String r : pick) out.put(r, new ArrayList<>());
+        for (Map.Entry<String, List<String>> e : ranked.entrySet()) {
+            for (String r : e.getValue()) { List<String> who = out.get(r); if (who != null) who.add(e.getKey()); }
+        }
         return out;
     }
 
@@ -1942,6 +2133,10 @@ public final class LanSync {
         }
         if (out.size() > RemoteLink.MAX_RELAYS) return "Up to " + RemoteLink.MAX_RELAYS + " relays.";
         // Cleared on purpose: don't take a partner's relay again by itself (see adoptRelays).
+        Map<String, String> from = relayOrigins();
+        from.keySet().retainAll(out);
+        from.keySet().removeAll(typedKeys.keySet()); // given its key directly: this person's own now (2.12)
+        saveRelayOrigins(from);
         prefs().edit().putString("relays", android.text.TextUtils.join("\n", out)).putBoolean("relaysCleared", out.isEmpty()).apply();
         for (Map.Entry<String, String> e : typedKeys.entrySet()) saveRelayKey(e.getKey(), e.getValue());
         relayState = "";
@@ -1955,7 +2150,7 @@ public final class LanSync {
      * phone's too (it shows in Settings like one typed in). Not when this phone has its own, or when its person cleared
      * the field on purpose. Reports "relaysAdopted" { relays, name }.
      */
-    private void adoptRelays(List<String> theirs, String name) {
+    private void adoptRelays(List<String> theirs, String peer, String name) {
         if (theirs == null || theirs.isEmpty()) return;
         List<String> out = new ArrayList<>();
         synchronized (this) {
@@ -1967,6 +2162,10 @@ public final class LanSync {
             if (out.isEmpty()) return;
             // Syncing apart goes through a relay (2.5.10): a saved one is used, as when it's entered by hand.
             prefs().edit().putString("relays", android.text.TextUtils.join("\n", out)).putBoolean("remoteOn", true).apply();
+            // It's the partner's computer: used with them only, unless they allow more (2.12).
+            Map<String, String> from = relayOrigins();
+            if (peer != null) for (String r : out) from.put(r, peer);
+            saveRelayOrigins(from);
             relayState = "";
             lastSentInfo.clear();
             if (isListening()) startRemote(); else updateLines();
@@ -1976,7 +2175,7 @@ public final class LanSync {
 
     /** The pairing info this phone sends, with its relay computers (2.5.1; older phones ignore them). */
     private String withRelays(String infoJson) {
-        List<String> mine = myRelays();
+        List<String> mine = myRelaysFor(null);
         if (mine.isEmpty()) return infoJson;
         try {
             JSONObject o = new JSONObject(infoJson);
@@ -2202,7 +2401,7 @@ public final class LanSync {
         RemoteLink.Info peer = peerInfo(id);
         boolean myV6 = false;
         for (String h : myAddresses()) if (h.indexOf(':') >= 0) myV6 = true;
-        List<String> relays = relaysFor(peer);
+        List<String> relays = relaysFor(id, peer);
         if (!relays.isEmpty() && "unreachable".equals(relayState)) return "Couldn't reach the relay (" + android.text.TextUtils.join(", ", relays) + "). Check that the relay computer is on with the relay running. Settings → Relay computer → Check tells you more.";
         if (!relays.isEmpty() && "private".equals(relayState)) return "The relay computer is private, and this phone doesn't have its key. Ask whoever runs it for the address with its key (address#KEY), or sync once on the same Wi-Fi with a partner who has it.";
         if (!relays.isEmpty() && "wrongkey".equals(relayState)) return "The relay computer didn't take this phone's key for it (it may have a new key). Ask whoever runs it for the address with its key (address#KEY).";
@@ -2246,7 +2445,7 @@ public final class LanSync {
      * line left on the old network would stay quiet until the next check, minutes later.
      */
     private void networkChanged() {
-        String now = placesKey(myInfo());
+        String now = placesKey(myInfoFor(null));
         Network def = defaultNetwork();
         boolean moved = def != null && !def.equals(lastNetwork);
         if (def != null) lastNetwork = def;
@@ -2278,7 +2477,7 @@ public final class LanSync {
     private static final long LINE_CHECK_MS = 15 * 60_000;     // meeting slots while letters cover every partner
     private static final long LETTER_FRESH_MS = 3 * 60_000;    // a "now" letter (test, meet) older than this is ignored
     private static final long RING_EVERY_MS = 30_000;
-    private static final int MAX_LINES = 3;
+    private static final int MAX_LINES = 5; // besides each partner's meeting relay, which always gets a line (2.12)
     private static final int MAX_LETTER = 9 << 20;
 
     private static final class Interest {
@@ -2370,38 +2569,47 @@ public final class LanSync {
         Map<String, List<String>> covering = new HashMap<>();
         Map<String, Interest> want = new java.util.LinkedHashMap<>();
         boolean on = remoteOn() && (checking || holdUntil > System.currentTimeMillis() || punchThread != null && punchThread.isAlive());
+        Map<String, List<String>> ranked = new java.util.LinkedHashMap<>();
+        Map<String, byte[][]> boxes = new HashMap<>(); // partner → {claim, my inbox, their inbox}
         if (on) for (String peer : peers()) {
             String me = myIdFor(peer);
             if (me.isEmpty()) continue;
             byte[] key = loadKey(peer);
             if (key == null) continue;
             try {
+                List<String> rs = meetingOrder(key, relaysFor(peer, peerInfo(peer)));
+                if (rs.isEmpty()) continue;
                 byte[] claim = Mailbox.interest(key, me); // claim | who may post to it
                 byte[] myIn = Mailbox.inbox(Mailbox.claim(key, me)), theirIn = Mailbox.inbox(Mailbox.claim(key, peer));
-                List<String> rs = new ArrayList<>();
-                for (String r : relaysFor(peerInfo(peer))) {
-                    Interest in = want.get(r);
-                    if (in == null) {
-                        if (want.size() >= MAX_LINES) continue;
-                        in = new Interest();
-                        want.put(r, in);
-                    }
-                    if (in.claims.size() >= RelayLine.MAX_INTEREST) continue;
-                    in.claims.add(claim);
-                    in.watches.add(theirIn);
-                    in.sig.append(RelayLine.hex(myIn, 0, 32)).append(',');
-                    rs.add(r);
-                }
-                if (!rs.isEmpty()) {
-                    mine.put(RelayLine.hex(myIn, 0, 32), peer);
-                    theirs.put(RelayLine.hex(theirIn, 0, 32), peer);
-                    covering.put(peer, rs);
-                }
+                ranked.put(peer, rs);
+                boxes.put(peer, new byte[][]{claim, myIn, theirIn});
             } catch (java.security.GeneralSecurityException e) {
                 Log.w(TAG, "no mailbox for a partner: " + e.getClass().getSimpleName());
             } finally {
                 SyncCrypto.wipe(key);
             }
+        }
+        for (Map.Entry<String, List<String>> e : planLines(ranked, MAX_LINES).entrySet()) {
+            Interest in = new Interest();
+            want.put(e.getKey(), in);
+            for (String peer : e.getValue()) {
+                if (in.claims.size() >= RelayLine.MAX_INTEREST) break;
+                byte[][] b = boxes.get(peer);
+                in.claims.add(b[0]);
+                in.watches.add(b[2]);
+                in.sig.append(RelayLine.hex(b[1], 0, 32)).append(',');
+                List<String> rs = covering.get(peer);
+                if (rs == null) covering.put(peer, rs = new ArrayList<>());
+                rs.add(e.getKey());
+            }
+        }
+        for (Map.Entry<String, List<String>> e : ranked.entrySet()) {
+            List<String> rs = covering.get(e.getKey());
+            if (rs == null) continue;
+            Collections.sort(rs, (a, b) -> e.getValue().indexOf(a) - e.getValue().indexOf(b)); // meeting relay first
+            byte[][] b = boxes.get(e.getKey());
+            mine.put(RelayLine.hex(b[1], 0, 32), e.getKey());
+            theirs.put(RelayLine.hex(b[2], 0, 32), e.getKey());
         }
         myInboxes = mine;
         theirInboxes = theirs;
@@ -2442,7 +2650,7 @@ public final class LanSync {
     /** Whether a background check could fetch anything: paired, internet sync on, and a relay for some partner. */
     public boolean canCheckMail() {
         if (!isPaired() || !remoteOn()) return false;
-        for (String peer : peers()) if (!relaysFor(peerInfo(peer)).isEmpty()) return true;
+        for (String peer : peers()) if (!relaysFor(peer, peerInfo(peer)).isEmpty()) return true;
         return false;
     }
 
@@ -2866,7 +3074,7 @@ public final class LanSync {
      */
     private void sendPlacesByLetter(String peer) {
         if (!lettersAllowed() || !remoteOn() || !partnerOnLine(peer) || !needInfoSend(peer)) return;
-        int st = postLetter(peer, Mailbox.PLACES, Mailbox.SLOT_NOW, RemoteLink.format(myInfo()));
+        int st = postLetter(peer, Mailbox.PLACES, Mailbox.SLOT_NOW, RemoteLink.format(myInfoFor(peer)));
         if (st > 0 && (st & RelayLine.NOW) != 0) markInfoSent(peer);
     }
 
@@ -2991,10 +3199,12 @@ public final class LanSync {
             joinReply = null;
             myInfoJson = infoJson;
             if (!ensureServer()) { r.put("error", "Couldn't open a connection on this phone."); return r.toString(); }
-            RemoteLink.Info mine = myInfo();
+            RemoteLink.Info mine = myInfoFor(null);
             if (mine.isEmpty()) {
                 if (activePairingCode() == null) stopServer();
-                r.put("error", "This phone has no internet address your partner could reach (no IPv6 on this network). Add a relay computer below, ask your partner to make the invite instead, try another network, or pair on the same Wi-Fi or a phone hotspot.");
+                r.put("error", !myRelays().isEmpty()
+                        ? "This phone's relay computer belongs to " + relayOwnerName(myRelays().get(0)) + ", who hasn't allowed using it to pair with others (Settings → Stay in sync when apart, on their phone). Ask them to allow it, ask your new partner to make the invite instead, or pair on the same Wi-Fi or a phone hotspot."
+                        : "This phone has no internet address your partner could reach (no IPv6 on this network). Add a relay computer below, ask your partner to make the invite instead, try another network, or pair on the same Wi-Fi or a phone hotspot.");
                 return r.toString();
             }
             invite = RemotePair.Invite.create(RemoteLink.format(mine), System.currentTimeMillis(), random);
@@ -3121,20 +3331,20 @@ public final class LanSync {
             // still offered as a second way (2.5.6): once the inviting phone has it, both phones also try to reach
             // each other directly at the same moments, the way pairing from afar worked before relays (1.11).
             try {
-                RemoteLink.Info me = myInfo();
+                RemoteLink.Info me = myInfoFor(null);
                 joinReply = me.addrs.isEmpty() && me.endpoint.isEmpty() ? null : RemotePair.encodeReply(inv, RemoteLink.format(me)); // no address: nothing to try
             } catch (Exception e) { joinReply = null; }
             emit("remotePairState", "stage", "relay");
             startPairThread();
             return;
         }
-        if (punchPairs(host).isEmpty() && myRelays().isEmpty()) {
+        if (punchPairs(host).isEmpty() && myRelaysFor(null).isEmpty()) {
             joining = null;
             emit("pairResult", "ok", false, "error", "Couldn't reach your partner's phone, and this phone has no IPv6 address to meet it with. Try another network (many mobile networks have IPv6), add a relay computer, or pair on the same Wi-Fi or a phone hotspot.");
             return;
         }
         try {
-            joinReply = RemotePair.encodeReply(inv, RemoteLink.format(myInfo()));
+            joinReply = RemotePair.encodeReply(inv, RemoteLink.format(myInfoFor(null)));
             JSONObject d = new JSONObject();
             d.put("stage", "needReply"); d.put("reply", joinReply);
             listener.onSyncEvent("remotePairState", d);
@@ -3240,7 +3450,7 @@ public final class LanSync {
 
     private String myPairInfo() throws JSONException {
         JSONObject o = new JSONObject(myInfoJson);
-        o.put("net", RemoteLink.format(myInfo()));
+        o.put("net", RemoteLink.format(myInfoFor(null)));
         o.put("pairKeepalive", 1); // understands "still here" while the number shows (RemotePair.KEEPALIVE_FLAG)
         return o.toString();
     }
@@ -3523,9 +3733,9 @@ public final class LanSync {
         }
         SyncCrypto.wipe(res.key);
         RemoteLink.Info netInfo = RemoteLink.parse(net, remoteTestMode);
-        if (netInfo != null) adoptRelays(netInfo.relays, peer.optString("name"));
+        if (netInfo != null) adoptRelays(netInfo.relays, id, peer.optString("name"));
         storePeerInfo(id, net, true);
-        rememberKnown(id, myInfo());
+        rememberKnown(id, myInfoFor(id));
         stopPairThread();
         JSONObject d = new JSONObject();
         d.put("ok", true); d.put("initiator", initiator); d.put("peer", peer); d.put("remote", !nearby); d.put("nearby", nearby);
@@ -3558,7 +3768,7 @@ public final class LanSync {
                 // that just made an invite goes to its relay right away too, so a partner who taps the invite within
                 // seconds finds it there instead of waiting up to half a minute for the clock (2.5.7).
                 RemotePair.Invite j0 = joining;
-                boolean now1 = first && (j0 != null ? hasRelays(j0) : activeInvite() != null && !myRelays().isEmpty());
+                boolean now1 = first && (j0 != null ? hasRelays(j0) : activeInvite() != null && !myRelaysFor(null).isEmpty());
                 if (now1) start = now;
                 first = false;
                 try { if (start > now) Thread.sleep(start - now); } catch (InterruptedException e) { return; }
@@ -3600,11 +3810,11 @@ public final class LanSync {
         } else {
             String reply = inviteReplyInfo;
             // Without a reply: wait for the partner to connect directly, and meet them at our relay if we have one.
-            if (reply == null && myRelays().isEmpty()) return;
+            if (reply == null && myRelaysFor(null).isEmpty()) return;
             peer = reply == null ? null : RemoteLink.parse(reply, remoteTestMode);
         }
         RemotePair.Invite inv = join != null ? join : hosting;
-        Punched met = punchBoth(peer, inv.secret, deadline);
+        Punched met = punchBoth(null, peer, inv.secret, deadline);
         if (met == null) {
             String rs = relayState;
             trace("alone".equals(rs) ? "At the relay computer; their phone didn't come this time"
