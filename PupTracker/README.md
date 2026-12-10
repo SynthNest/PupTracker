@@ -162,6 +162,11 @@ server and no third-party service**.
     "⚖️ Rex gave you a consequence", "📜 Rex proposed an agreement", "💌 Rex sealed a letter for you", "🔴 Rex called
     red" and so on. Your own phone picks these words, so a partner's app can't put anything else on your lock screen.
     **Show the task name** adds the task, message or request itself.
+  - **Also (2.13.6):** "✅ Rex finished a task" (to their owner, or a partner as equals; a routine once, "🌅 Rex finished
+    Morning", when every step is done), "✅ Rex marked your task done", "✏️ Rex changed a task" (with the new time),
+    "🗑️ Rex removed a task", "💖 Rex forgave a missed task", "🦴 Rex gave you points", "🎁 New reward from Rex",
+    "🎁 Rex used a reward", "🔔 Rex clicked themselves", "🎯 New goal from Rex", "📜 Rex agreed to an agreement" /
+    "withdrew from an agreement", "⏸️ Rex is taking a break" / "▶️ Rex is back". Tapping one opens the right screen.
   - Notifications have **Done** and **Snooze 15 min** buttons (a task that needs proof has only Snooze: it's handed in in the app).
   - Reminders are restored after a reboot or an app update.
   - Completing, editing or deleting a task cancels its old reminder.

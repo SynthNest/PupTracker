@@ -2670,3 +2670,21 @@ from a newer app keep "Something new from". Red and yellow check-ins now say whi
 **Tests:** `PrivateTextTest` (every alert kind alertsFor makes has its own wording; a sample of exact choices).
 JVM 149, Node 118, lint 0. Not run end to end on emulators this time (the delivery path is the one verified in §68;
 only the chosen string changed).
+
+## 70. v2.13.6 More notifications (2026-12-10)
+**Asked:** add the notification variations that help people see at a glance what happened (after §69 offered "pup
+finished a task").
+**New alerts** (`core.js moreAlertsFor`, called from `alertsFor`; ids end in the wording the receiver should pick):
+`dn:<ledger>:mine` finished a task (owner of a pup, or a partner as equals) / `:yours` ticked off for them (skipped when
+the completion came from an approved hand-in: `pa:` covers it); `rf:<routine>:<yyyymmdd>` a routine's day fully done
+(steps themselves aren't announced); `fg:` forgiven miss; `ru:` reward used (not request-approved ones, `l-rq-`);
+`sc:` paid self-click (to the owner); from activity: `te:<task>:<at>` changed (text "title · due Mar 1, 21:00"; not
+for a task removed since), `tx:` removed, `rn:` new reward, `gn:` new goal, `aa:<agreement>:<at>:yes|no` agreed /
+withdrew, `pz:<at>:on|off` break / back (not the pause a red check-in makes: that's "called red"). A message with
+points is kind `gift` ("🦴 Rex gave you 3 pts"; older apps still say "Message from"). Java `privateText` has a wording
+for each; `ALERT_PLACES` opens the right screen when tapped.
+**Tests:** a Node test covering each new alert and its exclusions; the old live-alert test now expects `gift`;
+`PrivateTextTest` extended. Node 119, JVM 149, lint 0.
+**Emulators (API 33, both on 2.13.6, through a private test relay on 48401):** A in the background with Live on and
+Private wording; B added and finished a task and added a reward → A showed "✅ Nebula finished a task" and "🎁 New
+reward from Nebula"; tapping the reward one opened Rewards. Emulators restored (relay 73.35…, A paused, Live off).

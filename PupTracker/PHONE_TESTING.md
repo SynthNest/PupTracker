@@ -364,6 +364,14 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4ze. More notifications (2.13.6)
+- [ ] App closed, Live notifications on. The pup finishes a task: the owner gets "✅ … finished a task". The owner
+      ticks one off for the pup: the pup gets "✅ … marked your task done". A routine: one "🌅 … finished a routine"
+      when every step is done, not one per step. A task with proof: only "✅ … approved your task".
+- [ ] The owner changes or removes a task, adds a reward or goal, forgives a miss, sends points with a message: each
+      has its own notification. The pup agrees to or withdraws from an agreement, takes a break and comes back: the
+      owner hears each. Tapping a notification opens the right screen.
+
 ## 4zd. Clearer private notifications (2.13.5)
 - [ ] Settings → Notification text: **Private**. With the app closed and Live notifications on, have your partner
       give you a task, approve and send back a hand-in, answer a request, send a message: each notification says what
