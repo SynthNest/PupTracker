@@ -4745,8 +4745,8 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
   // once per version, and Settings can check and install any time. Android asks before it installs anything.
   const UPDATE_EVERY = 24 * 3600 * 1000;
   const UPDATE_ERRORS = {
-    norelay: "There's no relay computer set up, so there's nowhere to get updates from. Add one under Sync.",
-    unreachable: "Couldn't reach the relay computer. Try again when it's on.",
+    norelay: "There's no relay computer set up and GitHub is switched off, so there's nowhere to get updates from.",
+    unreachable: "Couldn't reach the relay computer or GitHub. Try again later.",
     nothing: "You already have the newest version.",
     corrupt: "The download didn't come through right, so it wasn't installed. Try again.",
     notours: "That download isn't a real Pup Tracker update (it isn't signed like this app), so it wasn't installed.",
@@ -4813,13 +4813,17 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
     inst.hidden = !l;
     if (l) inst.textContent = `Install ${l.versionName}`;
     inst.disabled = $("#update-check").disabled = !!info.busy;
+    $("#update-github").checked = info.github !== false;
   }
   /** About once a day, on opening the app: ask the relay. */
   function autoCheckUpdates() {
     if (!native || headless) return;
     const info = updateState();
     if (!info || info.current === undefined) return;
-    if (Date.now() - (info.checkedAt || 0) > UPDATE_EVERY) { updateManual = false; callNative("updateCheck"); } else announceUpdate(info);
+    // Right after an update too (2.13): asking tells the relays this phone's version, so they look for a relay update.
+    const fresh = storageGet("pup_ran_version") !== String(info.current);
+    storageSet("pup_ran_version", String(info.current));
+    if (fresh || Date.now() - (info.checkedAt || 0) > UPDATE_EVERY) { updateManual = false; callNative("updateCheck"); } else announceUpdate(info);
   }
   /** Say once per version that there's an update. */
   async function announceUpdate(info) {
@@ -5072,6 +5076,7 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
   sayIfUpdated();
   renderUpdates();
   setTimeout(autoCheckUpdates, 4000);
+  $("#update-github").addEventListener("change", (e) => { callNative("updateSetGithub", e.target.checked); });
   $("#update-check").addEventListener("click", () => { updateManual = true; updateMsg = "Checking…"; renderUpdates(); callNative("updateCheck"); });
   $("#update-install").addEventListener("click", startInstall);
   // Things that change with the clock alone: today's counts, letters becoming ready to open, a review falling due.

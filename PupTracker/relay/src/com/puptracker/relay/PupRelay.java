@@ -1168,7 +1168,7 @@ public final class PupRelay {
     // relay → phone: 'O' | length(2) | JSON | HMAC(key, "PUPADMOK1" | challenge | command | JSON)
     //                or 'X' reason (ADMIN_WRONG, ADMIN_CANT, ADMIN_UNKNOWN)
 
-    public static final String VERSION = "2.8.0";
+    public static final String VERSION = "2.9.0";
     public static final byte[] ADMIN_MAGIC = "PUPADMN1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_KEY_LABEL = "PUPADMINKEY1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_ASK_LABEL = "PUPADMIN1".getBytes(StandardCharsets.US_ASCII);
@@ -1374,7 +1374,11 @@ public final class PupRelay {
             }
         }
         // Deliberately plain: someone scanning the internet learns nothing about what this is or who uses it.
-        if (path.startsWith(UPDATE_PREFIX)) { updateFile(s, path.substring(UPDATE_PREFIX.length()), body); return; }
+        if (path.startsWith(UPDATE_PREFIX)) {
+            if (path.equals(UPDATE_PREFIX + "latest.json")) appSeen(header(request, "X-Pup-App"));
+            updateFile(s, path.substring(UPDATE_PREFIX.length()), body);
+            return;
+        }
         boolean open = path.equals("/open") || path.startsWith("/open?");
         String html = open ? OPEN_PAGE
                 : "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Relay</title></head>"
@@ -1503,13 +1507,242 @@ public final class PupRelay {
         return r;
     }
 
+    // ------------------------------------------------------------------ relay updates (2.13, relay 2.9.0)
+    //
+    // Releases are on GitHub, in the owner's repository. relay-latest.txt there says which relay is newest and where its
+    // jar is; relay-latest.txt.sig is an Ed25519 signature over that file with the owner's update key, whose public half
+    // is UPDATE_KEY. Nothing unsigned is ever installed, nor anything older than what runs. PupRelay.exe installs
+    // updates by itself (setup.RelayApp, setup.Launcher); a relay run as "java PupRelay.java" only says one is out.
+    //
+    //   pup-relay-update 1
+    //   version=2.9.1
+    //   jar=https://github.com/SynthNest/PupTracker/releases/download/v2.13.1/PupRelay-2.9.1.jar
+    //   size=123456
+    //   sha256=<64 hex>
+    //   zip=https://github.com/SynthNest/PupTracker/releases/download/v2.13.1/PupRelay-2.9.1-windows.zip
+    //   minLauncher=1        (older PupRelay.exe starters need the new zip instead)
+    //   app=55               (the newest app versionCode then)
+    //   notes=What's new
+
+    public static final String UPDATE_KEY = "MCowBQYDK2VwAyEAgqMsP/am/BgiBXwAaBnU2vEMZ5B2y5yN4W8RlvZQeS8=";
+    public static final String RELEASES = "https://github.com/SynthNest/PupTracker/releases/";
+    static final String UPDATE_MAGIC = "pup-relay-update 1";
+    public static final long MAX_RELAY_JAR = 20L << 20;
+    static final java.util.regex.Pattern RELEASE_FILE = java.util.regex.Pattern.compile("^[A-Za-z0-9._-]{1,80}/[A-Za-z0-9._-]{1,80}$");
+
+    /** Where releases are: GitHub, or (tests only) a plain address on this computer given as -Dpuprelay.updateBase. */
+    public static String updateBase() {
+        String b = System.getProperty("puprelay.updateBase", "");
+        if (testBase(b)) return b.endsWith("/") ? b : b + "/";
+        return RELEASES + "latest/download/";
+    }
+
+    static boolean testBase(String b) { return b.startsWith("http://127.0.0.1:") || b.startsWith("http://localhost:"); }
+
+    /** Where a release file may come from: GitHub's release downloads of the owner's repository (or the test base). */
+    static boolean releaseUrl(String url, String base) {
+        if (url == null) return false;
+        if (testBase(base)) {
+            int slash = base.indexOf('/', "http://".length());
+            String origin = slash < 0 ? base : base.substring(0, slash + 1);
+            return url.startsWith(origin) && url.length() < 300 && url.matches("^[A-Za-z0-9/:._-]+$");
+        }
+        String prefix = RELEASES + "download/";
+        return url.startsWith(prefix) && RELEASE_FILE.matcher(url.substring(prefix.length())).matches();
+    }
+
+    /** -1, 0 or 1: "2.10.0" is newer than "2.9.3". */
+    public static int compareVersions(String a, String b) {
+        String[] x = a.split("\\."), y = b.split("\\.");
+        for (int i = 0; i < Math.max(x.length, y.length); i++) {
+            long p = i < x.length ? Long.parseLong(x[i]) : 0, q = i < y.length ? Long.parseLong(y[i]) : 0;
+            if (p != q) return p < q ? -1 : 1;
+        }
+        return 0;
+    }
+
+    /** What relay-latest.txt says, once its signature has checked out. */
+    public static final class Update {
+        public String version, jar, sha256, zip = "", notes = "";
+        public long size, app;
+        public int minLauncher = 1;
+        public byte[] manifest, signature;
+
+        /** The update a signed manifest describes, or null if the signature or anything in it is wrong. */
+        public static Update parse(byte[] manifest, byte[] sigText, String publicKey, String base) {
+            if (manifest == null || sigText == null || manifest.length > 16384 || sigText.length > 1024) return null;
+            try {
+                byte[] sig = java.util.Base64.getDecoder().decode(new String(sigText, StandardCharsets.US_ASCII).trim());
+                java.security.PublicKey k = java.security.KeyFactory.getInstance("Ed25519")
+                        .generatePublic(new java.security.spec.X509EncodedKeySpec(java.util.Base64.getDecoder().decode(publicKey)));
+                Signature v = Signature.getInstance("Ed25519");
+                v.initVerify(k);
+                v.update(manifest);
+                if (!v.verify(sig)) return null;
+                String[] lines = new String(manifest, StandardCharsets.UTF_8).split("\r?\n");
+                if (lines.length == 0 || !UPDATE_MAGIC.equals(lines[0].trim())) return null;
+                Update u = new Update();
+                for (int i = 1; i < lines.length; i++) {
+                    int eq = lines[i].indexOf('=');
+                    if (eq <= 0) continue;
+                    String key = lines[i].substring(0, eq).trim(), val = lines[i].substring(eq + 1).trim();
+                    switch (key) {
+                        case "version": u.version = val; break;
+                        case "jar": u.jar = val; break;
+                        case "size": u.size = Long.parseLong(val); break;
+                        case "sha256": u.sha256 = val.toLowerCase(Locale.ROOT); break;
+                        case "zip": u.zip = val; break;
+                        case "minLauncher": u.minLauncher = Integer.parseInt(val); break;
+                        case "app": u.app = Long.parseLong(val); break;
+                        case "notes": u.notes = val.length() > 500 ? val.substring(0, 500) : val; break;
+                        default: break;
+                    }
+                }
+                if (u.version == null || !u.version.matches("^[0-9]{1,4}(\\.[0-9]{1,4}){1,3}$")) return null;
+                if (!releaseUrl(u.jar, base) || !u.jar.endsWith(".jar")) return null;
+                if (!u.zip.isEmpty() && (!releaseUrl(u.zip, base) || !u.zip.endsWith(".zip"))) return null;
+                if (u.size <= 0 || u.size > MAX_RELAY_JAR || u.sha256 == null || !u.sha256.matches("^[0-9a-f]{64}$")) return null;
+                if (u.minLauncher < 1 || u.app < 0) return null;
+                u.manifest = manifest.clone();
+                u.signature = sigText.clone();
+                return u;
+            } catch (GeneralSecurityException | IllegalArgumentException e) { // also NumberFormatException
+                return null;
+            }
+        }
+
+        /** Whether a downloaded jar is exactly the one described. */
+        public boolean matches(File jarFile) {
+            if (jarFile == null || jarFile.length() != size) return false;
+            try (InputStream in = new FileInputStream(jarFile)) {
+                MessageDigest sha = MessageDigest.getInstance("SHA-256");
+                byte[] buf = new byte[64 * 1024];
+                for (int n; (n = in.read(buf)) > 0; ) sha.update(buf, 0, n);
+                return sha256.equals(hexOf(sha.digest()));
+            } catch (IOException | GeneralSecurityException e) {
+                return false;
+            }
+        }
+    }
+
+    static String hexOf(byte[] b) {
+        StringBuilder sb = new StringBuilder();
+        for (byte x : b) sb.append(String.format("%02x", x & 0xff));
+        return sb.toString();
+    }
+
+    /** GET over HTTPS (GitHub sends release files on from another host of its own), at most max bytes. */
+    public static byte[] fetchRelease(String url, long max, OutputStream to) throws IOException {
+        String base = updateBase();
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        if (!testBase(base) && !(c instanceof javax.net.ssl.HttpsURLConnection)) throw new IOException("not https");
+        c.setInstanceFollowRedirects(true); // https → https only: Java never follows a redirect to plain http
+        c.setConnectTimeout(15_000);
+        c.setReadTimeout(30_000);
+        c.setRequestProperty("User-Agent", "PupRelay/" + VERSION);
+        try {
+            int code = c.getResponseCode();
+            if (code != 200) throw new IOException("HTTP " + code);
+            long len = c.getContentLengthLong();
+            if (len > max) throw new IOException("too big");
+            ByteArrayOutputStream mem = to == null ? new ByteArrayOutputStream() : null;
+            OutputStream out = to == null ? mem : to;
+            long total = 0;
+            try (InputStream in = c.getInputStream()) {
+                byte[] buf = new byte[64 * 1024];
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    total += n;
+                    if (total > max) throw new IOException("too big");
+                    out.write(buf, 0, n);
+                }
+            }
+            return mem == null ? null : mem.toByteArray();
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    /** The newest relay release, signature checked. Throws when it can't be fetched or isn't properly signed. */
+    public static Update latestRelease() throws IOException {
+        String base = updateBase();
+        byte[] m = fetchRelease(base + "relay-latest.txt", 16384, null);
+        byte[] s = fetchRelease(base + "relay-latest.txt.sig", 1024, null);
+        Update u = Update.parse(m, s, UPDATE_KEY, base);
+        if (u == null) throw new IOException("the update file isn't signed with the Pup Tracker update key");
+        return u;
+    }
+
+    /** Download an update's jar to dest (through dest.part), checked against its size and SHA-256. */
+    public static void downloadRelease(Update u, File dest) throws IOException {
+        File part = new File(dest.getPath() + ".part");
+        try (OutputStream out = new FileOutputStream(part)) { fetchRelease(u.jar, u.size, out); }
+        if (!u.matches(part)) { if (!part.delete()) part.deleteOnExit(); throw new IOException("the download doesn't match the update file"); }
+        if (dest.exists() && !dest.delete()) throw new IOException("can't replace " + dest.getName());
+        if (!part.renameTo(dest)) throw new IOException("can't save " + dest.getName());
+    }
+
+    // Phones say which app version they have when they ask this relay about app updates (header X-Pup-App, 2.13).
+    // One newer than any seen means an app release is out, so the relay may have one too (RelayApp checks then).
+    private final AtomicLong newestApp = new AtomicLong();
+    /** Called with a phone's app versionCode when it's newer than any seen before. */
+    public volatile java.util.function.LongConsumer onNewerApp;
+
+    void appSeen(String value) {
+        long v;
+        try { v = Long.parseLong(value == null ? "" : value.trim()); } catch (NumberFormatException e) { return; }
+        if (v <= 0 || v > 1_000_000_000L) return;
+        long old = newestApp.get();
+        if (v <= old || !newestApp.compareAndSet(old, v)) return;
+        java.util.function.LongConsumer c = onNewerApp;
+        if (c != null) c.accept(v); // RelayApp compares it with the newest app it knows of, and checks GitHub if it's newer
+    }
+
+    public long newestAppSeen() { return newestApp.get(); }
+
+    /** A header's value in a raw request, or null. */
+    static String header(String request, String name) {
+        for (String line : request.split("\r\n")) {
+            int colon = line.indexOf(':');
+            if (colon > 0 && line.substring(0, colon).trim().equalsIgnoreCase(name)) return line.substring(colon + 1).trim();
+        }
+        return null;
+    }
+
+    /**
+     * A relay run as java PupRelay.java (not PupRelay.exe) doesn't update itself: it checks GitHub about three times a
+     * day and says in its log when a newer relay is out. --no-update-check turns that off.
+     */
+    void noticeUpdates() {
+        Thread t = new Thread(() -> {
+            String told = "";
+            long wait = 5 * 60_000L;
+            while (!closed) {
+                try { Thread.sleep(wait); } catch (InterruptedException e) { return; }
+                wait = 8 * 3600_000L;
+                try {
+                    Update u = latestRelease();
+                    if (compareVersions(u.version, VERSION) > 0 && !u.version.equals(told)) {
+                        told = u.version;
+                        log("A newer relay is out: " + u.version + (u.notes.isEmpty() ? "" : " (" + u.notes + ")") + ". This relay runs as "
+                                + "java PupRelay.java, so it doesn't update itself: get it from " + RELEASES + " and restart.");
+                    }
+                } catch (IOException | RuntimeException e) {
+                    vlog("update check: " + e.getMessage());
+                }
+            }
+        }, "relay-update-notice");
+        t.setDaemon(true);
+        t.start();
+    }
+
+
     static void closeQuietly(Socket s) { if (s != null) try { s.close(); } catch (IOException ignored) { } }
 
     public static void main(String[] args) throws Exception {
         int port = DEFAULT_PORT;
         File data = new File("mailbox");
         File updates = new File("updates");
-        boolean verbose = false;
+        boolean verbose = false, updateCheck = true;
         File logFile = null, adminFile = null, restartWith = null, keyFile = null;
         for (int i = 0; i < args.length; i++) {
             if ("--port".equals(args[i]) && i + 1 < args.length) port = Integer.parseInt(args[++i]);
@@ -1520,9 +1753,10 @@ public final class PupRelay {
             else if ("--admin".equals(args[i]) && i + 1 < args.length) adminFile = new File(args[++i]);
             else if ("--restart-with".equals(args[i]) && i + 1 < args.length) restartWith = new File(args[++i]);
             else if ("--key".equals(args[i]) && i + 1 < args.length) keyFile = new File(args[++i]);
+            else if ("--no-update-check".equals(args[i])) updateCheck = false;
             else {
                 System.err.println("Usage: java PupRelay.java [--port " + DEFAULT_PORT + "] [--data mailbox-folder] [--updates updates-folder] [--verbose]"
-                        + " [--log relay.log] [--admin admin-code.txt] [--key relay-key.txt] [--restart-with start-relay.ps1]");
+                        + " [--log relay.log] [--admin admin-code.txt] [--key relay-key.txt] [--restart-with start-relay.ps1] [--no-update-check]");
                 System.exit(2);
             }
         }
@@ -1574,6 +1808,7 @@ public final class PupRelay {
             };
         }
         r.log("Pup Tracker relay " + VERSION + " listening on port " + r.port() + " (IPv6 and IPv4). Leave this running; Ctrl+C stops it.");
+        if (updateCheck) r.noticeUpdates();
         r.acceptLoop();
     }
 

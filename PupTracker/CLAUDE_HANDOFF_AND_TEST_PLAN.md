@@ -2493,3 +2493,51 @@ before it, A's update never landed). Settings screens checked. Not verified: unl
 only), 3+ phones on emulators (covered by the random-group test), real phones. Emulator relay lines get reset after a
 few idle minutes (emulator NAT), so presence flaps there; not seen on real phones.
 
+
+## 64. v2.13.0 GitHub releases: app updates and PupRelay updating itself (relay 2.9.0) (2026-12-09)
+The owner wants others to run their own relays, so phones and relays must get updates without the owner's relay. The
+owner made github.com/SynthNest/PupTracker public (history checked first: no home IPs, keys or secrets in any commit).
+
+**Release layout.** `publish-update.ps1` now also makes a GitHub release `v<app version>` (draft first, files uploaded,
+then published as latest): `PupTracker-<v>.apk`, `latest.json` (same as relay\updates), `PupRelay-<rv>.jar`,
+`PupRelay-<rv>-windows.zip`, `relay-latest.txt` + `.sig`. Every release carries the relay files, so
+`releases/latest/download/<name>` always works. `-GitHubOnly` publishes from what's already in relay\updates (after
+committing and pushing, so the tag lands on the pushed main); `-NoGitHub` skips it. Token: `F:\PupTracker-keys\github-token.txt`,
+`$env:GITHUB_TOKEN`, else git's own stored login for github.com (`git credential fill`, never printed or saved).
+
+**App (Updater).** GitHub is a second source next to the relays (pref `github`, default on; Settings → App updates →
+"Also look on GitHub"). `web()` uses HttpsURLConnection (https only; GitHub redirects to its download host, https
+too), Content-Length/max checked like the relay path. The highest versionCode wins (relays win ties); download tries
+where it was found first, then the others. All install checks unchanged (size, SHA-256, package, newer, signer,
+USER_ACTION_REQUIRED). Requests to relays now carry `X-Pup-App: <versionCode>`. The page checks right after the app's
+version changes (localStorage `pup_ran_version`) so relays hear about a new app quickly. Debug builds: pref
+`testGithub` = `http://10.0.2.2:PORT/pup-update/` makes a test relay stand in for GitHub.
+
+**Relay (PupRelay 2.9.0).** `relay-latest.txt` ("pup-relay-update 1", version, jar, size, sha256, zip, minLauncher, app,
+notes) signed with Ed25519; public key `PupRelay.UPDATE_KEY`, private key `F:\PupTracker-keys\relay-update.key`
+(made with `relay/setup/UpdateSigner.java keygen`; back it up). `Update.parse` refuses a bad signature, a URL that
+isn't `https://github.com/SynthNest/PupTracker/releases/download/<tag>/<file>`, odd versions, size 0 or over 20 MB.
+`-Dpuprelay.updateBase=http://127.0.0.1:PORT/` (localhost only) is for tests. The relay calls `onNewerApp` when a phone's
+`X-Pup-App` on `/pup-update/latest.json` is the highest seen. Script mode (`java PupRelay.java`) only logs that a
+newer relay is out (`--no-update-check`); the real relay isn't changed by any of this until the owner restarts it.
+
+**PupRelay.exe.** Main class is now `setup.Launcher` (VERSION 1): picks the newest `data\app\PupRelay-<v>.jar` newer
+than the built-in relay whose signed `.txt`/`.sig` check out again and whose SHA-256 matches, loads it in a
+URLClassLoader (parent: platform loader) and runs its RelayApp. `ok-<v>` once its relay listens; `trying-<v>` counts
+starts, 3 without ok → `bad-<v>` and the built-in runs. Older versions' files are deleted. RelayApp checks 3 min after
+start, every 8 h (+ up to 20 min jitter), and on `onNewerApp` when the version is above the last known `app` (rate
+limit 30 min); downloads, then (if setup is done) starts `PupRelay.exe --after <pid> [--background] [--data/--port/--bind]`
+and exits; the new process waits for the old one to end. Window: "Keep the relay up to date by itself" (cfg
+`autoUpdate`) and a status line. `build-exe.ps1` takes the version from PupRelay.VERSION and also writes
+`dist\PupRelay-<v>.jar`.
+
+**Verified.** JVM 147 pass (new `RelayUpdateTest`: real key parses, signed manifest accepted, other key / changed byte
+/ bad sig refused, bad URLs refused, version compare, download kept only when it matches, relay hears `X-Pup-App`),
+Node 115 pass, lint 0 errors. PupRelay.exe 2.9.0 on 48401 (loopback, local file server on 48402 standing in for
+GitHub, manifest signed with the real key): a phone's hint → downloaded 2.9.1 → restarted into it within a second;
+started again → straight into 2.9.1; jar tampered → skipped, built-in 2.9.0 ran; manifest changed after signing →
+"isn't signed with the Pup Tracker update key", nothing downloaded. Emulator API 33 (A) with 2.13.0 debug: GitHub
+stand-in offered 2.13.1-test (from: github), install downloaded from it and passed every check up to Android's
+"Do you want to update this app?" (cancelled); the GitHub switch saves both ways. Not verified: install through the
+real GitHub before the first release exists (checked after publishing, see below), a real relay restart on the
+owner's PC (the real relay is the script, not the exe), real phones.

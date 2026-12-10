@@ -39,8 +39,8 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * App updates from the relay computer (2.5.12): no store, no cloud. The relay hands out latest.json and the APK (see
- * PupRelay "app updates"). Nothing from the relay is trusted: an update is only installed if it matches the size and
+ * App updates from the relay computer (2.5.12) and from the app's GitHub releases (2.13): no store, no accounts. Each
+ * hands out latest.json and the APK (see PupRelay "app updates"). Nothing from either is trusted: an update is only installed if it matches the size and
  * SHA-256 in latest.json, is this app, is newer, and is signed with the same key as the installed app (Android checks
  * that too). Android always asks the person before it installs anything.
  *
@@ -54,6 +54,9 @@ final class Updater {
     static final Pattern FILE = Pattern.compile("^PupTracker-[0-9][0-9A-Za-z._-]{0,40}\\.apk$");
     static final Pattern SHA256 = Pattern.compile("^[0-9a-f]{64}$");
     static final String ACTION_RESULT = "com.puptracker.app.UPDATE_RESULT";
+    /** The app's own releases (2.13), for people who don't use the owner's relay. Same checks as a relay's files. */
+    static final String GITHUB = "https://github.com/SynthNest/PupTracker/releases/latest/download/";
+    static final String GITHUB_FROM = "github";
 
     private static final Object lock = new Object();
     private static boolean busy;
@@ -90,6 +93,20 @@ final class Updater {
     }
 
     private static SharedPreferences prefs(Context c) { return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
+
+    /** Whether to look on GitHub too (on unless the person switched it off). */
+    static boolean useGithub(Context c) { return prefs(c).getBoolean("github", true); }
+
+    static void setGithub(Context c, boolean on) { prefs(c).edit().putBoolean("github", on).apply(); }
+
+    /** GitHub's address; debug builds may point it at a test relay on the PC (testGithub = http://10.0.2.2:PORT/pup-update/). */
+    static String githubBase(Context c) {
+        if (BuildConfig.DEBUG) {
+            String t = prefs(c).getString("testGithub", "");
+            if (t.startsWith("http://10.0.2.2:") || t.startsWith("http://127.0.0.1:")) return t.endsWith("/") ? t : t + "/";
+        }
+        return GITHUB;
+    }
 
     static long currentVersion(Context c) {
         try {
@@ -173,7 +190,7 @@ final class Updater {
             if (!newer) { deleteApk(c); if (p.getLong("readyVersion", 0) != 0) p.edit().remove("readyVersion").apply(); }
             o.put("current", cur).put("currentName", BuildConfig.VERSION_NAME).put("checkedAt", p.getLong("checkedAt", 0))
                     .put("newer", newer).put("ready", ready).put("canInstall", canInstall(c)).put("samsung", samsung(c))
-                    .put("busy", busy()).put("error", p.getString("error", ""));
+                    .put("busy", busy()).put("error", p.getString("error", "")).put("github", useGithub(c));
             if (m != null) o.put("latest", m.json());
         } catch (JSONException ignored) { }
         return o;
@@ -218,7 +235,8 @@ final class Updater {
         new Thread(() -> {
             try {
                 List<Map.Entry<String, List<InetSocketAddress>>> relays = sync.updateRelays();
-                if (relays.isEmpty()) { fail(app, "norelay"); return; }
+                boolean github = useGithub(app);
+                if (relays.isEmpty() && !github) { fail(app, "norelay"); return; }
                 Manifest best = null;
                 boolean reached = false;
                 for (Map.Entry<String, List<InetSocketAddress>> r : relays) {
@@ -232,6 +250,14 @@ final class Updater {
                             break;
                         } catch (IOException ignored) { /* try its other address, then the next relay */ }
                     }
+                }
+                if (github) {
+                    try {
+                        byte[] body = web(app, "latest.json", MAX_MANIFEST, null, null);
+                        reached = true;
+                        Manifest m = body == null ? null : Manifest.parse(new String(body, StandardCharsets.UTF_8));
+                        if (m != null && (best == null || m.versionCode > best.versionCode)) { m.from = GITHUB_FROM; best = m; }
+                    } catch (IOException ignored) { /* the relays may have answered */ }
                 }
                 SharedPreferences.Editor e = prefs(app).edit().putLong("checkedAt", System.currentTimeMillis()).remove("error");
                 if (best != null) e.putString("latest", best.json().toString());
@@ -289,24 +315,17 @@ final class Updater {
     private static boolean download(Context app, LanSync sync, Manifest m, File f) throws NoSuchAlgorithmException {
         File dir = f.getParentFile();
         if (dir != null && !dir.isDirectory() && !dir.mkdirs()) { fail(app, "space"); return false; }
-        // Its own relay first, then any other.
+        // Where it was found first (its own relay, or GitHub), then any other.
         List<Map.Entry<String, List<InetSocketAddress>>> relays = sync.updateRelays();
         java.util.Collections.sort(relays, (x, y) -> Boolean.compare(!x.getKey().equals(m.from), !y.getKey().equals(m.from)));
         final int[] lastPct = {-1};
+        boolean github = useGithub(app);
+        if (github && GITHUB_FROM.equals(m.from)) { Boolean got = fromGithub(app, m, f, lastPct); if (got != null) return got; }
         for (Map.Entry<String, List<InetSocketAddress>> r : relays) {
             for (InetSocketAddress a : r.getValue()) {
                 MessageDigest sha = MessageDigest.getInstance("SHA-256");
                 try (OutputStream out = new FileOutputStream(f)) {
-                    byte[] none = fetch(a, PATH + m.file, m.size, out, (done) -> {
-                        sha.update(done.buf, 0, done.n);
-                        int pct = (int) (done.total * 100 / m.size);
-                        if (pct >= lastPct[0] + 5) {
-                            lastPct[0] = pct;
-                            JSONObject e = new JSONObject();
-                            try { e.put("percent", pct); } catch (JSONException ignored) { }
-                            emit(app, "progress", e);
-                        }
-                    });
+                    byte[] none = fetch(a, PATH + m.file, m.size, out, progress(app, m, sha, lastPct));
                     if (none == null) break; // not on this relay
                 } catch (IOException e) {
                     continue;
@@ -317,8 +336,36 @@ final class Updater {
                 return false;
             }
         }
+        if (github && !GITHUB_FROM.equals(m.from)) { Boolean got = fromGithub(app, m, f, lastPct); if (got != null) return got; }
         deleteApk(app);
         fail(app, "unreachable");
+        return false;
+    }
+
+    private static Sink progress(Context app, Manifest m, MessageDigest sha, int[] lastPct) {
+        return done -> {
+            sha.update(done.buf, 0, done.n);
+            int pct = (int) (done.total * 100 / m.size);
+            if (pct >= lastPct[0] + 5) {
+                lastPct[0] = pct;
+                JSONObject e = new JSONObject();
+                try { e.put("percent", pct); } catch (JSONException ignored) { }
+                emit(app, "progress", e);
+            }
+        };
+    }
+
+    /** The APK from GitHub. true: got it, false: it wasn't what latest.json says (failed), null: not there. */
+    private static Boolean fromGithub(Context app, Manifest m, File f, int[] lastPct) throws NoSuchAlgorithmException {
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        try (OutputStream out = new FileOutputStream(f)) {
+            if (web(app, m.file, m.size, out, progress(app, m, sha, lastPct)) == null) return null;
+        } catch (IOException e) {
+            return null;
+        }
+        if (f.length() == m.size && hex(sha.digest()).equals(m.sha256)) return true;
+        deleteApk(app);
+        fail(app, "corrupt");
         return false;
     }
 
@@ -411,7 +458,9 @@ final class Updater {
         boolean answered = false;
         try (Socket s = opened) {
             s.setSoTimeout(20_000);
-            s.getOutputStream().write(("GET " + path + " HTTP/1.0\r\nHost: relay\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            // X-Pup-App (2.13): a relay that sees a newer app than it knows of looks for a relay update.
+            s.getOutputStream().write(("GET " + path + " HTTP/1.0\r\nHost: relay\r\nX-Pup-App: " + BuildConfig.VERSION_CODE
+                    + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
             s.getOutputStream().flush();
             InputStream in = new BufferedInputStream(s.getInputStream());
             String status = line(in);
@@ -447,6 +496,51 @@ final class Updater {
         } catch (IOException e) {
             if (!answered) com.puptracker.app.sync.RelayTransport.failed(a, opened);
             throw e;
+        }
+    }
+
+    /**
+     * GET a release file from GitHub over HTTPS (GitHub sends it on from its download host; never to plain http).
+     * Same results as fetch: the body, or with out an empty array; null when it isn't there.
+     */
+    static byte[] web(Context c, String name, long max, OutputStream out, Sink sink) throws IOException {
+        String base = githubBase(c);
+        if (base.startsWith("http://")) { // debug test: a test relay on the PC stands in for GitHub
+            Uri u = Uri.parse(base);
+            return fetch(new InetSocketAddress(u.getHost(), u.getPort()), u.getPath() + name, max, out, sink);
+        }
+        java.net.HttpURLConnection h = (java.net.HttpURLConnection) new java.net.URL(base + name).openConnection();
+        if (!(h instanceof javax.net.ssl.HttpsURLConnection)) throw new IOException("not https");
+        try {
+            h.setInstanceFollowRedirects(true);
+            h.setConnectTimeout(15_000);
+            h.setReadTimeout(30_000);
+            h.setRequestProperty("User-Agent", "PupTracker/" + BuildConfig.VERSION_NAME);
+            int code = h.getResponseCode();
+            if (code == 404) return null;
+            if (code != 200 || !"https".equals(h.getURL().getProtocol())) throw new IOException("status " + code);
+            long length = -1;
+            try { length = Long.parseLong(h.getHeaderField("Content-Length")); } catch (NumberFormatException e) { /* not given */ }
+            if (length > max) throw new IOException("too big");
+            ByteArrayOutputStream mem = out == null ? new ByteArrayOutputStream() : null;
+            byte[] buf = new byte[64 * 1024];
+            Chunk chunk = new Chunk();
+            chunk.buf = buf;
+            long total = 0;
+            try (InputStream in = h.getInputStream()) {
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    total += n;
+                    if (total > max) throw new IOException("too big");
+                    if (out != null) out.write(buf, 0, n); else mem.write(buf, 0, n);
+                    chunk.n = n;
+                    chunk.total = total;
+                    if (sink != null) sink.got(chunk);
+                }
+            }
+            if (length >= 0 && total != length) throw new IOException("cut short");
+            return out == null ? mem.toByteArray() : new byte[0];
+        } finally {
+            h.disconnect();
         }
     }
 
