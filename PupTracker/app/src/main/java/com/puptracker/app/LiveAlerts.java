@@ -301,6 +301,46 @@ final class LiveAlerts {
         return Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(c, channel) : new Notification.Builder(c);
     }
 
+    /**
+     * The wording of a Private notification (2.13.5): what happened and who, picked here from the alert's kind and id
+     * (whose shape the sender's app fixes: "ra:<request>:approved"...), never from what the sender wrote, so the lock
+     * screen can't show more than that. The sender's title is only used to choose between two fixed wordings.
+     */
+    static int privateText(String id, String kind, String title) {
+        String t = title == null ? "" : title;
+        String status = id.lastIndexOf(':') > id.indexOf(':') ? id.substring(id.lastIndexOf(':') + 1) : "";
+        switch (kind == null ? "" : kind) {
+            case "click": return R.string.live_generic_clicked;
+            case "chat": return R.string.live_generic_chat;
+            case "reaction": return R.string.live_generic_reaction;
+            case "request": return R.string.live_generic_request;
+            case "consequence": return R.string.live_generic_consequence;
+            case "deduction": return R.string.live_generic_deduction;
+            case "proof": return R.string.live_generic_proof;
+            case "agreement": return R.string.live_generic_agreement;
+            case "missed": return t.contains("A task was missed") ? R.string.live_generic_missed_mine : R.string.live_generic_missed_theirs;
+            case "checkin": return t.startsWith("🔴") ? R.string.live_generic_red : t.startsWith("🟡") ? R.string.live_generic_yellow : R.string.live_generic_checkin;
+            case "proof-answer": return "approved".equals(status) ? R.string.live_generic_proof_yes : R.string.live_generic_proof_back;
+            case "answer":
+                if (id.startsWith("ra:")) return "approved".equals(status) ? R.string.live_generic_request_yes : R.string.live_generic_request_no;
+                if (id.startsWith("qa:")) return "accepted".equals(status) ? R.string.live_generic_consequence_accepted
+                        : "done".equals(status) ? R.string.live_generic_consequence_done : R.string.live_generic_consequence_declined;
+                return R.string.live_generic;
+            case "task": return id.startsWith("rt:") ? R.string.live_generic_routine : R.string.live_generic_task;
+            default: break;
+        }
+        if (id.startsWith("n:")) return R.string.live_generic_note;
+        if (id.startsWith("gi:")) return R.string.live_generic_group;
+        if (id.startsWith("gb:")) return R.string.live_generic_board;
+        if (id.startsWith("gj:")) return R.string.live_generic_joined;
+        if (id.startsWith("yd:")) return R.string.live_generic_yellow_answer;
+        if (id.startsWith("rb:")) return R.string.live_generic_streak;
+        if (id.startsWith("gs:")) return t.startsWith("🏆 Goal reached") ? R.string.live_generic_goal_reached : R.string.live_generic_goal;
+        if (id.startsWith("lt:")) return R.string.live_generic_letter;
+        if (id.startsWith("lo:")) return R.string.live_generic_letter_opened;
+        return R.string.live_generic;
+    }
+
     @SuppressWarnings("deprecation")
     private static void post(Context c, String id, String kind, String title, String text, String peer, String sender) {
         if (!canNotify(c)) return;
@@ -314,10 +354,7 @@ final class LiveAlerts {
         String partner = sender != null && !sender.isEmpty() ? sender : p.getString("partnerName", "");
         // Even the private wording says who it's from (2.8.1); only what they wrote stays hidden.
         String who = partner.isEmpty() ? c.getString(R.string.your_partner) : partner;
-        String genericText = c.getString(click ? R.string.live_generic_clicked : id.startsWith("n:") ? R.string.live_generic_note
-                : "reaction".equals(kind) ? R.string.live_generic_reaction
-                : id.startsWith("gi:") ? R.string.live_generic_group : id.startsWith("gb:") ? R.string.live_generic_board
-                : "checkin".equals(kind) ? R.string.live_generic_checkin : R.string.live_generic, who);
+        String genericText = c.getString(privateText(id, kind, title), who);
         if (genericText.startsWith(c.getString(R.string.your_partner))) genericText = Character.toUpperCase(genericText.charAt(0)) + genericText.substring(1);
         boolean detailed = p.getBoolean("detailed", false);
         String shownTitle = detailed && !title.isEmpty() ? title : app;

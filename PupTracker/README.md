@@ -157,6 +157,11 @@ server and no third-party service**.
 - **Reminders:**
   - Remind at the due time or up to 1 day before, with optional quiet hours.
   - Notification text can be generic (the default) or show the task title.
+  - **Private** (the default) says what happened and who, never what was written (2.13.5): "🐾 New task from Rex",
+    "💬 Message from Rex", "✅ Rex approved your task", "↩️ Rex sent a task back", "🙋 Rex asked you for something",
+    "⚖️ Rex gave you a consequence", "📜 Rex proposed an agreement", "💌 Rex sealed a letter for you", "🔴 Rex called
+    red" and so on. Your own phone picks these words, so a partner's app can't put anything else on your lock screen.
+    **Show the task name** adds the task, message or request itself.
   - Notifications have **Done** and **Snooze 15 min** buttons (a task that needs proof has only Snooze: it's handed in in the app).
   - Reminders are restored after a reboot or an app update.
   - Completing, editing or deleting a task cancels its old reminder.
