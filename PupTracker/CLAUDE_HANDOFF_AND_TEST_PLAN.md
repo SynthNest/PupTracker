@@ -2654,3 +2654,19 @@ widget sound use the asset / `R.raw.clicker` at run time and were never affected
 End to end through a private test relay on 48401 (both emulators, A in the background with Live on): B's click posted
 on `clicks-2`, SystemUI played a USAGE_NOTIFICATION sound with no errors. Release APK still has `raw/clicker`. Emulators
 restored afterwards (relay 73.35…, A paused, Live off). JVM 147, Node 118, lint 0.
+
+## 69. v2.13.5 Private notifications say what happened (2026-12-10)
+**Asked:** notifications only said "Something new from <name>"; they should say "Message from", "New task from",
+"Task approved by" and so on.
+**Cause.** With Notification text = Private (the default), `LiveAlerts.post` showed its own wording only for clicks,
+messages, reactions, group invites, boards and check-ins; every other alert from `alertsFor` (tasks, routines,
+requests and answers, consequences, missed, deductions, hand-ins and their answers, yellow decisions, streak bonuses,
+goals, letters, agreements, group joins) fell back to `live_generic`.
+**Fix.** `LiveAlerts.privateText(id, kind, title)` picks a fixed string per alert from its kind and id shape
+(`ra:<id>:approved`, `pa:<id>:returned`, `qa:<id>:done`, prefixes `t: rt: gs: lt: lo: yd: rb: gj:`...). The receiver
+chooses the words, never the sender's text (the sender's title only picks between two fixed wordings: red/yellow,
+whose missed task, goal reached/stage), so the lock screen shows no more than "what happened and who". Unknown kinds
+from a newer app keep "Something new from". Red and yellow check-ins now say which. 27 new strings.
+**Tests:** `PrivateTextTest` (every alert kind alertsFor makes has its own wording; a sample of exact choices).
+JVM 149, Node 118, lint 0. Not run end to end on emulators this time (the delivery path is the one verified in §68;
+only the chosen string changed).

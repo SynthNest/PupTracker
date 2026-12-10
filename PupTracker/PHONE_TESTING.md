@@ -364,6 +364,13 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zd. Clearer private notifications (2.13.5)
+- [ ] Settings → Notification text: **Private**. With the app closed and Live notifications on, have your partner
+      give you a task, approve and send back a hand-in, answer a request, send a message: each notification says what
+      it is and who ("🐾 New task from …", "✅ … approved your task", "↩️ … sent a task back", "💬 Message from …"),
+      not "Something new from …", and never the task name or message.
+- [ ] With **Show the task name**, the same notifications show the title and the task or message.
+
 ## 4zc. Clicks with the app closed play the clicker (2.13.4)
 - [ ] With Live notifications on and the app closed, have your partner click you: the notification plays the
       **clicker**, not the phone's normal notification sound (also on a phone that had Live notifications before 2.5.11).
