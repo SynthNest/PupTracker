@@ -184,7 +184,7 @@ public class RelayUpdateTest {
                     while (in.read() >= 0) { /* the answer (404: no updates folder) */ }
                 }
             }
-            assertEquals(List.of(54L, 55L), heard);
+            assertEquals("older ones and nonsense aren't passed on; the newest is, again too", List.of(54L, 55L, 55L), heard);
             assertEquals(55, relay.newestAppSeen());
         } finally {
             relay.close();
