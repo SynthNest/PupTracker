@@ -56,9 +56,10 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
   - Updates (2.5.12–13): `Updater`, `UpdateResultReceiver`.
   - Reminders, live notifications: `ReminderScheduler`, `LiveService`, `LiveAlerts`, `MailCheckJob`.
 - `relay/`: `PupRelay.java` (plain Java, no libraries: joins pairs, always-on lines, sealed mailbox, `/open` invite
-  page, `/pup-update/` files), `start-relay.ps1`, `stop-relay.ps1`, `setup/` (PupRelay.exe with a setup window,
-  `RouterSetup` UPnP). Relay code is compiled into the app's JVM tests.
-- `publish-update.ps1`: builds and publishes a release to `relay\updates`.
+  page, `/pup-update/` files, signed self-updates from GitHub), `start-relay.ps1`, `stop-relay.ps1`, `setup/`
+  (PupRelay.exe: `Launcher` starts the newest verified downloaded relay, `RelayApp` setup window + update checks,
+  `RouterSetup` UPnP, `UpdateSigner.java` signs relay updates). Relay code is compiled into the app's JVM tests.
+- `publish-update.ps1`: builds and publishes a release to `relay\updates` and as a GitHub release (2.13).
 - Docs to keep current: `README.md` (features), `PHONE_TESTING.md` (manual checklist per version),
   `CLAUDE_HANDOFF_AND_TEST_PLAN.md` (a section per version: design, decisions, what was verified), `relay/README.md`.
 
@@ -75,15 +76,20 @@ Expect: Node 94+ pass, JVM 95+ pass, lint 0 errors. `RemotePairTest`/`RelayLinkT
 emulators load the PC; rerun with emulators stopped before believing a failure. Never claim a test passed without
 running it.
 
-## Releasing a version (updates reach phones through the relay)
-1. Bump `versionCode` and `versionName` in `app/build.gradle`, and `version` in `package.json`.
+## Releasing a version (updates reach phones through the relay and GitHub, relays through GitHub)
+1. Bump `versionCode` and `versionName` in `app/build.gradle`, and `version` in `package.json`. If relay code
+   (`relay/`) changed, bump `VERSION` in `PupRelay.java` too (relays only take a higher version).
 2. Build and test (above). Update the docs.
-3. `powershell -ExecutionPolicy Bypass -File publish-update.ps1 -Notes "What's new"`: builds the signed release, checks
-   the signer matches `relay\updates\signing-cert.txt` and the versionCode went up, writes the APK and `latest.json`,
-   copies to `dist\PupTracker-<version>.apk`. Phones see it within a day (checked on app open) or via Settings → App
-   updates. The relay serves it as soon as the files are there (no restart needed unless relay code changed).
-4. Verify `latest.json` via `curl http://127.0.0.1:48400/pup-update/latest.json`, send the APK with SendUserFile if
-   the owner wants it, commit and push.
+3. `powershell -ExecutionPolicy Bypass -File publish-update.ps1 -Notes "What's new" -NoGitHub`: builds the signed
+   release, checks the signer matches `relay\updates\signing-cert.txt` and the versionCode went up, writes the APK and
+   `latest.json`, copies to `dist\PupTracker-<version>.apk`. The owner's relay serves it at once.
+4. Verify `latest.json` via `curl http://127.0.0.1:48400/pup-update/latest.json`, commit and push.
+5. `powershell -ExecutionPolicy Bypass -File publish-update.ps1 -GitHubOnly -Notes "What's new" [-RelayNotes "..."]`:
+   builds PupRelay (exe zip + update jar), signs `relay-latest.txt` with `F:\PupTracker-keys\relay-update.key`, and
+   publishes GitHub release `v<version>` (draft → all files → latest). Phones check daily; PupRelay.exe installs a newer
+   relay within ~8 h or when a phone with the new app asks it. Check
+   `curl -sL https://github.com/SynthNest/PupTracker/releases/latest/download/latest.json`. Send the APK with
+   SendUserFile if the owner wants it. The repo is public now: never commit anything private.
 
 Signing: every APK since 2.4.0 uses one key, now `F:\PupTracker-keys\pup-release.keystore` (named by the gitignored
 `keystore.properties`; debug builds use it too). Losing it means no phone can ever update again. Release builds are
@@ -96,8 +102,11 @@ the person to switch it off, opens the Auto Blocker screen (found by name among 
 Security settings), continues on resume, then offers to reopen it to switch it back on. The app never changes it.
 The owner confirmed this works on their Samsung (2.5.12 → 2.5.13).
 
-Later (owner's plan): a GitHub-based update source for people who don't use the owner's relay; it should reuse the
-same checks.
+GitHub source (2.13): the app also reads `releases/latest/download/latest.json` over HTTPS (Settings → App updates →
+"Also look on GitHub", on by default) with exactly the same checks. Relay self-updates need `relay-latest.txt` signed
+with the relay update key (Ed25519; public half `PupRelay.UPDATE_KEY`). Losing that key means relays can't be updated
+any more (a new key needs a new PupRelay download for everyone); never commit it. Test a relay update only on 48401 with
+`-Dpuprelay.updateBase=http://127.0.0.1:PORT/` in a test copy's `app\PupRelay.cfg` (see handoff §64).
 
 ## Emulator testing
 - Start tools only from PowerShell after `. F:\Tools\env.ps1`. AVDs: `PupTest33` (emulator-5554, "Pup", phone A),

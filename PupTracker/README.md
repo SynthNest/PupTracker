@@ -51,6 +51,11 @@ server and no third-party service**.
   `powershell -ExecutionPolicy Bypass -File publish-update.ps1 -Notes "What's new"`: it builds the signed release,
   puts it in `relay\updates` and a copy in `dist\`. Releases are signed with the key named in `keystore.properties`
   (never committed). **Keep a backup of that key**: without it no phone can be updated again.
+  - **From GitHub too (2.13):** every release is also published on the project's GitHub page
+    (github.com/SynthNest/PupTracker/releases), and the app looks there as well as on its relays, so people who don't
+    use the owner's relay still get updates. The same checks apply (size, SHA-256, newer, same signing key, Android
+    asks); GitHub only sees that a phone asked. Settings → App updates → **Also look on GitHub** switches it off.
+    After an update the app asks once right away, which also tells its relays its new version (see PupRelay below).
   - **Samsung (2.5.13):** Auto Blocker stops every install that isn't from the Play Store or Galaxy Store, and no app
     can get around it. So on Samsung phones **Install** first asks the person to switch it off, opens that screen
     for them (Samsung asks for their fingerprint or PIN), carries on when they come back, and afterwards offers to
@@ -467,6 +472,15 @@ people on two different relays simply both connect to both (and keep syncing if 
 - Phones updated from older versions work out which relays were borrowed: a private relay whose key came from a
   partner (not typed or received from the relay itself) counts as that partner's. An open relay can't be told apart and
   counts as your own (its owner lets anyone use it anyway).
+
+### PupRelay keeps itself up to date (2.13)
+PupRelay.exe checks the project's GitHub releases about three times a day, and also as soon as a phone shows up with a
+newer app than it knows of. A newer relay is downloaded, checked, and started in place of the old one within seconds
+(phones reconnect by themselves). It installs only a relay whose update file is signed with the Pup Tracker update key
+(built into PupRelay; the private half never leaves the owner's PC), whose download matches that file's size and
+SHA-256, and which is newer. A version that fails to start 3 times is set aside and the relay built into the exe runs.
+"Keep the relay up to date by itself" in its window switches this off. A relay run as `java PupRelay.java` doesn't
+update itself; it says in its log when a newer one is out.
 
 ## Requirements and limitations
 - Android 6.0 (API 23) or newer, with an up-to-date **Android System WebView** (Chrome 80 or newer recommended). If the WebView is too old, the app shows a message asking you to update it.

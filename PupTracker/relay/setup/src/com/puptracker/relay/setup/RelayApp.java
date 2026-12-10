@@ -124,7 +124,8 @@ public final class RelayApp {
     JPanel typedRow;
     JButton remove;
     JTextField typedV4;
-    JCheckBox autostartBox, awakeBox, privateBox;
+    JCheckBox autostartBox, awakeBox, privateBox, updateBox;
+    JLabel updateState;
     JTextField address, keyField, adminField;
     JLabel accessState;
     JButton copyKeyButton, copyAdminButton, showAdminButton;
@@ -157,11 +158,17 @@ public final class RelayApp {
     /** Where the relay listens: "::" is every address, IPv6 and IPv4 (--bind 127.0.0.1 for trying it out privately). */
     static String bind = "::";
 
+    /** The options it was started with (besides --background and --after), for starting again after an update. */
+    static final List<String> startArgs = new java.util.ArrayList<>();
+
     public static void main(String[] args) throws Exception {
         boolean bg = false;
         int port = PupRelay.DEFAULT_PORT;
         File data = null;
+        long after = 0;
         for (int i = 0; i < args.length; i++) {
+            if (("--data".equals(args[i]) || "--port".equals(args[i]) || "--bind".equals(args[i])) && i + 1 < args.length) { startArgs.add(args[i]); startArgs.add(args[i + 1]); }
+            if ("--after".equals(args[i]) && i + 1 < args.length) { after = Long.parseLong(args[++i]); continue; }
             if ("--background".equals(args[i])) bg = true;
             else if ("--port".equals(args[i]) && i + 1 < args.length) port = Integer.parseInt(args[++i]);
             else if ("--data".equals(args[i]) && i + 1 < args.length) data = new File(args[++i]);
@@ -173,6 +180,10 @@ public final class RelayApp {
         PrintStream log = new PrintStream(new LogFile(new File(data, "relay.log")), true, "UTF-8");
         System.setOut(log);
         System.setErr(log);
+        if (after > 0) { // started by an update (2.13): let the old relay finish closing first
+            ProcessHandle old = ProcessHandle.of(after).orElse(null);
+            if (old != null) try { old.onExit().get(60, TimeUnit.SECONDS); } catch (Exception ignored) { }
+        }
         if (Instance.showOther(data)) return; // already running: its window was brought up
         try { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); } catch (Exception ignored) { }
         RelayApp app = new RelayApp(data, port, bg);
@@ -203,7 +214,7 @@ public final class RelayApp {
     }
 
     void start() {
-        log("PupRelay starting (data in " + dir + ")");
+        log("PupRelay " + PupRelay.VERSION + " starting (data in " + dir + ")");
         SwingUtilities.invokeLater(() -> {
             buildWindow();
             addTray();
@@ -219,6 +230,92 @@ public final class RelayApp {
             work.execute(() -> { findAddresses(); checkFirewall(); ui(this::update); });
         }
         work.scheduleWithFixedDelay(() -> { if (setupDone() && !busy) refresh(false); }, REFRESH_MINUTES, REFRESH_MINUTES, TimeUnit.MINUTES);
+        work.schedule(() -> checkForUpdate("start"), 3, TimeUnit.MINUTES);
+    }
+
+    // ================================================================= updates (2.13)
+    //
+    // About three times a day (and when a phone shows up with a newer app than this relay knows of) it asks GitHub for
+    // the newest relay. An update is installed only if its file is signed with the Pup Tracker update key and the
+    // download matches it (PupRelay.latestRelease, downloadRelease); then PupRelay starts again with it (Launcher).
+
+    static final long UPDATE_EVERY_MS = 8 * 3600_000L;
+    static final long UPDATE_SOONEST_MS = 30 * 60_000L; // a phone's hint doesn't make it ask more often than this
+    volatile String updateNote = "";
+    volatile long knownApp, lastCheck;
+    java.util.concurrent.ScheduledFuture<?> nextCheck;
+
+    boolean autoUpdate() { return !"false".equals(cfg.getProperty("autoUpdate")); }
+
+    void newerApp(long version) {
+        if (version <= knownApp || System.currentTimeMillis() - lastCheck < UPDATE_SOONEST_MS) return;
+        log("A phone has a newer app (" + version + "): checking for a relay update");
+        checkForUpdate("a phone has a newer app");
+    }
+
+    void checkForUpdate(String why) {
+        if (nextCheck != null) nextCheck.cancel(false);
+        nextCheck = work.schedule(() -> checkForUpdate("regular check"), UPDATE_EVERY_MS + (long) (Math.random() * 20 * 60_000L), TimeUnit.MILLISECONDS);
+        lastCheck = System.currentTimeMillis();
+        String launcher = System.getProperty("puprelay.launcher");
+        try {
+            PupRelay.Update u = PupRelay.latestRelease();
+            knownApp = Math.max(knownApp, u.app);
+            String when = LocalDateTime.now().format(DateTimeFormatter.ofPattern("HH:mm"));
+            if (PupRelay.compareVersions(u.version, PupRelay.VERSION) <= 0) { updateNote = "Up to date (checked " + when + ")"; return; }
+            File dir = new File(this.dir, "app");
+            if (launcher == null) { updateNote = "Relay " + u.version + " is out: run PupRelay.exe to get it."; return; }
+            if (u.minLauncher > Integer.parseInt(launcher)) {
+                updateNote = "Relay " + u.version + " is out, but it needs a new PupRelay download: " + PupRelay.RELEASES;
+                log(updateNote);
+                return;
+            }
+            if (new File(dir, "bad-" + u.version).exists()) { updateNote = "Relay " + u.version + " didn't start on this computer, so it stays on " + PupRelay.VERSION + "."; return; }
+            if (!autoUpdate()) { updateNote = "Relay " + u.version + " is out (automatic updates are off)."; return; }
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("can't make " + dir);
+            File jar = new File(dir, "PupRelay-" + u.version + ".jar");
+            if (!u.matches(jar)) PupRelay.downloadRelease(u, jar);
+            writeAtomically(new File(dir, "PupRelay-" + u.version + ".txt.sig"), u.signature);
+            writeAtomically(new File(dir, "PupRelay-" + u.version + ".txt"), u.manifest);
+            log("Downloaded relay " + u.version + " (" + why + ")" + (u.notes.isEmpty() ? "" : ": " + u.notes));
+            if (!setupDone()) { updateNote = "Relay " + u.version + " is ready: it starts the next time PupRelay starts."; return; }
+            restartForUpdate(u.version);
+        } catch (IOException | RuntimeException e) {
+            updateNote = "Couldn't check for updates (" + e.getMessage() + "). Trying again later.";
+            log(updateNote);
+        } finally {
+            ui(this::update);
+        }
+    }
+
+    static void writeAtomically(File f, byte[] b) throws IOException {
+        File tmp = new File(f.getPath() + ".tmp");
+        Files.write(tmp.toPath(), b);
+        Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /** Start PupRelay.exe again (it waits for this one to end), then stop this one. */
+    void restartForUpdate(String version) {
+        String exePath = System.getProperty("jpackage.app-path");
+        if (exePath == null || !new File(exePath).isFile()) { updateNote = "Relay " + version + " is ready: it starts the next time PupRelay starts."; return; }
+        for (int i = 0; i < 120 && busy; i++) { try { Thread.sleep(5000); } catch (InterruptedException e) { return; } } // not in the middle of setup
+        boolean shown = frame != null && frame.isVisible(); // then the new one opens its window too
+        List<String> cmd = new java.util.ArrayList<>(List.of(exePath, "--after", String.valueOf(ProcessHandle.current().pid())));
+        if (!shown) cmd.add("--background");
+        cmd.addAll(startArgs);
+        try {
+            new ProcessBuilder(cmd).directory(new File(exePath).getParentFile()).start();
+        } catch (IOException e) {
+            updateNote = "Relay " + version + " is ready, but PupRelay couldn't start again (" + e.getMessage() + "). Restart it by hand.";
+            log(updateNote);
+            return;
+        }
+        log("Restarting into relay " + version);
+        PupRelay r = relay;
+        if (r != null) r.close();
+        keepAwake(false);
+        if (tray != null) SystemTray.getSystemTray().remove(tray);
+        System.exit(0);
     }
 
     synchronized void startRelay() {
@@ -232,7 +329,14 @@ public final class RelayApp {
             adminCode = PupRelay.adminCodeFile(new File(dir, "admin-code.txt"));
             r.adminCode(adminCode);
             r.restartAction = () -> work.execute(this::restartRelay); // asked from the owner's phone: same window, new relay
+            r.onNewerApp = v -> work.execute(() -> newerApp(v)); // a phone has a newer app than this relay knows of (2.13)
             relay = r.start();
+            String ok = System.getProperty("puprelay.okFile"); // started by Launcher as an update: it works here
+            if (ok != null) {
+                Launcher.touch(new File(ok));
+                String trying = System.getProperty("puprelay.tryingFile");
+                if (trying != null && !new File(trying).delete()) new File(trying).deleteOnExit();
+            }
             relayProblem = "";
             log("Relay " + PupRelay.VERSION + " listening on port " + port + ("::".equals(bind) ? " (IPv6 and IPv4)" : " on " + bind + " only")
                     + (r.privateOnly ? ", private (only phones with the relay key)" : ", open to any Pup Tracker phone"));
@@ -566,6 +670,14 @@ public final class RelayApp {
         boxes.setLayout(new BoxLayout(boxes, BoxLayout.Y_AXIS));
         boxes.add(autostartBox);
         boxes.add(awakeBox);
+        updateBox = new JCheckBox("Keep the relay up to date by itself", autoUpdate());
+        updateBox.addActionListener(e -> {
+            boolean on = updateBox.isSelected();
+            work.execute(() -> { cfg.setProperty("autoUpdate", "" + on); save(); if (on) checkForUpdate("switched on"); });
+        });
+        boxes.add(updateBox);
+        updateState = new JLabel(" ");
+        boxes.add(updateState);
         row(steps, c, 2, "3", "Keep it running", boxes, null);
         p.add(left(steps));
         p.add(Box.createVerticalStrut(12));
@@ -713,6 +825,7 @@ public final class RelayApp {
         fwButton.setEnabled(!busy && WINDOWS);
         routerButton.setEnabled(!busy);
         updateStatus();
+        if (updateState != null) updateState.setText(html("Relay " + PupRelay.VERSION + (updateNote.isEmpty() ? "" : " · " + updateNote), DIM));
 
         String fw = cfg.getProperty("firewall", "");
         if (!WINDOWS) say(fwState, DIM, "Not needed here");

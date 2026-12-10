@@ -12,7 +12,7 @@ it's not. That's what keeps two phones in sync while apart with the app closed.
 Wi-Fi sync doesn't use it.
 
 ## Easiest: PupRelay.exe (Windows)
-For anyone who'd rather not touch PowerShell or router settings. Download `PupRelay-<version>-windows.zip`, unzip it
+For anyone who'd rather not touch PowerShell or router settings. Download `PupRelay-<version>-windows.zip` (from the GitHub releases page), unzip it
 somewhere it can stay, and double-click **PupRelay.exe** (it has its own Java inside: nothing else to install). If
 Windows says "Windows protected your PC", click **More info → Run anyway** (it isn't signed with a paid certificate).
 Then click **Set it up for me**. It:
@@ -154,6 +154,34 @@ next to the relay (`--updates DIR`; PupRelay.exe uses `data\updates`), put there
 folder (`-UpdatesDir` for another folder). Only `latest.json` and `PupTracker-*.apk` are handed out
 (`GET /pup-update/...`), nothing else in that folder. Nothing from the relay has to be trusted: the app checks the
 size, SHA-256, version and signing key before it lets Android ask the person. Restart the relay after updating it.
+Since 2.13 phones also look on GitHub, so a relay doesn't have to hand out updates at all.
+
+## Updates for the relay itself (2.13, relay 2.9.0)
+Releases are published on GitHub (github.com/SynthNest/PupTracker/releases) by `publish-update.ps1`. Each holds the
+app (`PupTracker-<v>.apk`, `latest.json`), the relay (`PupRelay-<v>-windows.zip` for new installs, `PupRelay-<v>.jar`
+for updates) and `relay-latest.txt` with its signature `relay-latest.txt.sig`.
+
+**PupRelay.exe** asks GitHub for `relay-latest.txt` 3 minutes after it starts, then about every 8 hours, and also when a
+phone asking for app updates says (header `X-Pup-App`) it has a newer app than the newest one the relay knows of (at
+most every 30 minutes). It installs a newer relay only if:
+- `relay-latest.txt` is signed (Ed25519) with the Pup Tracker update key, whose public half is `PupRelay.UPDATE_KEY`.
+  The private half is `F:\PupTracker-keys\relay-update.key` on the owner's PC (never committed; back it up). Someone
+  who got into the GitHub account still couldn't put code on relay computers.
+- its download addresses are the owner's GitHub release downloads, over HTTPS;
+- the jar matches the file's size and SHA-256, and its version is higher than the running one.
+
+The jar goes into `data\app\` with its signed file. Then PupRelay starts itself again (`--after PID`: the new one waits
+for the old one to close) and its starter (`Launcher`) runs the newest jar there, checking the signature and SHA-256
+again every start. The program folder is never changed. A version that never gets its relay listening in 3 starts is
+marked `bad-<v>` and the relay built into the exe runs instead (`data\app\launcher.log` says what happened). The window
+shows the version and the last check; **Keep the relay up to date by itself** (on by default) switches installing off.
+An update that needs a newer starter (`minLauncher`) isn't installed; the window then says to download the new zip.
+During setup (before **Set it up for me** finished) an update is downloaded but only used at the next start.
+
+A relay run as `java PupRelay.java` (like `start-relay.ps1`) doesn't update itself: it checks about every 8 hours and
+says in its log when a newer relay is out (`--no-update-check` turns that off).
+
+Signing tool: `java relay\setup\UpdateSigner.java keygen|public|sign KEYFILE [FILE]` (keygen refuses to replace a key).
 
 ## Secure web connections (2.8)
 Networks that let only web browsing through (work, school, hotels, some mobile carriers) drop the relay's plain

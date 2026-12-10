@@ -677,6 +677,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String updateStatus() { return trusted() ? Updater.status(MainActivity.this).toString() : "{}"; }
         @JavascriptInterface public void updateCheck() { if (trusted()) Updater.check(getApplicationContext(), lanSync); }
         @JavascriptInterface public void updateInstall() { if (trusted()) Updater.install(getApplicationContext(), lanSync); }
+        @JavascriptInterface public void updateSetGithub(boolean on) { if (trusted()) Updater.setGithub(getApplicationContext(), on); }
         /** Samsung: open Auto Blocker (or Security and privacy) for the person to switch off. "autoblocker" | "security" | "failed". */
         @JavascriptInterface public String updateOpenAutoBlocker() {
             if (!trusted()) return "failed";
