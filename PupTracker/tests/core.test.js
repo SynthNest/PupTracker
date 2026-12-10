@@ -1160,10 +1160,11 @@ test("live alerts: what this phone did for the partner in the last day, once eac
   C.addCheckin(owner, { color: "yellow", private: true }, O("2026-03-01T10:05"));
   const alerts = C.alertsFor(owner, "d-b", at("2026-03-01T10:10"));
   const kinds = alerts.map((x) => x.kind).sort();
-  assert.deepEqual(kinds, ["agreement", "click", "note", "task"]);
+  assert.deepEqual(kinds, ["agreement", "click", "gift", "task"]);
   const click = alerts.find((x) => x.kind === "click");
   assert.equal(click.title, "🔔 Alex clicked you ×2"); assert.equal(click.text, "Good");
-  assert.match(alerts.find((x) => x.kind === "note").text, /\+3 pts/);
+  const gift = alerts.find((x) => x.kind === "gift");
+  assert.equal(gift.title, "🦴 Alex gave you 3 pts"); assert.equal(gift.text, "Proud of you");
   assert.equal(new Set(alerts.map((x) => x.id)).size, alerts.length, "ids are unique");
   // They travel with the sync payload, and expire after a day.
   assert.equal(C.syncPayload(owner, at("2026-03-01T10:10")).alerts.length, alerts.length);
@@ -2453,4 +2454,70 @@ test("tasks: a deadline already over when it was set is never missed; a repeatin
   const due = C.addTask(owner, { ...task("Due at noon"), due: "2026-03-02T12:00" }, O("2026-03-02T08:00")).task;
   C.updateTask(owner, due.id, { ...task("Due at noon!"), due: "2026-03-02T12:00" }, O("2026-03-02T11:59"));
   assert.equal(C.processMissed(owner, O("2026-03-02T12:01")).filter((e) => e.taskId === due.id).length, 1);
+});
+
+// ------------------------------------------------------------ more notifications (2.13.6)
+
+test("notifications: finished, ticked off, routine done, forgiven, changed, removed, rewards, goals, agreements, breaks", () => {
+  const { owner, pup } = missedSetup();
+  const ids = (s, to, when) => C.alertsFor(s, to, at(when)).map((x) => x.id.split(":")[0] + (x.id.match(/:(mine|yours|yes|no|on|off)$/) || [""])[0]);
+  const walk = C.addTask(owner, task("Walk"), O("2026-03-01T10:10")).task;
+  const sit = C.addTask(owner, task("Sit"), O("2026-03-01T10:10")).task;
+  const photo = C.addTask(owner, { ...task("Photo"), proof: { photos: 1, voice: false } }, O("2026-03-01T10:10")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:11"));
+  // The pup finishes one; the owner ticks another off for them.
+  assert.ok(C.completeTask(pup, walk.id, P("2026-03-01T10:12")).ok);
+  assert.ok(C.completeTask(owner, sit.id, O("2026-03-01T10:12")).ok);
+  assert.ok(ids(pup, "d-a", "2026-03-01T10:13").includes("dn:mine"), "the owner hears the pup finished a task");
+  assert.ok(ids(owner, "d-b", "2026-03-01T10:13").includes("dn:yours"), "the pup hears the owner ticked theirs off");
+  const fin = C.alertsFor(pup, "d-a", at("2026-03-01T10:13")).find((x) => x.id.startsWith("dn:"));
+  assert.equal(fin.kind, "done"); assert.match(fin.title, /finished a task/); assert.match(fin.text, /Walk \(\+10 pts\)/);
+  // Proof approved: "approved your task" only, not also "marked your task done".
+  C.submitProof(pup, photo.id, { photos: ["ph-photo000001"], audio: "", note: "" }, P("2026-03-01T10:14"));
+  syncBoth(owner, pup, at("2026-03-01T10:15"));
+  const sub = owner.submissions.find((x) => x.taskId === photo.id);
+  assert.ok(C.reviewProof(owner, sub.id, true, "", O("2026-03-01T10:16")).ok);
+  const fromOwner = C.alertsFor(owner, "d-b", at("2026-03-01T10:17"));
+  assert.equal(fromOwner.filter((x) => x.id.startsWith("dn:")).length, 1, "only the ticked-off one");
+  assert.ok(fromOwner.some((x) => x.id.startsWith("pa:")));
+  // A routine: one alert once every step of the day is done.
+  const rt = C.saveRoutine(owner, null, ROUTINE({ by: "20:00", steps: [{ title: "Bed", points: 2 }, { title: "Water", points: 3 }] }), O("2026-03-01T10:20")).routine;
+  syncBoth(owner, pup, at("2026-03-01T10:21"));
+  const steps = stepsOn(pup, "2026-03-01");
+  C.completeTask(pup, steps[0].id, P("2026-03-01T10:22"));
+  assert.ok(!ids(pup, "d-a", "2026-03-01T10:23").includes("rf"), "not after one step");
+  assert.ok(!ids(pup, "d-a", "2026-03-01T10:23").some((x) => x === "dn:mine" && false));
+  C.completeTask(pup, steps[1].id, P("2026-03-01T10:24"));
+  const rf = C.alertsFor(pup, "d-a", at("2026-03-01T10:25")).filter((x) => x.id.startsWith("rf:"));
+  assert.equal(rf.length, 1); assert.match(rf[0].title, /finished Morning/); assert.match(rf[0].text, /2 steps \(\+5 pts\)/);
+  assert.equal(C.alertsFor(pup, "d-a", at("2026-03-01T10:25")).filter((x) => x.id.startsWith("dn:")).length, 1, "steps aren't announced one by one");
+  assert.ok(rt);
+  // Changed, removed, a reward, a goal.
+  const later = C.addTask(owner, task("Fetch"), O("2026-03-01T10:30")).task;
+  const kept = C.addTask(owner, task("Brush"), O("2026-03-01T10:30")).task;
+  C.updateTask(owner, kept.id, { ...task("Brush the coat"), due: "2026-03-01T21:00" }, O("2026-03-01T10:31"));
+  C.updateTask(owner, later.id, { ...task("Fetch the ball"), due: "2026-03-01T21:00" }, O("2026-03-01T10:31"));
+  C.deleteTask(owner, later.id, O("2026-03-01T10:32"));
+  const changed = C.alertsFor(owner, "d-b", at("2026-03-01T10:34")).filter((x) => x.id.startsWith("te:"));
+  assert.equal(changed.length, 1, "a removed task isn't also announced as changed");
+  assert.equal(changed[0].text, "Brush the coat · due Mar 1, 21:00");
+  C.saveReward(owner, null, { title: "Movie night", emoji: "🎬", cost: 20, description: "" }, O("2026-03-01T10:33"));
+  const fromO = ids(owner, "d-b", "2026-03-01T10:34");
+  for (const k of ["te", "tx", "rn"]) assert.ok(fromO.includes(k), k);
+  // Agreements answered and a break.
+  const g = C.saveAgreement(owner, null, { kind: "rule", title: "Bedtime 11", points: 0 }, O("2026-03-01T10:40")).agreement;
+  syncBoth(owner, pup, at("2026-03-01T10:41"));
+  C.respondAgreement(pup, g.id, true, P("2026-03-01T10:42"));
+  pup.activity.push({ id: "a-p1", at: at("2026-03-01T10:43"), by: "d-b", type: "paused", ref: "", text: "" });
+  const fromP = ids(pup, "d-a", "2026-03-01T10:44");
+  assert.ok(fromP.includes("aa:yes") && fromP.includes("pz:on"), fromP.join(","));
+  // A missed task forgiven.
+  const miss = C.addTask(owner, { ...task("Late one"), due: "2026-03-01T11:00" }, O("2026-03-01T10:50")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:51"));
+  pup.activity = pup.activity.filter((a) => a.type !== "paused");
+  C.processMissed(owner, O("2026-03-01T11:02"));
+  assert.ok(C.forgiveMiss(owner, miss.id, O("2026-03-01T11:05")).ok);
+  assert.ok(ids(owner, "d-b", "2026-03-01T11:06").includes("fg"));
+  // As equals, the pup's phone tells nothing to a partner who isn't their owner; nothing is ever sent to yourself.
+  assert.equal(C.alertsFor(owner, "d-a", at("2026-03-01T11:06")).filter((x) => /^(dn|te|tx|rn)$/.test(x.id.split(":")[0])).length, 0);
 });

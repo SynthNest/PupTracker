@@ -327,6 +327,19 @@ final class LiveAlerts {
                         : "done".equals(status) ? R.string.live_generic_consequence_done : R.string.live_generic_consequence_declined;
                 return R.string.live_generic;
             case "task": return id.startsWith("rt:") ? R.string.live_generic_routine : R.string.live_generic_task;
+            // 2.13.6
+            case "gift": return R.string.live_generic_gift;
+            case "done": return "yours".equals(status) ? R.string.live_generic_done_yours : R.string.live_generic_done_mine;
+            case "routine-done": return R.string.live_generic_routine_done;
+            case "forgive": return R.string.live_generic_forgive;
+            case "reward-used": return R.string.live_generic_reward_used;
+            case "self-click": return R.string.live_generic_self_click;
+            case "task-edit": return R.string.live_generic_task_edit;
+            case "task-removed": return R.string.live_generic_task_removed;
+            case "reward-new": return R.string.live_generic_reward_new;
+            case "goal-new": return R.string.live_generic_goal_new;
+            case "agreement-answer": return "no".equals(status) ? R.string.live_generic_withdrew : R.string.live_generic_agreed;
+            case "pause": return "off".equals(status) ? R.string.live_generic_resumed : R.string.live_generic_paused;
             default: break;
         }
         if (id.startsWith("n:")) return R.string.live_generic_note;

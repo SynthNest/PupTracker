@@ -22,6 +22,11 @@ public class PrivateTextTest {
             {"t:t-1", "task", "x"}, {"rt:rt-1", "task", "x"}, {"rb:l-rb-1", "note", "x"},
             {"gs:g-1:s-1:0", "note", "🏆 Goal reached: Walks"}, {"gs:g-1:s-1:0", "note", "🐾 Rex marked a stage done"},
             {"lt:l-1", "note", "x"}, {"lo:l-1", "note", "x"}, {"ag:a-1:5", "agreement", "x"},
+            {"n:n-1", "gift", "x"}, {"dn:l-1:mine", "done", "x"}, {"dn:l-1:yours", "done", "x"}, {"rf:rt-1:20261210", "routine-done", "x"},
+            {"fg:l-fg-1", "forgive", "x"}, {"ru:l-1", "reward-used", "x"}, {"sc:l-sc-1", "self-click", "x"},
+            {"te:t-1:5", "task-edit", "x"}, {"tx:t-1:5", "task-removed", "x"}, {"rn:r-1", "reward-new", "x"},
+            {"gn:gl-1", "goal-new", "x"}, {"aa:a-1:5:yes", "agreement-answer", "x"}, {"aa:a-1:5:no", "agreement-answer", "x"},
+            {"pz:5:on", "pause", "x"}, {"pz:5:off", "pause", "x"},
         };
         for (String[] a : all) assertNotEquals(a[0] + " " + a[1], R.string.live_generic, w(a[0], a[1], a[2]));
     }
@@ -37,6 +42,11 @@ public class PrivateTextTest {
         assertEquals(R.string.live_generic_consequence_done, w("qa:q-1:done", "answer", ""));
         assertEquals(R.string.live_generic_missed_mine, w("x:l-miss-t-1", "missed", "⏰ A task was missed"));
         assertEquals(R.string.live_generic_red, w("c:c-1", "checkin", "🔴 Rex called red"));
+        assertEquals(R.string.live_generic_done_yours, w("dn:l-1:yours", "done", ""));
+        assertEquals(R.string.live_generic_done_mine, w("dn:l-1:mine", "done", ""));
+        assertEquals(R.string.live_generic_withdrew, w("aa:a-1:5:no", "agreement-answer", ""));
+        assertEquals(R.string.live_generic_resumed, w("pz:5:off", "pause", ""));
+        assertEquals(R.string.live_generic_gift, w("n:n-1", "gift", ""));
         // Something a newer app sends that this one doesn't know yet: the plain wording, never the sender's text.
         assertEquals(R.string.live_generic, w("zz:1", "brand-new", "anything at all"));
     }

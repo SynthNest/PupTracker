@@ -4743,7 +4743,10 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     c: ["connect", "#checkin-list"], lt: ["connect", "#letter-list"], lo: ["connect", "#letter-list"],
     rq: ["tasks", "#request-list"], ra: ["tasks", "#request-list"], t: ["tasks"], rt: ["tasks"], pf: ["tasks"], pa: ["tasks"],
     q: ["agreements", "#consequence-list"], qa: ["agreements", "#consequence-list"], ag: ["agreements"],
-    x: ["history"], d: ["history"], rb: ["history"], gs: ["history", "#goal-list"]
+    x: ["history"], d: ["history"], rb: ["history"], gs: ["history", "#goal-list"],
+    // 2.13.6
+    dn: ["history"], rf: ["tasks", "#routine-list"], fg: ["history"], ru: ["history"], sc: ["history"], te: ["tasks"], tx: ["tasks"],
+    rn: ["rewards", "#reward-grid"], gn: ["history", "#goal-list"], aa: ["agreements"], pz: ["connect"]
   };
   function openFromNotification(t) {
     if (!t || typeof t !== "object") return;

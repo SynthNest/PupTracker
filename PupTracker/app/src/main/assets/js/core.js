@@ -1927,6 +1927,70 @@
    * sync, so the partner's phone can show a notification even while its app is closed ("Live
    * notifications"). The receiver shows each id once; the alerts themselves are never stored.
    */
+  /**
+   * More things the partner hears about (2.13.6): tasks finished, ticked off for them, changed or removed; routines
+   * finished; missed tasks forgiven; rewards added or used; self-clicks; goals; answers to agreements; breaks. The id's
+   * last part says which wording the receiver shows (it picks the words itself, see LiveAlerts.privateText).
+   */
+  /** " · due Mar 1, 21:00" for a notification, or "". */
+  function shortDue(due) {
+    const c = parseLocal(due);
+    if (!c) return "";
+    return ` · due ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][c.m - 1]} ${c.d}, ${due.slice(11, 16)}`;
+  }
+
+  function moreAlertsFor(state, toId, now, name, add) {
+    const me = state.deviceId, r = roles(state);
+    const tasks = new Map((state.tasks || []).map((t) => [t.id, t]));
+    const approved = new Set((state.submissions || []).filter((x) => !x.deleted && x.status === "approved").map((x) => x.taskId));
+    // Do they hear about what I finish? The owner of a pup, or a partner as equals.
+    const watches = r.mode === "owner-pup" ? r.pup === me && r.owner === toId : r.mode === "equal";
+    const pts = (p) => (p ? ` (+${p} pts)` : "");
+    for (const e of state.ledger || []) {
+      if (e.by !== me) continue;
+      if (e.type === "complete") {
+        const t = tasks.get(e.taskId);
+        if (!t || t.routineId || approved.has(e.taskId)) continue; // routines: once for all steps; proof: "approved your task"
+        if (forOf(e) === toId) add(`dn:${e.id}:yours`, e.at, "done", `✅ ${name} marked your task done`, e.title + pts(e.points));
+        else if (watches) add(`dn:${e.id}:mine`, e.at, "done", `✅ ${name} finished a task`, e.title + pts(e.points));
+      }
+      if (e.type === "forgive" && forOf(e) === toId) add(`fg:${e.id}`, e.at, "forgive", `💖 ${name} forgave a missed task`, String(e.title || "").replace(/^Forgiven:\s*/, "") + (e.points ? ` (+${Math.abs(e.points)} pts back)` : ""));
+      if (e.type === "redeem" && forOf(e) === me && !String(e.id).startsWith("l-rq-")) add(`ru:${e.id}`, e.at, "reward-used", `🎁 ${name} used a reward`, `${e.title} (${Math.abs(e.points)} pts)`);
+      if (String(e.id).startsWith("l-sc") && r.mode === "owner-pup" && r.owner === toId) add(`sc:${e.id}`, e.at, "self-click", `🔔 ${name} clicked themselves`, `${Math.abs(e.points)} pts`);
+    }
+    // A routine: once, when all of a day's steps are done (by me, for me).
+    if (r.mode === "owner-pup" ? r.pup === me && r.owner === toId : r.mode === "equal") {
+      const folded = foldLedger(state.ledger);
+      for (const rt of state.routines || []) {
+        if (rt.deleted) continue;
+        const byDay = new Map();
+        for (const t of state.tasks) if (!t.deleted && t.routineId === rt.id) { const k = String(t.due).slice(0, 10); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(t); }
+        for (const [k, list] of byDay) {
+          const done = list.map((t) => folded.done.get(t.id));
+          if (!list.length || done.some((c) => !c)) continue;
+          const last = done.sort((a, b) => b.at - a.at)[0];
+          if (last.by !== me) continue;
+          add(`rf:${rt.id}:${k.replace(/-/g, "")}`, last.at, "routine-done", `${rt.emoji} ${name} finished ${rt.title}`, `${list.length} step${list.length === 1 ? "" : "s"}${pts(done.reduce((s, c) => s + (c.points || 0), 0))}`);
+        }
+      }
+    }
+    // What I did, from my activity: tasks of theirs changed or removed, rewards and goals added, agreements answered, breaks.
+    const forThem = (t) => !!t && !t.routineId && (r.mode === "owner-pup" ? (t.assignee || r.pup) === toId && r.owner === me : r.mode === "equal");
+    for (const a of state.activity || []) {
+      if (a.by !== me || !a.at) continue;
+      const t = tasks.get(a.ref);
+      if (a.type === "task-edited" && forThem(t) && !t.deleted) add(`te:${a.ref}:${a.at}`, a.at, "task-edit", `✏️ ${name} changed a task`, `${t.title}${shortDue(t.due)}`);
+      if (a.type === "task-deleted" && forThem(t)) add(`tx:${a.ref}:${a.at}`, a.at, "task-removed", `🗑️ ${name} removed a task`, a.text);
+      if (a.type === "reward-added" && (r.mode === "owner-pup" ? r.owner === me && r.pup === toId : r.mode === "equal")) add(`rn:${a.ref}`, a.at, "reward-new", `🎁 New reward from ${name}`, a.text);
+      if (a.type === "goal-added" && (r.mode === "owner-pup" ? r.owner === me && r.pup === toId : r.mode === "equal")) add(`gn:${a.ref}`, a.at, "goal-new", `🎯 New goal from ${name}`, a.text);
+      if (a.type === "agreement-agreed" || a.type === "agreement-acknowledged" || a.type === "agreement-withdrawn") {
+        const yes = a.type !== "agreement-withdrawn";
+        add(`aa:${a.ref}:${a.at}:${yes ? "yes" : "no"}`, a.at, "agreement-answer", yes ? `📜 ${name} agreed` : `📜 ${name} withdrew from an agreement`, a.text);
+      }
+      if ((a.type === "paused" && !a.ref) || a.type === "resumed") add(`pz:${a.at}:${a.type === "paused" ? "on" : "off"}`, a.at, "pause", a.type === "paused" ? `⏸️ ${name} is taking a break` : `▶️ ${name} is back from their break`, a.type === "paused" ? "Their reminders and tasks are on hold. Nothing is lost." : "");
+    }
+  }
+
   function alertsFor(state, toId, now) {
     if (!toId) return [];
     const me = state.deviceId, name = cleanText(state.profile.name, LIMITS.name) || "Your partner";
@@ -1938,7 +2002,8 @@
     for (const n of state.notes || []) {
       if (n.deleted || n.by !== me || n.to !== toId || n.chat) continue;
       if (n.clicks) add("n:" + n.id, n.at, "click", `🔔 ${name} clicked you${n.clicks > 1 ? ` ×${n.clicks}` : ""}`, n.text + (n.points ? ` (+${n.points} pts)` : ""));
-      else add("n:" + n.id, n.at, "note", `💬 ${name}`, n.text + (n.points ? ` (+${n.points} pts)` : ""));
+      else if (n.points) add("n:" + n.id, n.at, "gift", `🦴 ${name} gave you ${n.points} pts`, n.text);
+      else add("n:" + n.id, n.at, "note", `💬 ${name}`, n.text);
     }
     // Messages (2.9): group chats, reactions, invitations and joins.
     const groups = new Map((state.chats || []).filter((g) => !g.deleted).map((g) => [g.id, g]));
@@ -2037,6 +2102,7 @@
       if (a.deleted || !SHARED_KINDS.includes(a.kind) || a.updatedBy !== me) continue;
       if (agreementStatus(state, a, now).waiting.includes(toId)) add(`ag:${a.id}:${a.updatedAt}`, a.updatedAt, "agreement", `📜 ${name} proposed an agreement`, a.title);
     }
+    moreAlertsFor(state, toId, now, name, add);
     return out.sort((x, y) => y.at - x.at).slice(0, LIMITS.alerts);
   }
 
