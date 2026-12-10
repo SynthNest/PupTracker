@@ -423,6 +423,17 @@
         <p class="muted tiny">New versions come from your relay computer and from Pup Tracker's page on GitHub, about once a day when you open the app. GitHub only sees that a phone asked for the newest version; nothing about you or your partners is sent. Only an update signed with the same key as this app can install, and Android always asks you first. On Samsung phones, Auto Blocker has to be off while it installs: the app opens it for you, and offers to open it again afterwards so you can switch it back on.</p>
       </div>
 
+      <div class="panel settings-panel" id="share-app-panel">
+        <h3>Share Pup Tracker 🐾</h3>
+        <p class="muted tiny">Send someone a link to download the app. It always gets the newest version, and they can send it on too. The message only says "Pup Tracker for Android", nothing about you.</p>
+        <p class="relay-link" id="share-app-link">github.com/SynthNest/PupTracker/releases/latest/download/PupTracker.apk</p>
+        <div class="button-row">
+          <button class="primary" id="share-app">📤 Share the download link</button>
+          <button class="secondary" id="share-app-copy">Copy link</button>
+        </div>
+        <p class="muted tiny">On their phone: tap the link, then open the downloaded file. Android asks once to allow installs from their browser. On Samsung phones, Auto Blocker has to be off while it installs (Settings › Security and privacy › Auto Blocker). After that the app updates itself.</p>
+      </div>
+
       <div class="panel settings-panel">
         <h3>Your data</h3>
         <button class="secondary" id="export-data">Export backup</button>

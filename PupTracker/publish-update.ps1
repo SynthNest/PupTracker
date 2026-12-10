@@ -1,6 +1,6 @@
 # Builds a signed release of Pup Tracker and puts it where the relay hands it out to phones (relay\updates), plus a
 # copy in dist\. Then (2.13) publishes it on GitHub too, with PupRelay, so phones and relays that don't use this relay
-# get updates: a GitHub release with the APK, latest.json, PupRelay-<v>.jar and -windows.zip, and relay-latest.txt
+# get updates: a GitHub release with the APK (also as PupTracker.apk, the share link), latest.json, PupRelay-<v>.jar and -windows.zip, and relay-latest.txt
 # signed with the relay update key (relays install nothing that isn't signed with it).
 # Phones check about once a day when the app is opened, and from Settings > App updates any time; relays 3x a day.
 #   powershell -ExecutionPolicy Bypass -File publish-update.ps1 [-Notes "What's new"] [-RelayNotes "..."] [-NoBuild]
@@ -101,6 +101,8 @@ $manifest = "pup-relay-update 1`nversion=$rv`njar=$dl/PupRelay-$rv.jar`nsize=$((
 cmd /c "`"$java`" `"$(Join-Path $root 'relay\setup\UpdateSigner.java')`" sign `"$RelayKey`" `"$(Join-Path $stage 'relay-latest.txt')`" 2>nul"
 if ($LASTEXITCODE -ne 0) { Write-Host "Signing relay-latest.txt failed."; exit 1 }
 Copy-Item (Join-Path $updates $file), $latestFile, $jar, $zip $stage
+# The same APK under a name that never changes (2.13.2): releases/latest/download/PupTracker.apk is the app's share link.
+Copy-Item (Join-Path $updates $file) (Join-Path $stage "PupTracker.apk")
 
 # The token: a file, the environment, or git's own login for github.com (never printed, never saved by this).
 $token = ""

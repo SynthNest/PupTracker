@@ -364,6 +364,12 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4za. Sharing the app (2.13.2)
+- [ ] Settings → **Share Pup Tracker**: **Share the download link** opens the share sheet with "Pup Tracker for
+      Android: https://github.com/…/PupTracker.apk" and the install note; **Copy link** says "Link copied."
+- [ ] Send it to a phone without the app (a friend's, or your own after uninstalling a spare): tapping it downloads
+      PupTracker.apk; opening it installs 2.13.2 or newer (allow the browser once; Samsung: Auto Blocker off).
+
 ## 4z. Setting up a relay from the phone; relays follow app updates (2.13.1)
 - [ ] Settings → Stay in sync when apart → **Set up or test a relay computer**: six numbered steps. **Send the link to
       my computer** opens the share sheet with the GitHub link; **Copy link** says "Link copied."

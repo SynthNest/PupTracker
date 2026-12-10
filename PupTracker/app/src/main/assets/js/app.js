@@ -3663,6 +3663,13 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
 
   // Where people get PupRelay (2.13.1): the app's GitHub releases, newest first.
   const RELAY_DOWNLOAD = "https://github.com/SynthNest/PupTracker/releases/latest";
+  // Sharing the app (2.13.2): every release also carries PupTracker.apk, so this one link always downloads the newest.
+  const APP_DOWNLOAD = "https://github.com/SynthNest/PupTracker/releases/latest/download/PupTracker.apk";
+  function shareAppText() {
+    return `Pup Tracker for Android: ${APP_DOWNLOAD}
+Tap the link to download it, then open the file to install. Android asks once to allow installs from your browser. On Samsung, Auto Blocker has to be off while installing (Settings › Security and privacy › Auto Blocker).`;
+  }
+
   function copyRelayLink() {
     const ok = callNative("copyText", RELAY_DOWNLOAD) === true; // the web view's own clipboard isn't allowed here
     toast(ok ? "Link copied." : "Couldn't copy: long-press the link to copy it.");
@@ -3685,6 +3692,10 @@ In Pup Tracker: Settings, Stay in sync when apart, relay address: paste it there
 Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay.exe, then click "Set it up for me".`);
     } else if (id === "relay-dl-copy") {
       copyRelayLink();
+    } else if (id === "share-app") {
+      if (callNative("shareText", shareAppText()) === undefined && !native) toast(APP_DOWNLOAD);
+    } else if (id === "share-app-copy") {
+      toast(callNative("copyText", APP_DOWNLOAD) === true ? "Link copied." : "Couldn't copy: long-press the link to copy it.");
     } else if (id === "remote-on") {
       setRemote(true);
     } else if (id === "remote-off") {
