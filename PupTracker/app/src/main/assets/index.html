@@ -53,7 +53,7 @@
         <div class="light-row">
           <button class="light" data-quick="green"><span class="light-dot green" aria-hidden="true"></span> Green</button>
           <button class="light" data-quick="yellow"><span class="light-dot yellow" aria-hidden="true"></span> Yellow</button>
-          <button class="light red" data-quick="red" aria-describedby="red-hint"><span class="light-dot red" aria-hidden="true"></span> Red · stop</button>
+          <button class="light red" data-quick="red" aria-label="Red: stop" aria-describedby="red-hint"><span class="light-dot red" aria-hidden="true"></span> Red<span class="light-extra"> · stop</span></button>
         </div>
         <p class="muted tiny" id="red-hint">Red pauses everything for you right away. Only you can resume.</p>
       </div>
@@ -139,7 +139,17 @@
       <div class="panel card">
         <h3>How we're doing</h3>
         <div id="checkin-people" class="people-grid"></div>
-        <details class="done-section"><summary>Recent check-ins</summary><ul class="plain-list" id="checkin-list"></ul></details>
+        <details class="done-section"><summary>Recent check-ins</summary><ul class="plain-list" id="checkin-list"></ul>
+          <div class="activity-head notes-head">
+            <span class="muted tiny">Check-ins stay on this phone for</span>
+            <label class="activity-keep"><span class="sr-only">Keep check-ins for</span>
+              <select id="checkins-keep">
+                <option value="1d">1 day</option><option value="3d">3 days</option><option value="1w">1 week</option>
+                <option value="1m">1 month</option><option value="forever">Always</option>
+              </select>
+            </label>
+          </div>
+        </details>
       </div>
 
       <div class="panel card" id="chats-panel">

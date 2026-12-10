@@ -83,11 +83,14 @@ server and no third-party service**.
   ("first one Tomorrow 9:00 PM"). A one-off task given a time that's already over can still be done, but it isn't
   counted as late and is never missed under a "Missed tasks" agreement, nor is one whose deadline was moved into the past.
 - **Points ledger:** points come from an append-only ledger, each entry belonging to one person, of completions, reopens, redemptions and adjustments. A double tap or two partners completing the same task can't award points twice.
+- **Locked when checked off (2.13.7):** a task (or routine step) ticked off by the owner, or approved after its proof was checked, is locked: nobody can untick it, on either phone, and an older app's "reopen" is ignored. The owner is asked first ("Once you mark it done it's locked"). A pup's own tick can still be undone (a slip of the finger). A repeating task's next copy opens as usual.
 - **Rewards:** add, edit and delete your own rewards and redeem them with points. Redemption history appears under Progress.
 - **Check-ins (traffic light):**
   - Green means all good, yellow means slow down, red means stop. Mood, needs (attention, reassurance, space, rest, structure, play, aftercare, to talk) and a short note are optional.
   - **Red is one tap from the home screen.** It pauses that person's reminders at once, with no questions asked, and shows the partner a banner after the next sync. Only that person can resume.
   - A check-in can be kept private, so it never leaves the phone. A 14-day colour strip shows how each of you has been, and an optional daily check-in reminder is available.
+  - **Check-ins stay on this phone for** (under Recent check-ins, 2.13.7): 1 day to Always. Older ones leave the list and this phone; the last two weeks stay for the colour strip, and older yellow and red ones stay hidden so streaks keep skipping those days.
+  - The Green / Yellow / Red buttons always sit on one line (on narrow phones "Red · stop" shows as "Red").
 - **Messages (2.9, were kind notes):** Check-in → 💬 Messages lists a chat per partner (newest first, with unread
   counts, also on the Check-in tab). A chat opens full screen like a messenger: your messages on the right, theirs on
   the left, day dividers, and "✓ Seen" once they've read it.

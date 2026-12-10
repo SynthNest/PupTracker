@@ -2688,3 +2688,26 @@ for each; `ALERT_PLACES` opens the right screen when tapped.
 **Emulators (API 33, both on 2.13.6, through a private test relay on 48401):** A in the background with Live on and
 Private wording; B added and finished a task and added a reward → A showed "✅ Nebula finished a task" and "🎁 New
 reward from Nebula"; tapping the reward one opened Rewards. Emulators restored (relay 73.35…, A paused, Live off).
+
+## 71. v2.13.7 Locked when checked off, check-ins "Keep for", one-line colours (2026-12-10)
+**Asked (owner, 3 things):** Recent check-ins need a "how long it's kept" setting like messages and activity; the
+quick Green/Yellow/Red buttons must stay on one line; a task (or routine step) completed by the owner, or reviewed and
+approved by its maker, must be locked: no undoing it, by them or by the sub tapping it by accident. Repeating tasks
+still open their next copy.
+**Locking** (`core.js`): `lockedDone(c)` = a completion whose `by` isn't the person it's `for` (owner ticked it, or the
+partner approved the proof), dated from `LOCK_SINCE` (2026-12-10 UTC, so past history is untouched). `reopenTask`
+refuses (`reason: "locked"`), and `foldLedger` ignores a reopen of a locked completion, so a reopen from an older app
+or a tampered phone changes nothing (points and done stay). `doneLocked(state, id)`, `tickLocks(state, task, by)`
+exported. UI: locked box disabled + "🔒 Locked" chip; the owner is asked before ticking someone else's task (the
+proof "Mark done without proof?" dialog gains the same sentence instead of a second dialog). The pup's own tick can
+still be undone. In equal mode tasks have no assignee, so only a proof approval locks.
+**Check-ins keep:** `settings.checkinsKeep` (same values as notesKeep; per phone, set for every relationship),
+`recentCheckins` filters the list, `pruneCheckins` (run in `persist`) forgets older ones but keeps the last 15 days
+(colour strip, yellow/red-excuses-a-miss) and older yellow/red ones (streak days off). Partners keep their own copies.
+**Colours:** `.light-row` no longer wraps; buttons share the width; under 430px "· stop" is hidden (aria-label keeps
+"Red: stop").
+**Tests:** Node 121 (2 new: locking incl. an old-app reopen and pre-2.13.7 completions; check-in keep + save), JVM 149,
+lint 0.
+**Emulator (API 33, PupTest33b alone):** a partner-ticked task showed disabled with "🔒 Locked"; the colours stayed
+on one line at 360 dp, also with "Yellow ✓"; the keep select saved `1d`. Test task and check-in removed, density
+reset. Not tested on two phones in owner/pup mode (the emulators are paired as equals): item 4zf.
