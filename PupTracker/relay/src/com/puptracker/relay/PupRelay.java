@@ -1168,7 +1168,7 @@ public final class PupRelay {
     // relay → phone: 'O' | length(2) | JSON | HMAC(key, "PUPADMOK1" | challenge | command | JSON)
     //                or 'X' reason (ADMIN_WRONG, ADMIN_CANT, ADMIN_UNKNOWN)
 
-    public static final String VERSION = "2.9.2";
+    public static final String VERSION = "2.9.3";
     public static final byte[] ADMIN_MAGIC = "PUPADMN1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_KEY_LABEL = "PUPADMINKEY1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_ASK_LABEL = "PUPADMIN1".getBytes(StandardCharsets.US_ASCII);
@@ -1684,7 +1684,7 @@ public final class PupRelay {
     // Phones say which app version they have when they ask this relay about app updates (header X-Pup-App, 2.13).
     // One newer than any seen means an app release is out, so the relay may have one too (RelayApp checks then).
     private final AtomicLong newestApp = new AtomicLong();
-    /** Called with a phone's app versionCode when it's newer than any seen before. */
+    /** Called with a phone's app versionCode when it's the newest seen (again or for the first time). */
     public volatile java.util.function.LongConsumer onNewerApp;
 
     void appSeen(String value) {
@@ -1692,9 +1692,12 @@ public final class PupRelay {
         try { v = Long.parseLong(value == null ? "" : value.trim()); } catch (NumberFormatException e) { return; }
         if (v <= 0 || v > 1_000_000_000L) return;
         long old = newestApp.get();
-        if (v <= old || !newestApp.compareAndSet(old, v)) return;
+        if (v < old) return;
+        if (v > old) newestApp.compareAndSet(old, v);
+        // Also the same version again (2.9.3): a phone may have an app before its release is on GitHub; RelayApp keeps
+        // asking (at most every 5 minutes) while phones have a newer app than the newest release it knows of.
         java.util.function.LongConsumer c = onNewerApp;
-        if (c != null) c.accept(v); // RelayApp compares it with the newest app it knows of, and checks GitHub if it's newer
+        if (c != null) c.accept(v);
     }
 
     public long newestAppSeen() { return newestApp.get(); }

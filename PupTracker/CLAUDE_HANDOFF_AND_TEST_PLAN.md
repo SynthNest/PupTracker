@@ -2584,3 +2584,18 @@ opened (2.13's check after a version change), and a relay ignored hints for 30 m
 `BootReceiver` on `MY_PACKAGE_REPLACED` calls `Updater.tellRelays` (goAsync, a thread, ≤8 s: one latest.json
 request with `X-Pup-App` per relay, answers ignored), and RelayApp's hint limit is 5 minutes (`UPDATE_SOONEST_MS`).
 Hints still only count when the version is above the newest app the relay knows of (`app` in relay-latest.txt).
+
+**Verified (2.13.1 / relay 2.9.2).** JVM 147, Node 115, lint 0 errors. Emulator A (API 33, relay = the owner's real
+PupRelay): `adb install -r` of 2.13.1 → BootReceiver ran for MY_PACKAGE_REPLACED without the app opening, and within
+a second the real relay logged "A phone has a newer app (56)". Guide: six steps render; Send the link opens the share
+sheet with the text; Copy link said "Link copied." (WebView's own clipboard is refused there, hence the native
+`copyText` bridge). Published 2.13.1 to `F:\PupRelay\data\updates` and GitHub release v2.13.1 (relay 2.9.2) in one run
+of the fixed script. **The owner's own relay updated itself**: one `X-Pup-App: 57` ping from this PC at 18:40:22 →
+downloaded 2.9.2 from GitHub → restarted as 2.9.2 at 18:40:24, still private, keep-awake on; 3 phone connections back
+within 20 s.
+
+**Gap found, fixed in relay 2.9.3 (not released yet; goes out with the next app release).** `appSeen` passed on a
+version only when it was higher than any seen, so a phone that got an app before its GitHub release (e.g. from the
+owner's relay between the two publish steps) pinged once, the relay found nothing new, and then ignored that version
+until its 8-hour check. Now the newest version is passed on again each time; RelayApp still only checks when it's
+above the newest release it knows of, at most every 5 minutes. RelayUpdateTest updated.
