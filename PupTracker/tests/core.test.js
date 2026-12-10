@@ -2281,7 +2281,7 @@ test("cheating: the owner's phone ignores made-up tasks and inflated completions
   const { owner, pup } = ownerPup();
   owner.partner.pairedAt = at("2026-03-01T09:00"); pup.partner.pairedAt = at("2026-03-01T09:00");
   const t = C.addTask(owner, { ...task("Walk"), points: 10, repeat: { freq: "daily", interval: 1 } }, O("2026-03-01T09:05")).task;
-  C.saveRoutine(owner, null, ROUTINE(), O("2026-03-01T09:05"));
+  C.saveRoutine(owner, null, ROUTINE({ by: "11:00" }), O("2026-03-01T09:05")); // (made after 09:00, a 09:00 routine would start tomorrow)
   C.syncRoutineTasks(owner, O("2026-03-01T09:05"));
   syncBoth(owner, pup, at("2026-03-01T09:06"));
   // Honest: the pup ticks the task (its next copy is made on the pup's phone) and a routine step.
@@ -2381,4 +2381,76 @@ test("location agreements travel apart, so a 2.10 phone still syncs; unknown fut
   assert.deepEqual(v.data.agreements.map((a) => a.kind).sort(), ["location", "rule"]);
   p.data.agreementsMore.push({ ...p.data.agreementsMore[0], id: "g-future", kind: "teleport" });
   assert.ok(C.validateSyncPayload(p).ok, "a kind from a later version doesn't break the sync");
+});
+
+// ------------------------------------------------------------ deadlines already over when set (2.13.3)
+
+test("routines: made after today's time, it starts tomorrow and nothing is late or missed", () => {
+  const { owner, pup } = missedSetup();
+  const r = C.saveRoutine(owner, null, ROUTINE({ by: "10:30" }), O("2026-03-01T21:50")).routine;
+  assert.equal(stepsOn(owner, "2026-03-01").length, 0, "no steps for today: its 10:30 was over");
+  assert.equal(stepsOn(owner, "2026-03-02").length, 2, "tomorrow's are set out");
+  syncBoth(owner, pup, at("2026-03-01T21:51"));
+  C.processRoutines(pup, P("2026-03-01T21:52"));
+  assert.equal(stepsOn(pup, "2026-03-01").length, 0, "the pup's phone agrees");
+  assert.deepEqual(C.processMissed(pup, P("2026-03-01T21:53")), []);
+  assert.equal(C.foldLedger(pup.ledger, "d-b").balance, 12, "no points taken");
+  const b = C.routineBoard(pup, at("2026-03-01T21:53"))[0];
+  assert.equal(b.startsOn, "2026-03-02");
+  assert.equal(b.streak.current, 0);
+  // Tomorrow it works as usual: unfinished steps are missed after 10:30.
+  C.processRoutines(pup, P("2026-03-02T10:00"));
+  assert.equal(C.routineBoard(pup, at("2026-03-02T10:00"))[0].startsOn, "");
+  assert.equal(C.processMissed(pup, P("2026-03-02T10:32")).length, 2, "tomorrow's count");
+  assert.ok(r);
+});
+
+test("routines: steps an older version set out after the deadline are taken away; on-time steps stay when edited later", () => {
+  const { owner, pup } = missedSetup();
+  const r = C.saveRoutine(owner, null, ROUTINE({ by: "10:30" }), O("2026-03-01T21:50")).routine;
+  // What 2.13.2 did: today's steps, made at 21:50 although due at 10:30.
+  for (const step of r.steps) owner.tasks.push({ id: `t-rt-${r.id.slice(3)}-20260301-${step.id}`, title: step.title, due: "2026-03-01T10:30", points: step.points, note: "", proof: null,
+    repeat: C.defaultRepeat("none", "2026-03-01T10:30"), routineId: r.id, assignee: "d-b", seriesId: `s-${r.id}-${step.id}`, createdAt: at("2026-03-01T21:50"), updatedAt: at("2026-03-01T21:50"), updatedBy: "d-a", deleted: false });
+  assert.deepEqual(C.processMissed(owner, O("2026-03-01T21:51")), [], "never missed");
+  assert.equal(C.attention(owner, "d-b", at("2026-03-01T21:51")).filter((x) => x.kind === "late").length, 0, "not late");
+  C.processRoutines(owner, O("2026-03-01T21:52"));
+  assert.equal(stepsOn(owner, "2026-03-01").length, 0, "taken away");
+
+  // A routine made in the morning: renaming it after 10:30 keeps today's steps (late, and missable as before).
+  const { owner: o2, pup: p2 } = missedSetup();
+  const r2 = C.saveRoutine(o2, null, ROUTINE({ by: "10:30" }), O("2026-03-01T10:05")).routine;
+  C.saveRoutine(o2, r2.id, { ...ROUTINE({ by: "10:30" }), steps: r2.steps, title: "Mornings" }, O("2026-03-01T11:00"));
+  assert.equal(stepsOn(o2, "2026-03-01").length, 2, "still there");
+  assert.equal(C.processMissed(o2, O("2026-03-01T11:01")).length, 2, "and missed as before");
+  // Moving the time earlier, to one already over, doesn't make today's steps late: they keep their time.
+  const { owner: o3 } = missedSetup();
+  const r3 = C.saveRoutine(o3, null, ROUTINE({ by: "12:00" }), O("2026-03-01T10:05")).routine;
+  C.saveRoutine(o3, r3.id, { ...ROUTINE({ by: "10:00" }), steps: r3.steps }, O("2026-03-01T11:00"));
+  assert.equal(stepsOn(o3, "2026-03-01").length, 2);
+  assert.ok(stepsOn(o3, "2026-03-01").every((t) => t.due === "2026-03-01T12:00"), "today's stay at 12:00");
+  assert.ok(stepsOn(o3, "2026-03-02").every((t) => t.due === "2026-03-02T10:00"), "tomorrow's take the new time");
+  assert.ok(p2);
+});
+
+test("tasks: a deadline already over when it was set is never missed; a repeating task starts at its next one", () => {
+  const { owner, pup } = missedSetup();
+  const past = C.addTask(owner, { ...task("Already over"), due: "2026-03-01T10:00" }, O("2026-03-01T21:00")).task;
+  assert.equal(past.due, "2026-03-01T10:00", "a one-off keeps the time it was given");
+  assert.ok(C.setOutLate(owner, past));
+  const daily = C.addTask(owner, { ...task("Daily"), due: "2026-03-01T10:30", repeat: { freq: "daily", interval: 1 } }, O("2026-03-01T21:50")).task;
+  assert.equal(daily.due, "2026-03-02T10:30", "the first one is tomorrow");
+  const fine = C.addTask(owner, task("On time"), O("2026-03-01T19:00")).task;
+  syncBoth(owner, pup, at("2026-03-01T21:51"));
+  const missed = C.processMissed(pup, P("2026-03-01T21:52"));
+  assert.deepEqual(missed.map((e) => e.taskId), [fine.id], "only the one that could have been done in time");
+  assert.equal(pup.tasks.find((t) => t.id === past.id).dueSetAt, at("2026-03-01T21:00"), "the time it was set syncs");
+  // Moving a deadline into the past is the same as setting it there.
+  const later = C.addTask(owner, { ...task("Moved"), due: "2026-03-02T20:00" }, O("2026-03-02T08:00")).task;
+  C.updateTask(owner, later.id, { ...task("Moved"), due: "2026-03-02T07:00" }, O("2026-03-02T09:00"));
+  assert.ok(C.setOutLate(owner, owner.tasks.find((t) => t.id === later.id)));
+  assert.deepEqual(C.processMissed(owner, O("2026-03-02T09:02")).filter((e) => e.taskId === later.id), []);
+  // Renaming an overdue task doesn't excuse it.
+  const due = C.addTask(owner, { ...task("Due at noon"), due: "2026-03-02T12:00" }, O("2026-03-02T08:00")).task;
+  C.updateTask(owner, due.id, { ...task("Due at noon!"), due: "2026-03-02T12:00" }, O("2026-03-02T11:59"));
+  assert.equal(C.processMissed(owner, O("2026-03-02T12:01")).filter((e) => e.taskId === due.id).length, 1);
 });

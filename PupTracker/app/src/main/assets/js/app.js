@@ -1515,7 +1515,7 @@
       return;
     }
     if (!editingTaskId && taskFromRequestId) { C.answerRequest(state, taskFromRequestId, true, {}, ctx()); }
-    const moved = res.task && res.task.due !== input.due ? ` · starts ${fmtDue(res.task.due)}, the first day it repeats on` : "";
+    const moved = res.task && res.task.due !== input.due ? ` · first one ${fmtDue(res.task.due)}` : "";
     toast((editingTaskId ? "Task updated" : taskFromRequestId ? "Added from the request 🐾" : "New task added 🐾") + moved);
     editingTaskId = null; taskFromRequestId = null;
     $("#task-dialog").close();
@@ -4176,12 +4176,22 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     return m && (m[1] || m[2]) ? { photos: m[1] ? Number(m[1]) : 0, voice: !!m[2] } : null;
   }
 
+  /** "tomorrow", or the weekday of a date a few days ahead (YYYY-MM-DD). */
+  function startsLabel(key) {
+    const d = C.parseDateKey(key), t = new Date();
+    if (!d) return "next time";
+    const day = new Date(d.y, d.m - 1, d.d);
+    if (day.getTime() === new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1).getTime()) return "tomorrow";
+    return "on " + day.toLocaleDateString(undefined, { weekday: "long" });
+  }
+
   function routineCard(b) {
     const r = b.routine, st = b.streak;
     const next = C.STREAK_BONUS.find(([d]) => st.current < d);
     let body;
     if (!r.active) body = `<p class="muted tiny">Resting for now. The streak waits.</p>`;
     else if (!b.today) body = `<p class="muted tiny">Not today (${esc(daysLabel(r.days))}).</p>`;
+    else if (!b.steps.length && b.startsOn) body = `<p class="muted tiny">Today's ${esc(fmtTime(r.by))} had already passed when this was set, so it starts ${esc(startsLabel(b.startsOn))}.</p>`;
     else if (!b.steps.length) body = `<p class="muted tiny">Today's steps show up here.</p>`;
     else body = `<div class="task-list">${b.steps.map((t) => (b.folded.failed.has(t.id) ? missedRow(t, b.folded) : taskRow(t, b.folded.done.has(t.id)))).join("")}</div>`;
     const allDone = b.today && b.steps.length && b.done === b.steps.length;
@@ -4268,7 +4278,9 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
       days: $$("#routine-days input:checked").map((x) => Number(x.value)), steps, bonus: $("#routine-bonus").value, active: $("#routine-active").checked
     }, ctx());
     if (!res.ok) return showErrors(res.errors, { title: ["#routine-title", "#err-routine-title"], days: ["#routine-days input", "#err-routine-days"], by: ["#routine-by", "#err-routine-by"], steps: ["#routine-steps .step-title", "#err-routine-steps"], bonus: ["#routine-bonus", "#err-routine-bonus"], _: ["#routine-title", "#err-routine-title"] });
-    toast(editingRoutineId ? "Routine updated" : `Routine added ${res.routine.emoji}`);
+    const later = C.routineBoard(state, Date.now()).find((x) => x.routine.id === res.routine.id);
+    const starts = later && later.startsOn ? ` · today's time has passed, it starts ${startsLabel(later.startsOn)}` : "";
+    toast((editingRoutineId ? "Routine updated" : `Routine added ${res.routine.emoji}`) + starts);
     $("#routine-dialog").close(); editingRoutineId = null;
     save(); renderAll();
   });
