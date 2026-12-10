@@ -364,6 +364,13 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zi. Folding routines, scrolling task lists (2.14.1)
+- [ ] Tap a routine's name or ▾: it folds to one line (name, time, progress, streak). Close and reopen the app: still folded.
+- [ ] Tick the last step of a routine: it folds on its own and shows "✨ 5/5 today". Open it: it stays open today.
+- [ ] Edit on a routine still opens the editor (doesn't fold it).
+- [ ] With many open tasks (or Everyone with several people): your list, each person's list and the routines stop at
+      about two thirds of the screen and scroll inside.
+
 ## 4zh. Saved rewards, gifts, use-by (2.14.0)
 Both phones on 2.14.0.
 - [ ] Owner/pup: the pup asks for a reward with "🎟️ Save it for later" ticked; the request shows "🎟️ for later".

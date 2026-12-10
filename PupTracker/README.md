@@ -86,6 +86,9 @@ server and no third-party service**.
 - **Locked when checked off (2.13.7):** a task (or routine step) ticked off by the owner, or approved after its proof was checked, is locked: nobody can untick it, on either phone, and an older app's "reopen" is ignored. The owner is asked first ("Once you mark it done it's locked"). A pup's own tick can still be undone (a slip of the finger). A repeating task's next copy opens as usual.
 - **No changes once done (2.13.8):** a done task can't be edited (its Edit button goes away); a pup's own tick can be undone first, a locked one never. A repeating task's next copy can be changed once it opens. Routine edits never touch steps already done. **Completed** has "Completed tasks are listed on this phone for" (1 day to Always): it only hides older ones from the list; points and history stay.
 - **Long lists scroll (2.13.8):** Completed, Missed, Recent check-ins, the people on Check-in, Messages, letters, requests, hand-ins, after-a-yellow, consequences, each agreement group, goals and Treats enjoyed show up to about two thirds of the screen, then scroll on their own with a thin bar.
+- **Folding routines, scrolling tasks (2.14.1):** tap a routine's name (or its ▾) to fold it down to one line; it stays
+  folded on this phone until opened again. A routine that's all done today folds on its own (✨ 2/2 today), unless you
+  opened it today. Open tasks, each overseen person's tasks and the routines list also scroll on their own once long.
 - **Rewards:** add, edit and delete your own rewards and redeem them with points. Redemption history appears under Progress.
 - **Saved rewards (2.14):** a reward can be kept for later, like buying it in advance. When a pup asks for a reward
   they can tick "🎟️ Save it for later"; when you both lead, Redeem asks "Use now" or "Save for later". The points are

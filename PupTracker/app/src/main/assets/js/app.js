@@ -1130,7 +1130,7 @@
       if (next && !late) bits.push(`next ${fmtDue(C.formatLocal(new Date(next.at)))}`);
       return `<details class="person-group" data-rel="${esc(id)}" data-group="${esc(id)}" style="${pcStyle(id)}"${unfold ? " open" : ""}>
         <summary>${miniAvatar(id)}<span class="group-name"><strong>${name}</strong><small>${esc(bits.join(" · "))}</small></span></summary>
-        <div class="task-list">${rows.length ? rows.map((x) => x.html.replace(/<span class="rel-chip"[^>]*>[^<]*<\/span> /, "")).join("") : `<div class="empty small">No open tasks for ${name}.</div>`}</div>
+        <div class="task-list scroll-box">${rows.length ? rows.map((x) => x.html.replace(/<span class="rel-chip"[^>]*>[^<]*<\/span> /, "")).join("") : `<div class="empty small">No open tasks for ${name}.</div>`}</div>
         <button type="button" class="secondary small group-add" data-add-task-for="${esc(id)}">＋ Task for ${name}</button>
       </details>`;
     })).join("");
@@ -4317,6 +4317,21 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     return "on " + day.toLocaleDateString(undefined, { weekday: "long" });
   }
 
+  // Folded routines (2.14.1), on this phone only: "c" = folded until opened again; "o:<day>" = opened on that day.
+  // A routine that's all done today folds on its own, unless it was opened today.
+  const routineFolds = (() => { try { const o = JSON.parse(storageGet("pup_routine_folds") || "{}"); return o && typeof o === "object" ? o : {}; } catch (e) { return {}; } })();
+  function routineFolded(key, allDone) {
+    const v = routineFolds[key];
+    if (v === "c") return true;
+    return !!allDone && v !== "o:" + C.dateKey(new Date());
+  }
+  function setRoutineFold(key, folded) {
+    routineFolds[key] = folded ? "c" : "o:" + C.dateKey(new Date());
+    const keys = Object.keys(routineFolds);
+    if (keys.length > 200) keys.slice(0, keys.length - 200).forEach((k) => { delete routineFolds[k]; });
+    storageSet("pup_routine_folds", JSON.stringify(routineFolds));
+  }
+
   function routineCard(b) {
     const r = b.routine, st = b.streak;
     const next = C.STREAK_BONUS.find(([d]) => st.current < d);
@@ -4327,18 +4342,20 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     else if (!b.steps.length) body = `<p class="muted tiny">Today's steps show up here.</p>`;
     else body = `<div class="task-list">${b.steps.map((t) => (b.folded.failed.has(t.id) ? missedRow(t, b.folded) : taskRow(t, b.folded.done.has(t.id)))).join("")}</div>`;
     const allDone = b.today && b.steps.length && b.done === b.steps.length;
+    const foldKey = relOf(state) + ":" + r.id, folded = routineFolded(foldKey, allDone);
     const bonus = r.bonus && next && r.active ? `${next[0] - st.current} more day${next[0] - st.current === 1 ? "" : "s"} for +${r.bonus * next[1]} pts` : "";
-    return tagRel(`<article class="routine ${allDone ? "complete" : ""}">
-      <div class="routine-head">
+    return tagRel(`<article class="routine ${allDone ? "complete" : ""}${folded ? " folded" : ""}">
+      <div class="routine-head" data-fold-routine="${esc(foldKey)}">
         <span class="routine-emoji" aria-hidden="true">${esc(r.emoji)}</span>
         <div class="routine-name"><strong>${esc(r.title)}</strong>
-          <div class="task-meta">${relChip()}By ${esc(fmtTime(r.by))} · ${esc(daysLabel(r.days))}${b.today && b.steps.length ? ` · ${b.done}/${b.steps.length} today` : ""}</div></div>
-        <span class="streak-chip" title="Best: ${st.best} days" aria-label="${st.current} days in a row, best ${st.best}">🔥 ${st.current}</span>
+          <div class="task-meta">${relChip()}By ${esc(fmtTime(r.by))} · ${esc(daysLabel(r.days))}${b.today && b.steps.length ? ` · ${allDone ? "✨ " : ""}${b.done}/${b.steps.length} today` : ""}</div></div>
+        <span class="routine-tools"><span class="streak-chip" title="Best: ${st.best} days" aria-label="${st.current} days in a row, best ${st.best}">🔥 ${st.current}</span>
         ${canManage() ? `<button class="task-action" data-edit-routine="${esc(r.id)}" aria-label="Edit ${esc(r.title)}">Edit</button>` : ""}
+        <button type="button" class="routine-fold" data-fold-routine="${esc(foldKey)}" aria-expanded="${folded ? "false" : "true"}" aria-label="${folded ? "Show" : "Hide"} the steps of ${esc(r.title)}"></button></span>
       </div>
-      ${body}
-      ${allDone ? `<p class="routine-done">✨ All done today${st.current > 1 ? `: ${st.current} days in a row` : ""}!</p>` : ""}
-      ${bonus ? `<p class="muted tiny">${esc(bonus)}</p>` : ""}
+      ${folded ? "" : body}
+      ${folded ? "" : allDone ? `<p class="routine-done">✨ All done today${st.current > 1 ? `: ${st.current} days in a row` : ""}!</p>` : ""}
+      ${bonus && !folded ? `<p class="muted tiny">${esc(bonus)}</p>` : ""}
     </article>`);
   }
 
@@ -4673,6 +4690,15 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
   document.addEventListener("click", async (e) => {
     const er = e.target.closest("[data-edit-routine]");
     if (er) { const r = C.findRoutine(state, er.dataset.editRoutine); if (r) openRoutineDialog(r); return; }
+    const fr = e.target.closest("[data-fold-routine]");
+    if (fr && !e.target.closest(".streak-chip")) {
+      const key = fr.dataset.foldRoutine, card = fr.closest(".routine");
+      setRoutineFold(key, !card.classList.contains("folded"));
+      renderRoutines();
+      const again = $$("#routine-list .routine-fold").find((x) => x.dataset.foldRoutine === key);
+      if (again && fr.classList.contains("routine-fold")) again.focus();
+      return;
+    }
     const ms = e.target.closest("[data-mark-stage]");
     if (ms) {
       const res = C.markStage(state, ms.dataset.markStage, ctx());
