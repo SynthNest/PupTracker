@@ -203,7 +203,7 @@
 
   function persist() {
     const now = Date.now();
-    for (const st of allRels()) { C.pruneActivity(st, now); C.pruneNotes(st, now); } // forget what's older than "Keep for"
+    for (const st of allRels()) { C.pruneActivity(st, now); C.pruneNotes(st, now); C.pruneCheckins(st, now); } // forget what's older than "Keep for"
     // One relationship (or none) is saved as before 2.0, so older versions still read it.
     const text = book.order.length > 1 ? C.serializeBook(book) : C.serializeState(allRels()[0]);
     if (!storageSet(STORAGE_KEY, text)) toast("Couldn't save. Storage may be full.");
@@ -958,8 +958,12 @@
     const dueMs = C.toMillis(t.due);
     const earlier = !done && Number.isFinite(dueMs) && dueMs < Date.now();
     const me = state.deviceId;
-    let lead = `<input class="task-check" type="checkbox" id="chk-${esc(t.id)}" data-id="${esc(t.id)}" ${done ? "checked" : ""} aria-label="${done ? "Mark not done" : "Mark complete"}: ${esc(t.title)}">`;
-    let proofMeta = "", proofActions = "";
+    // Ticked off or approved by the owner / the other person: locked for good (2.13.7).
+    const locked = done && C.doneLocked(state, t.id);
+    let lead = locked
+      ? `<input class="task-check locked" type="checkbox" id="chk-${esc(t.id)}" data-id="${esc(t.id)}" checked disabled title="Done and locked" aria-label="Done and locked: ${esc(t.title)}">`
+      : `<input class="task-check" type="checkbox" id="chk-${esc(t.id)}" data-id="${esc(t.id)}" ${done ? "checked" : ""} aria-label="${done ? "Mark not done" : "Mark complete"}: ${esc(t.title)}">`;
+    let proofMeta = locked ? `<span class="chip-proof" title="Checked off or approved by the other person, so it can't be undone">🔒 Locked</span> ` : "", proofActions = "";
     // The next copy of a repeating task waits for its day (2.10.1).
     const opens = done ? 0 : C.opensAt(state, t);
     const notYet = opens > Date.now();
@@ -1354,6 +1358,12 @@
     for (const st of allRels()) st.settings.notesKeep = e.target.value;
     settingsChanged("Saved");
   });
+  $("#checkins-keep").addEventListener("change", (e) => {
+    if (!(e.target.value in C.ACTIVITY_KEEP)) return;
+    // Like messages: a choice about this phone, for every relationship on it.
+    for (const st of allRels()) st.settings.checkinsKeep = e.target.value;
+    settingsChanged("Saved");
+  });
   $("#activity-keep").addEventListener("change", (e) => {
     if (!(e.target.value in C.ACTIVITY_KEEP)) return;
     state.settings.activityKeep = e.target.value;
@@ -1578,8 +1588,11 @@
       // The owner can tick it, but what was handed in should be looked at first.
       const pend = C.pendingSubmission(state, id);
       if (pend && C.canReviewProof(state, pend, state.deviceId)) { e.target.checked = false; openReview(pend.id); return; }
-      if (!await ask("Mark done without proof?", `This task asks for ${C.proofLabel(t.proof)}. Mark it done anyway (say you saw it yourself)?`, "Mark done")) { e.target.checked = false; return; }
+      if (!await ask("Mark done without proof?", `This task asks for ${C.proofLabel(t.proof)}. Mark it done anyway (say you saw it yourself)?${C.tickLocks(state, t, state.deviceId) ? " Once it's done it's locked: nobody can undo it." : ""}`, "Mark done")) { e.target.checked = false; return; }
     }
+    // Ticking off someone else's task locks it: it can't be undone (2.13.7).
+    if (e.target.checked && t && C.tickLocks(state, t, state.deviceId) && !C.needsProof(t)
+      && !await ask(`Mark done for ${memberName(t.assignee || R().pup)}?`, "Once you mark it done it's locked: nobody can undo it. The points go to them.", "Mark done")) { e.target.checked = false; return; }
     if (e.target.checked) {
       const r = C.completeTask(state, id, ctx());
       if (r.ok) { playSound(); const opens = r.next ? C.opensAt(state, r.next) : 0; toast(r.next ? `Good job! +${r.points} pts · ${opens > Date.now() ? `the next one opens ${opensLabel(opens)}` : "next one is ready"} 🐾` : `Good job! +${r.points} pts 🐾`); if (t && t.routineId) setTimeout(checkRoutines, 1800); }
@@ -1589,6 +1602,7 @@
     } else {
       const r = C.reopenTask(state, id, ctx());
       if (r.ok) toast("Task reopened");
+      else if (r.reason === "locked") { e.target.checked = true; toast("🔒 This one was checked off for you, so it stays done."); }
     }
     save(); renderAll();
   });
@@ -1955,7 +1969,8 @@
       + (theirs.length > 5 ? `<button type="button" class="link-button people-more" data-checkin-all>${checkinAll ? "Show fewer" : `Show all ${theirs.length}`}</button>` : "");
     // Check-ins: yours sent to several partners are one entry (the copies share an id).
     const seen = new Map();
-    eachShown(() => state.checkins.filter((c) => !c.deleted).forEach((c) => {
+    $("#checkins-keep").value = state.settings.checkinsKeep || "forever";
+    eachShown(() => C.recentCheckins(state, now).forEach((c) => {
       const key = c.by === me ? "me:" + c.id : relOf(state) + ":" + c.id;
       const e = seen.get(key) || { c, rels: [], st: state };
       e.rels.push(state);
@@ -1966,7 +1981,7 @@
       const to = multi() && c.by === me ? ` <span class="rel-chip">to ${esc(rels.length > 3 ? `${rels.length} people` : andList(rels.map(partnerNameOf)))}</span>` : "";
       return tagRel(`<li><span>${esc(personName(c.by))}: ${checkinLine(c)}${to}</span><span class="muted">${esc(fmtWhen(c.at))}${c.by === me ? ` <button class="task-action delete" data-delete-checkin="${esc(c.id)}" aria-label="Remove this check-in">×</button>` : ""}</span></li>`);
     })).join("")
-      : `<li class="muted">Check-ins show up here.</li>`;
+      : `<li class="muted">${(state.settings.checkinsKeep || "forever") === "forever" ? "Check-ins show up here." : "No check-ins from that time."}</li>`;
     renderLetters();
     renderChats();
   }

@@ -364,6 +364,15 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zf. Locked tasks, check-ins "Keep for", one-line colours (2.13.7)
+- [ ] Owner ticks off one of the pup's tasks: it asks first ("Once you mark it done it's locked"). Afterwards the box is
+      grey with "🔒 Locked" on both phones; neither can untick it. Same for a routine step and a proof task the owner
+      approved. The pup ticking their own task can still untick it.
+- [ ] A repeating locked task: the next copy shows up and can be done as normal.
+- [ ] Check-in → Recent check-ins → "Check-ins stay on this phone for": pick 1 day; older ones leave the list. The
+      colour strip still shows the last two weeks.
+- [ ] Home: Green / Yellow / Red sit on one line, also with the ✓ on one of them.
+
 ## 4ze. More notifications (2.13.6)
 - [ ] App closed, Live notifications on. The pup finishes a task: the owner gets "✅ … finished a task". The owner
       ticks one off for the pup: the pup gets "✅ … marked your task done". A routine: one "🌅 … finished a routine"

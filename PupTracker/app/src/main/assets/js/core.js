@@ -307,7 +307,7 @@
       notificationPrivacy: "generic",
       paused: false, pausedAt: 0,
       roleNames: "organizer", checkinReminder: false, checkinTime: "20:00",
-      live: false, bgCheck: true, activityKeep: "forever", notesKeep: "forever", widgetNames: true, clockManual: false, shareLocation: false
+      live: false, bgCheck: true, activityKeep: "forever", notesKeep: "forever", checkinsKeep: "forever", widgetNames: true, clockManual: false, shareLocation: false
     };
   }
 
@@ -510,6 +510,14 @@
   /** The person whose points a ledger entry counts for. Entries from before 1.4 count for whoever made them. */
   function forOf(e) { return e.for || e.by; }
 
+  /**
+   * Done and locked (2.13.7): ticked off by someone other than the person it's for (the owner, or the partner who
+   * checked the proof), from 2.13.7 on. Nobody can undo it; a repeating task's next copy opens as usual. Earlier
+   * completions keep the old rule, so nothing in the past changes.
+   */
+  const LOCK_SINCE = Date.UTC(2026, 11, 10);
+  function lockedDone(c) { return !!c && c.type === "complete" && c.by !== forOf(c) && c.at >= LOCK_SINCE; }
+
   function foldLedger(ledger, who) {
     const done = new Map();       // taskId -> complete entry currently in effect (for everyone)
     const failed = new Map();     // taskId -> miss entry in effect: the task is locked
@@ -529,7 +537,7 @@
         if (mine(e)) { earned += e.points; effective.push(e); }
       } else if (e.type === "reopen") {
         const c = done.get(e.taskId);
-        if (!c) continue;
+        if (!c || lockedDone(c)) continue; // a locked one stays done (an older app may still send a reopen)
         done.delete(e.taskId);
         if (mine(c)) {
           earned -= c.points;
@@ -583,6 +591,27 @@
     const before = state.activity.length;
     state.activity = state.activity.filter((a) => a.at >= from || a.type === "paused" || a.type === "resumed");
     return before - state.activity.length;
+  }
+
+  /**
+   * Check-ins this phone lists under "Recent check-ins" (2.13.7): newer than its "Keep for" (settings.checkinsKeep),
+   * not removed. Newest first.
+   */
+  function recentCheckins(state, now) {
+    const from = activityCutoff({ activityKeep: state.settings && state.settings.checkinsKeep }, now);
+    return (state.checkins || []).filter((c) => !c.deleted && c.at >= from).sort((a, b) => b.at - a.at);
+  }
+  /**
+   * Forget check-ins older than this phone's "Keep for". The last two weeks stay for the coloured dots and the
+   * "a yellow or red excuses a miss" rule, and older yellow and red ones stay (not listed) so streaks keep skipping
+   * those days. Only this phone's copy changes. Returns how many were removed.
+   */
+  function pruneCheckins(state, now) {
+    const from = activityCutoff({ activityKeep: state.settings && state.settings.checkinsKeep }, now);
+    if (from === -Infinity || !Array.isArray(state.checkins)) return 0;
+    const keepFrom = Math.min(from, now - 15 * 86400000), before = state.checkins.length;
+    state.checkins = state.checkins.filter((c) => c.at >= keepFrom || c.color === "yellow" || c.color === "red");
+    return before - state.checkins.length;
   }
 
   function addActivity(state, entry) {
@@ -1353,12 +1382,18 @@
   /** The step id a routine task was made from (the last part of its id). */
   function t2s(t) { return String(t.id).slice(String(t.id).lastIndexOf("-") + 1); }
 
-  /** Undo a completion. The next occurrence of a routine (if any) is kept. */
+  /** Is this task done and locked (see lockedDone)? folded: foldLedger(ledger), optional. */
+  function doneLocked(state, id, folded) { return lockedDone((folded || foldLedger(state.ledger)).done.get(id)); }
+  /** Would `by` ticking this task off lock it (it's someone else's, 2.13.7)? */
+  function tickLocks(state, task, by) { return !!task && (task.assignee || earnerFor(state, by)) !== by; }
+
+  /** Undo a completion. The next occurrence of a routine (if any) is kept. Not a locked one (2.13.7). */
   function reopenTask(state, id, ctx) {
     const folded = foldLedger(state.ledger);
     const c = folded.done.get(id);
     const task = state.tasks.find((t) => t.id === id);
     if (!c || !task) return { ok: false, reason: "not-done" };
+    if (lockedDone(c)) return { ok: false, reason: "locked" };
     state.ledger.push({ id: newId("l"), type: "reopen", taskId: id, title: task.title, points: -c.points, at: Math.max(ctx.now, c.at), by: ctx.by, for: forOf(c) });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-reopened", ref: id, text: task.title });
     return { ok: true, points: c.points };
@@ -3504,6 +3539,7 @@
     pick("sound", SOUNDS); pick("notificationPrivacy", PRIVACY); pick("roleNames", Object.keys(ROLE_NAMES));
     pick("activityKeep", Object.keys(ACTIVITY_KEEP));
     pick("notesKeep", Object.keys(ACTIVITY_KEEP));
+    pick("checkinsKeep", Object.keys(ACTIVITY_KEEP));
     if (s.checkinTime !== undefined) { if (parseHHMM(s.checkinTime) === null) fail(errors, `${path}.checkinTime`, "must be HH:mm"); else out.checkinTime = s.checkinTime; }
     if (s.volume !== undefined) { if (typeof s.volume !== "number" || !(s.volume >= 0 && s.volume <= 1)) fail(errors, `${path}.volume`, "must be 0–1"); else out.volume = s.volume; }
     if (s.leadMinutes !== undefined) { if (!Number.isInteger(s.leadMinutes) || s.leadMinutes < 0 || s.leadMinutes > 10080) fail(errors, `${path}.leadMinutes`, "invalid"); else out.leadMinutes = s.leadMinutes; }
@@ -4115,7 +4151,7 @@
 
   return {
     SCHEMA_VERSION, BACKUP_FORMAT, LEGACY_BACKUP_FORMAT, SYNC_FORMAT, LIMITS,
-    REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, OWNER_AVATARS, ALL_AVATARS, AVATAR_FRAMES, AVATAR_BADGES, LEAD_TIMES, ACTIVITY_KEEP, activityCutoff, recentActivity, pruneActivity,
+    REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, OWNER_AVATARS, ALL_AVATARS, AVATAR_FRAMES, AVATAR_BADGES, LEAD_TIMES, ACTIVITY_KEEP, activityCutoff, recentActivity, pruneActivity, recentCheckins, pruneCheckins, doneLocked, tickLocks,
     validPhoto, avatarLook,
     CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, SHARED_KINDS, CONSEQUENCE_STATUS, ROLE_NAMES, REQUEST_KINDS, REQUEST_STATUS,
     roles, roleOf, roleLock, settleRoles, roleChangeBlocked, forgetPartner, earnerFor, pointsPerson, canManage, forOf,

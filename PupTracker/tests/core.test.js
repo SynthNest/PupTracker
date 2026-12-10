@@ -2521,3 +2521,55 @@ test("notifications: finished, ticked off, routine done, forgiven, changed, remo
   // As equals, the pup's phone tells nothing to a partner who isn't their owner; nothing is ever sent to yourself.
   assert.equal(C.alertsFor(owner, "d-a", at("2026-03-01T11:06")).filter((x) => /^(dn|te|tx|rn)$/.test(x.id.split(":")[0])).length, 0);
 });
+
+// ------------------------------------------------------------ 2.13.7: locked when checked off, check-ins "Keep for"
+
+test("a task checked off by the owner or approved after proof is locked; the pup's own tick can still be undone", () => {
+  const { owner, pup } = ownerPup();
+  const W = "2027-01-05T", t1 = { title: "Dishes", due: W + "20:00", points: 10, repeat: { freq: "none" } };
+  const a = C.addTask(owner, t1, O(W + "09:00")).task;
+  const b = C.addTask(owner, { ...t1, title: "Laundry" }, O(W + "09:00")).task;
+  const p = C.addTask(owner, { ...t1, title: "Photo", proof: { photos: 1, voice: false } }, O(W + "09:00")).task;
+  syncBoth(owner, pup, at(W + "09:01"));
+  assert.equal(C.tickLocks(owner, a, "d-a"), true, "the owner ticking the pup's task locks it");
+  assert.equal(C.tickLocks(pup, a, "d-b"), false);
+  // The owner ticks one off: nobody can undo it, on either phone.
+  assert.ok(C.completeTask(owner, a.id, O(W + "10:00")).ok);
+  assert.equal(C.doneLocked(owner, a.id), true);
+  assert.equal(C.reopenTask(owner, a.id, O(W + "10:01")).reason, "locked");
+  syncBoth(owner, pup, at(W + "10:02"));
+  assert.equal(C.reopenTask(pup, a.id, P(W + "10:03")).reason, "locked");
+  // An older app sending a reopen anyway changes nothing.
+  pup.ledger.push({ id: "l-old-reopen", type: "reopen", taskId: a.id, title: "Dishes", points: -10, at: at(W + "10:04"), by: "d-b", for: "d-b" });
+  syncBoth(owner, pup, at(W + "10:05"));
+  for (const s of [owner, pup]) { assert.ok(C.isDone(s, a.id)); assert.equal(C.foldLedger(s.ledger, "d-b").balance, 10); }
+  // Proof approved by the owner: locked too.
+  C.submitProof(pup, p.id, { photos: [PH(9)] }, P(W + "11:00"));
+  syncBoth(owner, pup, at(W + "11:01"));
+  assert.ok(C.reviewProof(owner, C.pendingSubmission(owner, p.id).id, true, {}, O(W + "11:02")).ok);
+  assert.equal(C.doneLocked(owner, p.id), true);
+  assert.equal(C.reopenTask(owner, p.id, O(W + "11:03")).reason, "locked");
+  // The pup's own tick (a slip of the finger) can still be undone.
+  assert.ok(C.completeTask(pup, b.id, P(W + "12:00")).ok);
+  assert.equal(C.doneLocked(pup, b.id), false);
+  assert.ok(C.reopenTask(pup, b.id, P(W + "12:01")).ok);
+  // Completions from before 2.13.7 keep the old rule.
+  const old = C.addTask(owner, { ...t1, title: "Old", due: "2026-12-01T20:00" }, as("d-a", "2026-12-01T09:00")).task;
+  C.completeTask(owner, old.id, as("d-a", "2026-12-01T10:00"));
+  assert.ok(C.reopenTask(owner, old.id, O(W + "13:00")).ok);
+});
+
+test("check-ins: 'Keep for' lists only recent ones and forgets older ones on this phone, keeping what streaks need", () => {
+  const s = emptyState(at("2027-01-01T09:00"));
+  const now = at("2027-02-01T12:00");
+  const add = (when, color) => C.addCheckin(s, { color }, { now: at(when), by: DEV });
+  add("2027-01-02T10:00", "green"); add("2027-01-03T10:00", "red"); add("2027-01-25T10:00", "green"); add("2027-02-01T09:00", "yellow");
+  assert.equal(C.recentCheckins(s, now).length, 4, "Always by default");
+  s.settings.checkinsKeep = "1d";
+  assert.deepEqual(C.recentCheckins(s, now).map((c) => c.color), ["yellow"]);
+  assert.equal(C.pruneCheckins(s, now), 1, "the old green one is forgotten");
+  assert.deepEqual(s.checkins.map((c) => c.color).sort(), ["green", "red", "yellow"], "the last 2 weeks and old red stay");
+  const back = C.loadState(C.serializeState(s), null, ctx(now));
+  assert.equal(back.source, "v2");
+  assert.equal(back.state.settings.checkinsKeep, "1d", "the choice is saved");
+});
