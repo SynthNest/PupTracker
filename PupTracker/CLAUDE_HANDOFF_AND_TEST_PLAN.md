@@ -2711,3 +2711,25 @@ lint 0.
 **Emulator (API 33, PupTest33b alone):** a partner-ticked task showed disabled with "🔒 Locked"; the colours stayed
 on one line at 360 dp, also with "Yellow ✓"; the keep select saved `1d`. Test task and check-in removed, density
 reset. Not tested on two phones in owner/pup mode (the emulators are paired as equals): item 4zf.
+
+## 72. v2.13.8 No edits once done, Completed "Keep for", scrolling lists (2026-12-10)
+**Asked:** after the owner confirmed 2.13.7's locking works on two phones in owner/pup mode: a completed or approved
+task must not be editable; a repeating one can only be revised once its next copy unlocks. Completed needs a "Keep
+for" like messages and a scroll bar; Recent check-ins a scroll bar; look for other places that need one (Everyone
+view with ~6 partners).
+**Edit lock** (`core.js editLock(state, task, now)`): "done" while a completion is in effect (the pup's own tick can be
+undone first, a locked one never), "not-yet" while `opensAt` is in the future (a repeating task's next copy).
+`updateTask` refuses with `reason`; the Edit button isn't drawn for done / not-yet rows, and the click handler checks
+again. Routines were already safe: `syncRoutineTasks` never rewrites a settled step. An older app can still edit a
+done task's record through sync (last writer wins); points aren't affected (they're in the ledger).
+**Completed keep:** `settings.doneKeep` (notesKeep values, per phone for every relationship). `visibleTasks(state,
+now)` filters done by completion time only when `now` is given (the rule code calls it without). Display only:
+nothing is deleted. The done list is now sorted by completion time and shows up to 300.
+**Scrolling:** `.scroll-box` (max-height min(68vh, 620px), thin bar) on done, missed, check-ins, check-in people,
+chats, letters, requests, proof, yellow, consequences, goals, redeem history and each agreement group. Open tasks,
+routines and rewards stay page-scrolled (they're the main content). Lists that were cut short now show more:
+check-ins 300 (was 20), missed 200 (30), redeem history 200 (20).
+**Tests:** Node 123 (2 new), JVM 149, lint 0.
+**Emulator (API 33, PupTest33b):** 14 check-ins → the list stopped at 529 of 988 px and scrolled with a visible bar; a
+ticked task in Completed had no Edit; the keep select is there. Test data removed (waited 15 s before stopping, so
+localStorage was written: in §71 a removal was lost by stopping the emulator 2 s after it).

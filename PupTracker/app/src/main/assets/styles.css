@@ -374,6 +374,11 @@ button.proof-thumb{padding:0;width:100%;min-height:0;display:block;font:inherit;
 .activity.scrolls{overflow-y:auto;overscroll-behavior:contain;padding-right:4px;scrollbar-width:thin;scrollbar-color:var(--field-line) transparent}
 .activity.scrolls::-webkit-scrollbar{width:6px}
 .activity.scrolls::-webkit-scrollbar-thumb{background:var(--field-line);border-radius:3px}
+/* Long lists (2.13.8): up to about two thirds of the screen, then they scroll on their own, with a thin bar */
+.scroll-box{max-height:min(68vh,620px);overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--field-line) transparent;padding-right:4px}
+.scroll-box::-webkit-scrollbar{width:6px}
+.scroll-box::-webkit-scrollbar-thumb{background:var(--field-line);border-radius:3px}
+.keep-row{margin:6px 0 10px}
 
 /* Pairing: two big choices, then one simple flow */
 .pair-ways{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0 6px}

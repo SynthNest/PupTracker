@@ -68,15 +68,15 @@
         <div class="card-head"><h3 id="yellow-panel-title">💛 After a yellow check-in</h3></div>
         <p class="muted tiny">Yellow means slow down and talk. Once you've talked, say what still needs doing. Anything you
           don't decide on is excused.</p>
-        <div class="agreement-list" id="yellow-list"></div>
+        <div class="agreement-list scroll-box" id="yellow-list"></div>
       </div>
       <div class="panel card" id="request-panel" hidden>
         <div class="card-head"><h3 id="request-title">Requests</h3><button class="secondary small" id="request-open">🙋 Ask</button></div>
-        <div class="agreement-list" id="request-list"></div>
+        <div class="agreement-list scroll-box" id="request-list"></div>
       </div>
       <div class="panel card" id="proof-panel" hidden>
         <div class="card-head"><h3 id="proof-panel-title">📸 Handed in</h3></div>
-        <div class="agreement-list" id="proof-list"></div>
+        <div class="agreement-list scroll-box" id="proof-list"></div>
       </div>
       <div class="panel card" id="routine-panel" hidden>
         <div class="card-head"><h3 id="routine-panel-title">Routines</h3><button class="secondary small" id="add-routine-open">＋ Routine</button></div>
@@ -90,11 +90,20 @@
       </div>
       <details class="done-section" id="missed-section" hidden>
         <summary>Missed <span id="missed-total">(0)</span></summary>
-        <div id="missed-list" class="task-list"></div>
+        <div id="missed-list" class="task-list scroll-box"></div>
       </details>
       <details class="done-section" id="done-section">
         <summary>Completed <span id="done-total">(0)</span></summary>
-        <div id="done-list" class="task-list"></div>
+        <div class="activity-head keep-row">
+          <span class="muted tiny">Completed tasks are listed on this phone for</span>
+          <label class="activity-keep"><span class="sr-only">List completed tasks for</span>
+            <select id="done-keep">
+              <option value="1d">1 day</option><option value="3d">3 days</option><option value="1w">1 week</option>
+              <option value="1m">1 month</option><option value="forever">Always</option>
+            </select>
+          </label>
+        </div>
+        <div id="done-list" class="task-list scroll-box"></div>
       </details>
       <p class="footnote" id="tasks-foot">Tasks are reminders and agreements, not punishments. Either person can pause, reschedule or remove an item at any time.</p>
     </section>
@@ -105,7 +114,7 @@
       <p class="balance-line" id="balance-line">You have <strong id="reward-balance">0</strong> points to spend.</p>
       <div class="reward-grid" id="reward-grid"></div>
       <h3 class="subhead">Treats enjoyed</h3>
-      <ul class="plain-list" id="redeem-history"></ul>
+      <ul class="plain-list scroll-box" id="redeem-history"></ul>
       <p class="footnote">Rewards are agreed on together and always optional. Redeeming one simply records that you enjoyed it.</p>
     </section>
 
@@ -138,8 +147,8 @@
 
       <div class="panel card">
         <h3>How we're doing</h3>
-        <div id="checkin-people" class="people-grid"></div>
-        <details class="done-section"><summary>Recent check-ins</summary><ul class="plain-list" id="checkin-list"></ul>
+        <div id="checkin-people" class="people-grid scroll-box"></div>
+        <details class="done-section"><summary>Recent check-ins</summary><ul class="plain-list scroll-box" id="checkin-list"></ul>
           <div class="activity-head notes-head">
             <span class="muted tiny">Check-ins stay on this phone for</span>
             <label class="activity-keep"><span class="sr-only">Keep check-ins for</span>
@@ -154,7 +163,7 @@
 
       <div class="panel card" id="chats-panel">
         <div class="card-head"><h3>💬 Messages</h3><button class="secondary small" id="group-new" hidden>👥 New group</button></div>
-        <ul class="chat-list" id="chat-list"></ul>
+        <ul class="chat-list scroll-box" id="chat-list"></ul>
         <div class="activity-head notes-head">
           <span class="muted tiny">Messages stay on this phone for</span>
           <label class="activity-keep"><span class="sr-only">Keep messages for</span>
@@ -169,7 +178,7 @@
       <div class="panel card" id="letter-panel">
         <div class="card-head"><h3>💌 Sealed letters</h3><button class="secondary small" id="add-letter-open">✉️ Write one</button></div>
         <p class="muted" id="letter-intro">Write something now that stays sealed until a date, or until a training goal is reached.</p>
-        <div class="agreement-list" id="letter-list"></div>
+        <div class="agreement-list scroll-box" id="letter-list"></div>
       </div>
       <p class="footnote">Red always means stop, for either of you, at any time and for any reason. Calling red pauses your reminders and shows your partner a gentle note the next time your phones sync. Nobody else can undo it.</p>
     </section>
@@ -184,7 +193,7 @@
       </div>
       <div class="panel card" id="consequence-panel" hidden>
         <h3>Consequences</h3>
-        <div class="agreement-list" id="consequence-list"></div>
+        <div class="agreement-list scroll-box" id="consequence-list"></div>
       </div>
       <div id="agreement-groups"></div>
       <div class="panel card">
@@ -223,7 +232,7 @@
       <p class="partner-points" id="partner-points" hidden></p>
       <div class="panel card" id="goal-panel">
         <div class="card-head"><h3>🎯 Training goals</h3><button class="secondary small" id="add-goal-open">＋ Goal</button></div>
-        <div class="agreement-list" id="goal-list"></div>
+        <div class="agreement-list scroll-box" id="goal-list"></div>
       </div>
       <div class="panel card">
         <h3>This week</h3>

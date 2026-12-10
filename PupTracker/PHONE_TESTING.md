@@ -364,6 +364,13 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zg. No edits once done, Completed "Keep for", scrolling lists (2.13.8)
+- [ ] A one-time task that's done (by the pup or the owner) has no Edit button. The pup unticks their own: Edit is back.
+- [ ] A daily task done today: its next copy shows "Opens tomorrow" and has no Edit until it opens.
+- [ ] Tasks → Completed → "listed on this phone for" 1 day: older ones leave the list; points don't change.
+- [ ] With several partners on Everyone: Completed, Recent check-ins, Messages and other long lists stop at about two
+      thirds of the screen and scroll inside, with a thin bar; short lists look as before.
+
 ## 4zf. Locked tasks, check-ins "Keep for", one-line colours (2.13.7)
 - [ ] Owner ticks off one of the pup's tasks: it asks first ("Once you mark it done it's locked"). Afterwards the box is
       grey with "🔒 Locked" on both phones; neither can untick it. Same for a routine step and a proof task the owner

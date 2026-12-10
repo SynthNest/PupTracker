@@ -1012,7 +1012,7 @@
       <span class="points">+${t.points} pts</span>
       ${(canManage() && !step) || proofActions ? `<div class="task-actions">
         ${proofActions}
-        ${canManage() && !step ? `<button class="task-action" data-edit="${esc(t.id)}" aria-label="Edit ${esc(t.title)}">Edit</button>
+        ${canManage() && !step ? `${done || notYet ? "" : `<button class="task-action" data-edit="${esc(t.id)}" aria-label="Edit ${esc(t.title)}">Edit</button>`}
         <button class="task-action delete" data-delete="${esc(t.id)}" aria-label="Delete ${esc(t.title)}">×</button>` : ""}
       </div>` : ""}
     </article>`);
@@ -1078,12 +1078,12 @@
   /** Lists from every relationship, merged: by due time (open ones soonest first, the rest newest first). */
   function mergedTasks() {
     const lists = eachShown(() => {
-      const v = C.visibleTasks(state);
+      const v = C.visibleTasks(state, Date.now());
       const rel = relOf(state);
-      const row = (t, html) => ({ at: C.toMillis(t.due) || 0, html, rel, side: C.taskSide(state, t, state.deviceId) });
+      const row = (t, html, at) => ({ at: at || C.toMillis(t.due) || 0, html, rel, side: C.taskSide(state, t, state.deviceId) });
       return {
         open: v.open.map((t) => row(t, taskRow(t, false))),
-        done: v.done.map((t) => row(t, taskRow(t, true))),
+        done: v.done.map((t) => row(t, taskRow(t, true), v.folded.done.get(t.id).at)), // newest done first
         missed: v.missed.map((t) => row(t, missedRow(t, v.folded)))
       };
     });
@@ -1162,9 +1162,12 @@
       : `<div class="empty">🐾 ${esc(emptyText || (pupOnly ? "No open tasks right now. Good pup!" : "No open tasks. Add a small goal when you're ready."))}</div>`;
     $("#missed-section").hidden = !missed.length;
     $("#missed-total").textContent = `(${missed.length})`;
-    $("#missed-list").innerHTML = missed.slice(0, 30).map((x) => x.html).join("");
+    $("#missed-list").innerHTML = missed.slice(0, 200).map((x) => x.html).join("");
     $("#done-total").textContent = `(${done.length})`;
-    $("#done-list").innerHTML = done.slice(0, 30).map((x) => x.html).join("") || `<div class="empty small">Completed tasks show up here.</div>`;
+    const doneKeep = state.settings.doneKeep || "forever";
+    $("#done-keep").value = doneKeep;
+    $("#done-list").innerHTML = done.slice(0, 300).map((x) => x.html).join("")
+      || `<div class="empty small">${doneKeep === "forever" ? "Completed tasks show up here." : "Nothing completed in that time."}</div>`;
   }
 
   const REQ_ICON = { reward: "🎁", permission: "🙋", task: "📝", attention: "💞" };
@@ -1263,7 +1266,7 @@
         : `You have <strong id="reward-balance">${sum.balance}</strong> points to spend.${theirPoints(now) === null ? "" : ` ${esc(partnerNameOf(state))} has ${theirPoints(now)}.`}`;
       $("#reward-grid").innerHTML = rewardCards(sum);
     }
-    const redeemed = eachShown(redeemedRows).flat().sort((a, b) => b.at - a.at).slice(0, 20);
+    const redeemed = eachShown(redeemedRows).flat().sort((a, b) => b.at - a.at).slice(0, 200);
     $("#redeem-history").innerHTML = redeemed.length ? redeemed.map((x) => x.html).join("") : `<li class="muted">Nothing redeemed yet.</li>`;
   }
 
@@ -1356,6 +1359,12 @@
     if (!(e.target.value in C.ACTIVITY_KEEP)) return;
     // Every relationship on this phone keeps notes for the same time (it's a choice about this phone).
     for (const st of allRels()) st.settings.notesKeep = e.target.value;
+    settingsChanged("Saved");
+  });
+  $("#done-keep").addEventListener("change", (e) => {
+    if (!(e.target.value in C.ACTIVITY_KEEP)) return;
+    // Only what the Completed list shows on this phone (points and history stay), for every relationship.
+    for (const st of allRels()) st.settings.doneKeep = e.target.value;
     settingsChanged("Saved");
   });
   $("#checkins-keep").addEventListener("change", (e) => {
@@ -1559,7 +1568,13 @@
       return;
     }
     const edit = e.target.closest("[data-edit]");
-    if (edit) { const t = state.tasks.find((x) => x.id === edit.dataset.edit && !x.deleted); if (t) openTaskDialog(t); return; }
+    if (edit) {
+      const t = state.tasks.find((x) => x.id === edit.dataset.edit && !x.deleted);
+      const lock = t && C.editLock(state, t, Date.now());
+      if (lock) { toast(lock === "done" ? "🔒 This task is done, so it can't be changed." : "🔒 The next one hasn't opened yet. You can change it once it opens."); renderAll(); return; }
+      if (t) openTaskDialog(t);
+      return;
+    }
     const fg = e.target.closest("[data-forgive]");
     if (fg) {
       const t = state.tasks.find((x) => x.id === fg.dataset.forgive);
@@ -1976,7 +1991,7 @@
       e.rels.push(state);
       seen.set(key, e);
     }));
-    const recent = Array.from(seen.values()).sort((a, b) => b.c.at - a.c.at).slice(0, 20);
+    const recent = Array.from(seen.values()).sort((a, b) => b.c.at - a.c.at).slice(0, 300);
     $("#checkin-list").innerHTML = recent.length ? recent.map(({ c, rels, st }) => withRel(st, () => {
       const to = multi() && c.by === me ? ` <span class="rel-chip">to ${esc(rels.length > 3 ? `${rels.length} people` : andList(rels.map(partnerNameOf)))}</span>` : "";
       return tagRel(`<li><span>${esc(personName(c.by))}: ${checkinLine(c)}${to}</span><span class="muted">${esc(fmtWhen(c.at))}${c.by === me ? ` <button class="task-action delete" data-delete-checkin="${esc(c.id)}" aria-label="Remove this check-in">×</button>` : ""}</span></li>`);
@@ -2559,7 +2574,7 @@
       .sort((a, b) => b.needs - a.needs);
     $("#agreement-groups").innerHTML = live.length ? C.AGREEMENT_KINDS.map((k) => {
       const items = live.filter((a) => a.kind === k);
-      return items.length ? `<div class="panel card"><h3>${esc(KIND_INFO[k].title)}</h3><div class="agreement-list">${items.map((a) => a.html).join("")}</div></div>` : "";
+      return items.length ? `<div class="panel card"><h3>${esc(KIND_INFO[k].title)}</h3><div class="agreement-list scroll-box">${items.map((a) => a.html).join("")}</div></div>` : "";
     }).join("") : `<div class="empty">📜 Nothing written down yet. Some ideas: how you use green, yellow and red, a daily ritual you both enjoy, a hard limit, or what helps you feel cared for afterwards.</div>`;
   }
 
