@@ -874,6 +874,9 @@ public class MainActivity extends Activity {
         /** This phone's relay computers, one per line or comma-separated; "" clears them. Returns an error or "". */
         @JavascriptInterface public String setRelays(String text) { return trusted() ? lanSync.setRelays(text) : "blocked"; }
 
+        /** Let partners pass this person's own relays on to their other partners (2.12; off by default). */
+        @JavascriptInterface public void setRelaySharing(boolean on) { if (trusted()) lanSync.setRelaySharing(on); }
+
         /** Ask each relay whether it's there; answers arrive as "relayCheck" events. */
         @JavascriptInterface public void checkRelays() { if (trusted()) lanSync.checkRelays(); }
 

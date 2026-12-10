@@ -306,6 +306,10 @@
         <p class="muted">On the same Wi-Fi your phones sync by themselves. Away from each other, they sync through a <strong>relay computer</strong>: a small Pup Tracker program on a computer at one of your homes that stays on. It only passes along sealed data it can't read: no account and no cloud. Without one, syncing while apart rarely gets through.</p>
         <p class="tiny remote-status" id="remote-status" role="status"></p>
         <div id="remote-warn"></div>
+        <div class="relay-share" id="relay-share-box" hidden>
+          <label class="loc-switch"><input type="checkbox" id="relay-share"> <span>Partners may use my relay with their other partners</span></label>
+          <p class="muted tiny">Off: your relay computer is only used between you and each of your own partners. On: their other partners can sync through it too. It can't read anything either way, but your computer would carry their sealed messages and see when their phones connect.</p>
+        </div>
         <p class="field-error" id="remote-error" role="alert"></p>
         <button class="secondary" id="relay-guide-toggle" aria-expanded="false" aria-controls="relay-guide">🖥️ Set up or test a relay computer</button>
         <div class="join-box" id="relay-guide" hidden>
