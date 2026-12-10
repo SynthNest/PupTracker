@@ -364,6 +364,12 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zb. Nothing is late before it could be done (2.13.3)
+- [ ] In the evening, the owner adds a morning routine (due by a time already passed today): the card says it starts
+      tomorrow, no step shows Late, no points come off (even with a Missed tasks agreement). Tomorrow it works as usual.
+- [ ] Add a daily task with a time already over today: the toast says "first one Tomorrow …".
+- [ ] A one-off task given a past time: listed as Earlier, can be done, never missed, no "late" badge.
+
 ## 4za. Sharing the app (2.13.2)
 - [ ] Settings → **Share Pup Tracker**: **Share the download link** opens the share sheet with "Pup Tracker for
       Android: https://github.com/…/PupTracker.apk" and the install note; **Copy link** says "Link copied."

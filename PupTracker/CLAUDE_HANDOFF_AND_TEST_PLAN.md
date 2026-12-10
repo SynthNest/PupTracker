@@ -2614,3 +2614,27 @@ release it knows of).
 **Verified.** JVM 147, Node 115, lint 0 errors. Emulator A (API 33): panel renders in the purple look; Copy link →
 "Link copied."; Share opens the share sheet with the message. After publishing: the link (curl -L) downloads the same
 bytes as latest.json's SHA-256.
+
+## 67. v2.13.3 Nothing is late (or missed) before it could have been done (2026-12-09)
+**Reported:** the owner made a morning routine (by 10:30 AM) at 9:50 PM; all of today's steps showed **Late** at once.
+Worse, with a "Missed tasks" agreement they would have been missed a minute later and cost points. Asked to check tasks
+for the same kind of thing.
+**Cause.** `syncRoutineTasks` set out today's steps whatever the time; `processMissed` only checked that a deadline
+was after the agreement, not after the task was set.
+**Fix (core.js).**
+- Routines: a day whose time was already over at the routine's `updatedAt` (made, changed, rested and resumed) gets no
+  steps; unsettled steps an older version set out late for it (createdAt ≥ due) are taken away; on-time steps stay,
+  and a time change never moves today's steps earlier than they were. `routineBoard` gives `startsOn`; the card and
+  the save toast say "starts tomorrow". Steps set out late only because no phone was open stay missable (their
+  routine wasn't changed after the deadline), so a closed app isn't a way out.
+- Tasks: new field `dueSetAt` (addTask, a due change in updateTask, the next copy of a repeating task; kept by
+  `cleanTask`; older phones drop it and fall back to `createdAt`). `setOutLate(state, t)`: never missed, no "late"
+  attention, no missed notice. A repeating task whose first time is over starts at its next one (`firstDueFrom`), toast
+  "first one …". A rename doesn't move `dueSetAt`, so editing an overdue task doesn't excuse it.
+**Tests:** 3 new Node tests (routine made late; old late steps removed / on-time steps kept / time moved earlier;
+tasks with past deadlines, moved deadlines, rename). One 2.10.2 test made its routine at 09:05 for 09:00; now 11:00.
+**Verified.** Node 118, JVM 147 (RemotePairTest flaked once while the emulator booted, passed on rerun), lint 0.
+Emulator A (API 33): routine by 21:09 added at 22:09 → "Today's 9:09 PM had already passed when this was set, so it
+starts tomorrow", toast likewise, no steps; daily task at 21:09 → "first one Tomorrow 9:09 PM".
+**For the owner's phones:** steps already marked missed by 2.13.2 stay missed; the owner can forgive them (points
+come back). Unfinished late steps disappear once the update runs on either phone.

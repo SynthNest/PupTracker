@@ -633,12 +633,37 @@
 
   function findTask(state, id) { return state.tasks.find((t) => t.id === id && !t.deleted) || null; }
 
+  /** When a task's deadline was set: when it was made, or when its deadline was last moved (2.13.3). */
+  function dueSetAt(t) { return Number.isFinite(t.dueSetAt) ? t.dueSetAt : Number.isFinite(t.createdAt) ? t.createdAt : 0; }
+
+  /**
+   * A task whose deadline had already passed when it was set (2.13.3): an owner picked a time that was over, or a
+   * routine was made or changed after that day's time. It can still be done, but it isn't late and is never missed.
+   * A routine step goes by its routine: steps set out late only because no phone was open stay missable.
+   */
+  function setOutLate(state, t) {
+    const due = toMillis(t && t.due);
+    if (!Number.isFinite(due)) return false;
+    if (t.routineId) {
+      const r = (state.routines || []).find((x) => x.id === t.routineId);
+      return !!r && due <= (r.updatedAt || 0) && (t.createdAt || 0) >= due;
+    }
+    return dueSetAt(t) >= due;
+  }
+
+  /** A repeating task whose first deadline is already over starts at its next one instead (2.13.3). */
+  function firstDueFrom(value, now) {
+    if (!value.repeat || value.repeat.freq === "none" || !(toMillis(value.due) <= now)) return value.due;
+    return nextDue({ due: value.due, repeat: value.repeat }, now) || value.due;
+  }
+
   function addTask(state, input, ctx) {
     if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const v = validateTaskInput(input, { align: true });
     if (!v.ok) return { ok: false, errors: v.errors };
     const r = roles(state);
-    const task = { id: newId("t"), ...v.value, ...(r.mode === "owner-pup" ? { assignee: r.pup } : {}), seriesId: newId("s"), createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
+    v.value.due = firstDueFrom(v.value, ctx.now);
+    const task = { id: newId("t"), ...v.value, ...(r.mode === "owner-pup" ? { assignee: r.pup } : {}), seriesId: newId("s"), dueSetAt: ctx.now, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
     state.tasks.push(task);
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-added", ref: task.id, text: task.title });
     return { ok: true, task };
@@ -657,7 +682,9 @@
     if (!v.ok) return { ok: false, errors: v.errors };
     const startChanged = task.due.slice(0, 10) !== v.value.due.slice(0, 10) || (task.repeat && task.repeat.freq) !== v.value.repeat.freq;
     if (!startChanged && task.repeat && task.repeat.start && !(input.repeat && input.repeat.start)) v.value.repeat.start = task.repeat.start;
-    Object.assign(task, v.value, { updatedAt: ctx.now, updatedBy: ctx.by });
+    const moved = v.value.due !== task.due;
+    if (moved) v.value.due = firstDueFrom(v.value, ctx.now);
+    Object.assign(task, v.value, { updatedAt: ctx.now, updatedBy: ctx.by }, moved ? { dueSetAt: ctx.now } : {});
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-edited", ref: task.id, text: task.title });
     return { ok: true, task };
   }
@@ -725,7 +752,7 @@
     const nd = nextDue(task, ctx.now);
     if (!nd || state.tasks.some((t) => !t.deleted && t.seriesId === task.seriesId && t.due === nd)) return null;
     const { yellow, yellowAt, ...base } = task; // a decision after a yellow was about this copy only
-    const next = { ...base, id: newId("t"), due: nd, repeat: { ...task.repeat, days: (task.repeat.days || []).slice() }, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
+    const next = { ...base, id: newId("t"), due: nd, repeat: { ...task.repeat, days: (task.repeat.days || []).slice() }, dueSetAt: ctx.now, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
     state.tasks.push(next);
     return next;
   }
@@ -863,6 +890,7 @@
     for (const t of due) {
       const folded = foldLedger(state.ledger);
       if (folded.done.has(t.id) || folded.handled.has(t.id) || handedInOnTime(state, t)) continue;
+      if (setOutLate(state, t)) continue; // its deadline was over before it was set: it couldn't be met (2.13.3)
       const who = missTarget(state, t);
       if (!who) continue;
       const at = toMillis(t.due) + MISS_GRACE_MS;
@@ -1179,6 +1207,11 @@
         const due = `${w.key}T${r.by}`;
         const fields = { title: w.step.title, due, points: w.step.points, note: `${r.emoji} ${r.title}`, proof: w.step.proof ? { ...w.step.proof } : null };
         const ex = byId.get(id);
+        // That day's time was already over when the routine was made or last changed (2.13.3): its steps start next
+        // time, and steps set out for it then (by 2.13.2 and older) are taken away again, unless something happened.
+        const passed = toMillis(due) <= (r.updatedAt || 0);
+        if (passed && (!ex || ((ex.deleted || (ex.createdAt || 0) >= toMillis(ex.due)) && !settled(ex)))) { want.delete(id); continue; }
+        if (passed && ex && !settled(ex) && toMillis(ex.due) > toMillis(due)) fields.due = ex.due; // never moved into the past
         if (!ex) {
           const task = { id, ...fields, repeat: defaultRepeat("none", due), routineId: r.id, ...(r0.mode === "owner-pup" ? { assignee: r0.pup } : {}), seriesId: `s-${r.id}-${w.step.id}`, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
           state.tasks.push(task); byId.set(id, task); changed = true;
@@ -1307,7 +1340,14 @@
     return (state.routines || []).filter((r) => !r.deleted).map((r) => {
       const steps = state.tasks.filter((t) => !t.deleted && t.routineId === r.id && String(t.due).startsWith(todayKey))
         .sort((a, b) => r.steps.findIndex((s) => t2s(a) === s.id) - r.steps.findIndex((s) => t2s(b) === s.id));
-      return { routine: r, today: routineScheduled(r, todayKey), steps, done: steps.filter((t) => folded.done.has(t.id)).length, streak: routineStreak(state, r, now), folded };
+      const today = routineScheduled(r, todayKey);
+      // Made or changed after today's time (2.13.3): the day it starts, as YYYY-MM-DD.
+      let startsOn = "";
+      if (today && !steps.length && toMillis(`${todayKey}T${r.by}`) <= (r.updatedAt || 0)) {
+        const n = new Date(now);
+        for (let i = 1; i <= 7 && !startsOn; i++) { const k = dateKey(new Date(n.getFullYear(), n.getMonth(), n.getDate() + i)); if (routineScheduled(r, k)) startsOn = k; }
+      }
+      return { routine: r, today, startsOn, steps, done: steps.filter((t) => folded.done.has(t.id)).length, streak: routineStreak(state, r, now), folded };
     }).sort((a, b) => a.routine.by.localeCompare(b.routine.by) || a.routine.createdAt - b.routine.createdAt);
   }
   /** The step id a routine task was made from (the last part of its id). */
@@ -1461,7 +1501,8 @@
         });
       }
       // With a missed-task agreement: say so a minute after the deadline (the app records it when it next runs).
-      if (missed && u.who && dueMs >= since && !missExcused(state, u.who, dueMs + MISS_GRACE_MS, now, state.tasks.find((t) => t.id === u.id)) && !u.handedIn) {
+      const ut = state.tasks.find((t) => t.id === u.id);
+      if (missed && u.who && dueMs >= since && !(ut && setOutLate(state, ut)) && !missExcused(state, u.who, dueMs + MISS_GRACE_MS, now, ut) && !u.handedIn) {
         const pts = missed.points * (u.count || 1);
         out.push({
           id: `${u.id}_miss`, task: u.id, kind: "missed", at: dueMs + MISS_GRACE_MS,
@@ -1658,7 +1699,7 @@
     for (const x of yb.decide.concat(yb.review)) add("yellow", x.task.id, x.checkin.at);
     const late = state.tasks.filter((t) => !t.deleted && !folded.done.has(t.id) && !folded.failed.has(t.id)
       && taskSide(state, t, me) !== "theirs" && toMillis(t.due) < now && !pendingSubmission(state, t.id));
-    for (const t of late) add("late", t.id, toMillis(t.due));
+    for (const t of late) if (!setOutLate(state, t)) add("late", t.id, toMillis(t.due));
     return out;
   }
 
@@ -3160,6 +3201,7 @@
     if (t.routineId !== undefined && (typeof t.routineId !== "string" || !ID_RE.test(t.routineId))) fail(errors, `${path}.routineId`, "invalid");
     if (t.yellow !== undefined && !YELLOW_CHOICES.includes(t.yellow)) fail(errors, `${path}.yellow`, "unsupported value");
     if (t.yellowAt !== undefined && (!Number.isFinite(t.yellowAt) || t.yellowAt < 0)) fail(errors, `${path}.yellowAt`, "invalid timestamp");
+    if (t.dueSetAt !== undefined && (!Number.isFinite(t.dueSetAt) || t.dueSetAt < 0)) fail(errors, `${path}.dueSetAt`, "invalid timestamp");
     return v.value;
   }
 
@@ -3187,7 +3229,7 @@
 
   function cleanTask(t) {
     const v = validateTaskInput(t, { strict: true }).value;
-    return { id: t.id, ...v, ...(t.assignee ? { assignee: t.assignee } : {}), ...(t.routineId ? { routineId: t.routineId } : {}), ...(t.yellow ? { yellow: t.yellow, yellowAt: t.yellowAt || 0 } : {}), seriesId: t.seriesId, createdAt: t.createdAt, updatedAt: t.updatedAt, updatedBy: t.updatedBy, deleted: t.deleted };
+    return { id: t.id, ...v, ...(t.assignee ? { assignee: t.assignee } : {}), ...(t.routineId ? { routineId: t.routineId } : {}), ...(t.yellow ? { yellow: t.yellow, yellowAt: t.yellowAt || 0 } : {}), ...(Number.isFinite(t.dueSetAt) ? { dueSetAt: t.dueSetAt } : {}), seriesId: t.seriesId, createdAt: t.createdAt, updatedAt: t.updatedAt, updatedBy: t.updatedBy, deleted: t.deleted };
   }
 
   function validateLedgerEntry(e, path, errors) {
@@ -4016,7 +4058,7 @@
     COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,
     canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
-    defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, alignToRepeat,
+    defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, alignToRepeat, dueSetAt, setOutLate,
     createState, defaultSettings, defaultProfile, touchMember,
     foldLedger, isDone, visibleTasks,
     validateTaskInput, addTask, updateTask, deleteTask, completeTask, reopenTask,

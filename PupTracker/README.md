@@ -79,6 +79,9 @@ server and no third-party service**.
   - Locations go straight between the phones on the same Wi-Fi, or through your relay as letters it never stores and can't read. Nothing is saved: no history, only the latest spot in memory, forgotten a few minutes after looking stops.
   - To answer while Pup Tracker is closed, the phone needs location set to **Allow all the time** (the app asks, with an explanation) and **Live notifications** on; otherwise it answers only while the app is open.
 - **Fair play (2.10.2):** tomorrow's routine steps open on their own day; a missed task stays locked even if the phone's clock is set back (only a Done tapped on a notification or widget before the deadline counts); a sub can't restore a backup into a relationship their Dom leads (it would let an edited file add points); a reward the Dom approved can't be taken back by withdrawing on a phone that hadn't synced; the Dom's phone ignores points the sub's phone says it gave itself (anything but real streak bonuses and refunds), tasks it made up, and completions worth more than the task; and when a phone's clock is set by hand, both people see a ⏰ warning. Demo reset while paired adds no starter tasks.
+- **Deadlines already over (2.13.3):** a repeating task whose first time has already passed starts at its next one
+  ("first one Tomorrow 9:00 PM"). A one-off task given a time that's already over can still be done, but it isn't
+  counted as late and is never missed under a "Missed tasks" agreement, nor is one whose deadline was moved into the past.
 - **Points ledger:** points come from an append-only ledger, each entry belonging to one person, of completions, reopens, redemptions and adjustments. A double tap or two partners completing the same task can't award points twice.
 - **Rewards:** add, edit and delete your own rewards and redeem them with points. Redemption history appears under Progress.
 - **Check-ins (traffic light):**
@@ -141,6 +144,8 @@ server and no third-party service**.
   - A **streak** (🔥) counts the days in a row on which every step was done. Today doesn't break it while it's still going. Days the pup was paused or checked in yellow or red, and steps that were excused or forgiven, never break it.
   - **Streak bonus** (0–50 points): given at 7 days in a row, three times as much at 30, and ten times at 100. Paid once per streak, even with two phones.
   - A routine can be set to rest for a while (the streak waits), changed (today's untouched steps follow), or removed (points already earned stay).
+  - **Made after its time (2.13.3):** a routine made (or changed) after that day's time starts the next time it's on, so
+    nothing shows up late. Changing the time to one that's already over moves today's steps no earlier.
 - **Training goals** (Progress → Training goals; set by the owner): something to work towards in stages, in order, each worth some points.
   - The owner marks the next stage done when the pup gets there (on your own or as equals, anyone can). The points go to the pup. **Undo last** takes them off again.
   - Editing keeps the stages already done; the stages still to do can be renamed, reordered, added or removed.
