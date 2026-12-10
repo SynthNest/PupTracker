@@ -490,6 +490,14 @@ Since 2.13.1 a phone tells its relays the moment the app has been updated, so re
 "Keep the relay up to date by itself" in its window switches this off. A relay run as `java PupRelay.java` doesn't
 update itself; it says in its log when a newer one is out.
 
+## Sharing the app with someone new (2.13.2)
+Settings → **Share Pup Tracker**: **Share the download link** sends a short message ("Pup Tracker for Android" + link +
+how to install) through any app you pick; **Copy link** copies just the link. The link,
+`https://github.com/SynthNest/PupTracker/releases/latest/download/PupTracker.apk`, never changes and always downloads
+the newest version (every release carries the APK also as `PupTracker.apk`). On their phone: tap it, open the
+download, allow installs from the browser once; on Samsung, Auto Blocker has to be off while installing. Nothing about
+you is in the message. After that, their app updates itself like yours.
+
 ## Requirements and limitations
 - Android 6.0 (API 23) or newer, with an up-to-date **Android System WebView** (Chrome 80 or newer recommended). If the WebView is too old, the app shows a message asking you to update it.
 - Reminders arrive at the exact minute where Android allows it. On Android 14 and newer, that needs **Alarms & reminders** to be allowed for the app; Settings in the app shows a button for it. Without it, reminders can be a minute or two late.

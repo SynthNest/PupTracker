@@ -2599,3 +2599,18 @@ version only when it was higher than any seen, so a phone that got an app before
 owner's relay between the two publish steps) pinged once, the relay found nothing new, and then ignored that version
 until its 8-hour check. Now the newest version is passed on again each time; RelayApp still only checks when it's
 above the newest release it knows of, at most every 5 minutes. RelayUpdateTest updated.
+
+## 66. v2.13.2 Share the app with a link; relay 2.9.3 goes out (2026-12-09)
+**Asked:** a share feature in Settings that makes a download link for the newest APK, which the receiver taps to
+download it.
+**Design.** Every GitHub release now also carries the APK as `PupTracker.apk` (publish-update.ps1 copies it into the
+staged files), so `releases/latest/download/PupTracker.apk` is a permanent link to the newest app; no server of ours
+and nothing new to host. Settings → **Share Pup Tracker** (`#share-app-panel`): "Share the download link" sends
+`shareAppText()` (name + link + install hints, nothing about the sender) through the existing `shareText` bridge;
+"Copy link" uses the `copyText` bridge from 2.13.1. Old releases (≤ 2.13.1) have no `PupTracker.apk`, but
+`latest/download` only ever resolves against the newest release, which has it.
+**Also released here:** relay 2.9.3 (§65 addendum: keeps checking while phones have an app newer than the newest
+release it knows of).
+**Verified.** JVM 147, Node 115, lint 0 errors. Emulator A (API 33): panel renders in the purple look; Copy link →
+"Link copied."; Share opens the share sheet with the message. After publishing: the link (curl -L) downloads the same
+bytes as latest.json's SHA-256.
