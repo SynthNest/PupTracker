@@ -109,7 +109,11 @@ if (Test-Path $tokenFile) { $token = (Get-Content $tokenFile -Raw).Trim() }
 elseif ($env:GITHUB_TOKEN) { $token = $env:GITHUB_TOKEN }
 else {
     $env:GCM_INTERACTIVE = "never"; $env:GIT_TERMINAL_PROMPT = "0"
-    $cred = "protocol=https`nhost=github.com`n`n" | cmd /c "git credential fill 2>nul"
+    # Through a file: Windows PowerShell's pipe to a program garbles the first line.
+    $ask = [IO.Path]::GetTempFileName()
+    [IO.File]::WriteAllText($ask, "protocol=https`nhost=github.com`n`n", (New-Object Text.ASCIIEncoding))
+    $cred = cmd /c "git credential fill < `"$ask`" 2>nul"
+    Remove-Item $ask -Force
     $line = $cred | Where-Object { $_ -like "password=*" } | Select-Object -First 1
     if ($line) { $token = $line.Substring(9) }
 }
