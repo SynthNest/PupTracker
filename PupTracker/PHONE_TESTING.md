@@ -364,6 +364,21 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zh. Saved rewards, gifts, use-by (2.14.0)
+Both phones on 2.14.0.
+- [ ] Owner/pup: the pup asks for a reward with "🎟️ Save it for later" ticked; the request shows "🎟️ for later".
+- [ ] The owner approves: a use-by date can be picked (or left empty). The pup's points go down once, and the reward
+      sits in 🎟️ Saved rewards on both phones; the owner's card says "Waiting for … to use it", with no buttons.
+- [ ] Days later the pup taps **Use it now**: the owner gets "🎟️ … is using a saved reward"; the ticket moves to
+      Treats enjoyed on both phones; points don't change again.
+- [ ] The pup taps **Hand back** on another saved ticket: the points come back once, on both phones.
+- [ ] A ticket with a use-by date: the pup gets a reminder at 10:00 the day before; after the date it disappears from
+      Saved rewards and its points come back.
+- [ ] **🎁 Gift one** (either person): pick a reward or type one, add a note. The partner gets "🎁 … gave you a
+      reward"; it's in their Saved rewards with the note and costs nobody points.
+- [ ] Both leading: Redeem asks "Use now" or "🎟️ Save for later"; saving tells the partner "🎟️ … saved a reward for later".
+- [ ] Tapping any of these notifications opens Rewards at Saved rewards.
+
 ## 4zg. No edits once done, Completed "Keep for", scrolling lists (2.13.8)
 - [ ] A one-time task that's done (by the pup or the owner) has no Edit button. The pup unticks their own: Edit is back.
 - [ ] A daily task done today: its next copy shows "Opens tomorrow" and has no Edit until it opens.

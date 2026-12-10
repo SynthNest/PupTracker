@@ -585,3 +585,13 @@ button.status-pill.paused{color:var(--gold)}
 .loc-switch input{width:22px;height:22px;accent-color:var(--pink,#e6a4ef)}
 .loc-look{margin-top:10px;padding:10px 12px;border-radius:14px;background:#2a1f33;border:1px solid #4a3a5a}
 .loc-now{color:#ffd1f0}
+
+/* Saved rewards (2.14): tickets waiting to be used */
+.ticket-list{display:grid;gap:10px}
+.ticket{display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:start;border:1px dashed #b98ad8;border-radius:14px;padding:12px;background:linear-gradient(135deg,#2c1f38,#241a2d)}
+.ticket.gift{border-color:#f3a6c8}
+.ticket-emoji{font-size:28px;line-height:1}
+.ticket h4{margin:0 0 4px}
+.ticket .task-actions{grid-column:1/-1;justify-content:flex-end}
+.chip-useby{display:inline-block;border-radius:999px;padding:1px 8px;background:#3a3020;color:#f3d18a;font-size:12px}
+.chip-useby.soon{background:#45222e;color:#f4a3b0}

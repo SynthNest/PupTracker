@@ -87,6 +87,15 @@ server and no third-party service**.
 - **No changes once done (2.13.8):** a done task can't be edited (its Edit button goes away); a pup's own tick can be undone first, a locked one never. A repeating task's next copy can be changed once it opens. Routine edits never touch steps already done. **Completed** has "Completed tasks are listed on this phone for" (1 day to Always): it only hides older ones from the list; points and history stay.
 - **Long lists scroll (2.13.8):** Completed, Missed, Recent check-ins, the people on Check-in, Messages, letters, requests, hand-ins, after-a-yellow, consequences, each agreement group, goals and Treats enjoyed show up to about two thirds of the screen, then scroll on their own with a thin bar.
 - **Rewards:** add, edit and delete your own rewards and redeem them with points. Redemption history appears under Progress.
+- **Saved rewards (2.14):** a reward can be kept for later, like buying it in advance. When a pup asks for a reward
+  they can tick "🎟️ Save it for later"; when you both lead, Redeem asks "Use now" or "Save for later". The points are
+  spent when it's approved, and the reward waits as a ticket in **🎟️ Saved rewards** on Rewards until its holder taps
+  **Use it now** (the partner is told, and it moves to Treats enjoyed). Only the holder can use it; the other person
+  sees it ("Waiting for Rex to use it") but can't take it back. The holder can **Hand back** a ticket for a refund of
+  its points. When approving, the owner can set a **use-by** date: the holder is reminded the day before, and an
+  unused ticket then expires and its points come back. **🎁 Gift one** gives the partner a reward for free (from the
+  reward list or your own words, with a note and an optional use-by). Tickets are per relationship. Both phones need
+  2.14: an older owner app approves a "for later" request as a normal one.
 - **Check-ins (traffic light):**
   - Green means all good, yellow means slow down, red means stop. Mood, needs (attention, reassurance, space, rest, structure, play, aftercare, to talk) and a short note are optional.
   - **Red is one tap from the home screen.** It pauses that person's reminders at once, with no questions asked, and shows the partner a banner after the next sync. Only that person can resume.
@@ -172,6 +181,8 @@ server and no third-party service**.
     "🗑️ Rex removed a task", "💖 Rex forgave a missed task", "🦴 Rex gave you points", "🎁 New reward from Rex",
     "🎁 Rex used a reward", "🔔 Rex clicked themselves", "🎯 New goal from Rex", "📜 Rex agreed to an agreement" /
     "withdrew from an agreement", "⏸️ Rex is taking a break" / "▶️ Rex is back". Tapping one opens the right screen.
+  - **Saved rewards (2.14):** "🎟️ Rex saved a reward for later", "🎟️ Rex is using a saved reward", "↩️ Rex handed back
+    a saved reward", "🎁 Rex gave you a reward"; and a reminder the day before a saved reward's use-by date.
   - Notifications have **Done** and **Snooze 15 min** buttons (a task that needs proof has only Snooze: it's handed in in the app).
   - Reminders are restored after a reboot or an app update.
   - Completing, editing or deleting a task cancels its old reminder.

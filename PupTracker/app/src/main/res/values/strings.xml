@@ -69,6 +69,10 @@
     <string name="live_generic_task_edit">✏️ %1$s changed a task</string>
     <string name="live_generic_task_removed">🗑️ %1$s removed a task</string>
     <string name="live_generic_reward_new">🎁 New reward from %1$s</string>
+    <string name="live_generic_ticket_used">🎟️ %1$s is using a saved reward</string>
+    <string name="live_generic_ticket_returned">↩️ %1$s handed back a saved reward</string>
+    <string name="live_generic_ticket_gift">🎁 %1$s gave you a reward</string>
+    <string name="live_generic_ticket_saved">🎟️ %1$s saved a reward for later</string>
     <string name="live_generic_goal_new">🎯 New goal from %1$s</string>
     <string name="live_generic_agreed">📜 %1$s agreed to an agreement</string>
     <string name="live_generic_withdrew">📜 %1$s withdrew from an agreement</string>

@@ -203,7 +203,7 @@
 
   function persist() {
     const now = Date.now();
-    for (const st of allRels()) { C.pruneActivity(st, now); C.pruneNotes(st, now); C.pruneCheckins(st, now); } // forget what's older than "Keep for"
+    for (const st of allRels()) { C.pruneActivity(st, now); C.pruneNotes(st, now); C.pruneCheckins(st, now); C.settleTickets(st, now); } // forget what's older than "Keep for"
     // One relationship (or none) is saved as before 2.0, so older versions still read it.
     const text = book.order.length > 1 ? C.serializeBook(book) : C.serializeState(allRels()[0]);
     if (!storageSet(STORAGE_KEY, text)) toast("Couldn't save. Storage may be full.");
@@ -552,19 +552,33 @@
   document.addEventListener("click", (e) => { const c = e.target.closest("[data-close]"); if (c) c.closest("dialog").close(); });
 
   /** Accessible replacement for window.confirm / alert. Resolves true when confirmed. */
+  // opts.extraLabel (2.14): a third button, which resolves "extra". opts.useBy: ask for an optional "use by" date;
+  // OK then resolves { useBy: "YYYY-MM-DD" or "" }.
   function ask(title, message, okLabel, opts) {
     const d = $("#confirm-dialog");
     $("#confirm-title").textContent = title;
     $("#confirm-message").textContent = message;
-    const ok = $("#confirm-ok"), cancel = $("#confirm-cancel");
+    const ok = $("#confirm-ok"), cancel = $("#confirm-cancel"), extra = $("#confirm-extra");
     ok.textContent = okLabel || "OK";
     ok.className = opts && opts.danger ? "danger" : "primary";
     cancel.hidden = !!(opts && opts.alertOnly);
     cancel.textContent = (opts && opts.cancelLabel) || "Cancel";
+    extra.hidden = !(opts && opts.extraLabel);
+    extra.textContent = (opts && opts.extraLabel) || "";
+    const useBy = !!(opts && opts.useBy);
+    $("#confirm-useby-row").hidden = !useBy;
+    $("#confirm-useby").value = ""; $("#err-confirm-useby").textContent = "";
+    $("#confirm-useby").min = C.dateKey(new Date());
     return new Promise((resolve) => {
-      const done = (v) => { ok.onclick = cancel.onclick = null; d.removeEventListener("cancel", onCancel); d.close(); resolve(v); };
+      const done = (v) => { ok.onclick = cancel.onclick = extra.onclick = null; d.removeEventListener("cancel", onCancel); d.close(); resolve(v); };
       const onCancel = (e) => { e.preventDefault(); done(false); };
-      ok.onclick = () => done(true);
+      ok.onclick = () => {
+        if (!useBy) return done(true);
+        const v = $("#confirm-useby").value, chk = C.useByFrom(v, Date.now());
+        if (!chk.ok) { $("#err-confirm-useby").textContent = chk.message; return; }
+        done({ useBy: v });
+      };
+      extra.onclick = () => done("extra");
       cancel.onclick = () => done(false);
       d.addEventListener("cancel", onCancel);
       openDialog(d);
@@ -1186,7 +1200,7 @@
       <h4><span aria-hidden="true">${REQ_ICON[q.kind]}</span> ${esc(C.requestLabel(q))}</h4>
       ${q.kind === "reward" && q.text ? `<p class="agreement-details">${esc(q.text)}</p>` : ""}
       ${q.reply ? `<p class="agreement-details">Reply: “${esc(q.reply)}”</p>` : ""}
-      <p class="task-meta">${relDot()}${head} · ${esc(fmtWhen(q.at))}${q.kind === "reward" ? ` · ${q.cost} pts` : ""} · ${esc(REQ_STATUS[q.status])}</p>
+      <p class="task-meta">${relDot()}${head} · ${esc(fmtWhen(q.at))}${q.kind === "reward" ? ` · ${q.cost} pts` : ""}${q.later ? " · 🎟️ for later" : ""} · ${esc(REQ_STATUS[q.status])}</p>
       ${buttons.length ? `<div class="task-actions">${buttons.join("")}</div>` : ""}
     </article>`;
   }
@@ -1230,9 +1244,86 @@
 
   function redeemedRows() {
     const person = C.pointsPerson(state);
-    return state.ledger.filter((e) => e.type === "redeem" && C.forOf(e) === person).map((e) => ({ at: e.at,
-      html: `<li><span>🎁 ${esc(e.title)}</span><span class="muted">${relChip()}${-e.points} pts · ${e.for && e.for !== e.by ? "approved by " : ""}${esc(memberName(e.by))} · ${esc(fmtWhen(e.at))}</span></li>` }));
+    // Saved rewards (2.14) count when they're used (or show that they ran out), not when they were saved.
+    const tickets = (state.tickets || []).filter((t) => !t.deleted && t.holder === person && (t.status === "used" || t.status === "expired")).map((t) => ({ at: t.status === "used" ? t.usedAt : t.expiresAt,
+      html: `<li><span>${t.status === "used" ? "🎟️" : "⌛"} ${esc(t.title)}</span><span class="muted">${relChip()}${t.status === "used" ? `${t.kind === "gift" ? `gift from ${esc(memberName(t.giver))}` : `${t.cost} pts`} · used ${esc(fmtWhen(t.usedAt))}` : `ran out${t.cost ? `, ${t.cost} pts back` : ""} · ${esc(fmtWhen(t.expiresAt))}`}</span></li>` }));
+    return state.ledger.filter((e) => e.type === "redeem" && C.forOf(e) === person && !String(e.id).startsWith("l-tk-")).map((e) => ({ at: e.at,
+      html: `<li><span>🎁 ${esc(e.title)}</span><span class="muted">${relChip()}${-e.points} pts · ${e.for && e.for !== e.by ? "approved by " : ""}${esc(memberName(e.by))} · ${esc(fmtWhen(e.at))}</span></li>` })).concat(tickets);
   }
+
+  /** Saved rewards (2.14): tickets waiting to be used, for everyone shown. Only the holder gets the buttons. */
+  function fmtUseBy(ms) { return new Date(ms).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" }); }
+  function renderTickets(now) {
+    const me = () => state.deviceId;
+    const cards = eachShown(() => C.savedTickets(state, now).map((t) => {
+      const mine = t.holder === me();
+      const from = t.kind === "gift" ? `🎁 Gift from ${t.giver === me() ? "you" : esc(memberName(t.giver))}`
+        : t.requestId ? `Approved by ${t.giver === me() ? "you" : esc(memberName(t.giver))} · ${t.cost} pts` : `Saved · ${t.cost} pts`;
+      const soon = t.expiresAt && t.expiresAt - now < 2 * 86400000;
+      const useBy = t.expiresAt ? ` <span class="chip-useby${soon ? " soon" : ""}">Use by ${esc(fmtUseBy(t.expiresAt))}</span>` : "";
+      const who = mine ? "" : `<strong>${esc(memberName(t.holder))}'s</strong> · `;
+      return { at: t.at, html: tagRel(`<article class="ticket${t.kind === "gift" ? " gift" : ""}">
+        <span class="ticket-emoji" aria-hidden="true">${esc(t.emoji)}</span>
+        <div><h4>${esc(t.title)}</h4><div class="task-meta">${relChip()}${who}${from}${useBy}</div>${t.note ? `<p class="agreement-details">“${esc(t.note)}”</p>` : ""}</div>
+        ${mine ? `<div class="task-actions"><button class="task-action" data-ticket-return="${esc(t.id)}">Hand back</button><button class="primary small" data-ticket-use="${esc(t.id)}">Use it now</button></div>`
+          : `<p class="muted tiny" style="grid-column:1/-1;margin:0">Waiting for ${esc(memberName(t.holder))} to use it.</p>`}
+      </article>`) };
+    })).flat().sort((a, b) => b.at - a.at);
+    $("#ticket-panel").hidden = !paired();
+    $("#gift-open").hidden = !paired();
+    $("#ticket-list").innerHTML = cards.map((x) => x.html).join("")
+      || `<div class="empty small">Nothing saved yet. When you ask for a reward (or redeem one), you can save it for later, and it waits here until you use it.</div>`;
+  }
+  async function ticketAction(btn, use) {
+    const st = btn.closest("[data-rel]") ? relById(btn.closest("[data-rel]").dataset.rel) || state : state;
+    const id = use ? btn.dataset.ticketUse : btn.dataset.ticketReturn;
+    const t = (st.tickets || []).find((x) => x.id === id && !x.deleted);
+    if (!t) return;
+    const other = withRel(st, () => (st.partner ? memberName(st.partner.deviceId) : "your partner"));
+    if (use) {
+      if (!await ask(`Use "${t.title}" now?`, `${other} will be told you're using it. It then moves to Treats enjoyed.`, "Use it now")) return;
+      const r = withRel(st, () => C.useTicket(st, t.id, { now: Date.now(), by: st.deviceId }));
+      if (!r.ok) { toast(r.reason === "expired" ? "That one ran out." : "That one can't be used any more."); renderAll(); return; }
+      playSound("chime"); toast(`Enjoy! ${t.emoji}`);
+    } else {
+      if (!await ask(`Hand back "${t.title}"?`, t.cost ? `Your ${t.cost} points come back to you, and the reward is gone.` : "It's removed from your saved rewards.", "Hand back", { danger: true })) return;
+      const r = withRel(st, () => C.returnTicket(st, t.id, { now: Date.now(), by: st.deviceId }));
+      if (!r.ok) { renderAll(); return; }
+      toast(r.points ? `Handed back: +${r.points} pts` : "Handed back");
+    }
+    dirty.add(relOf(st));
+    save(); renderAll();
+  }
+  document.addEventListener("click", (e) => {
+    const u = e.target.closest("[data-ticket-use]"), b = e.target.closest("[data-ticket-return]");
+    if (u) ticketAction(u, true); else if (b) ticketAction(b, false);
+  });
+
+  // Gift a reward: free for them, from the shelf or written here.
+  function fillGiftRewards() {
+    const rewards = state.rewards.filter((r) => !r.deleted).sort((a, b) => a.cost - b.cost);
+    $("#gift-reward").innerHTML = `<option value="">✍️ Write my own…</option>` + rewards.map((r) => `<option value="${esc(r.id)}">${esc(r.emoji)} ${esc(r.title)}</option>`).join("");
+    syncGiftReward();
+  }
+  function syncGiftReward() { $("#gift-title-row").hidden = !!$("#gift-reward").value; }
+  relPickHooks["gift-form"] = fillGiftRewards;
+  $("#gift-reward").addEventListener("change", syncGiftReward);
+  $("#gift-open").addEventListener("click", () => {
+    relPicker($("#gift-form"), () => !!state.partner);
+    fillGiftRewards();
+    $("#gift-title").value = ""; $("#gift-note").value = ""; $("#gift-useby").value = ""; $("#err-gift").textContent = "";
+    $("#gift-useby").min = C.dateKey(new Date());
+    $("#gift-lead").textContent = `It goes to ${partnerNameOf(state)}'s Saved rewards, free, and they use it when they like.`;
+    openDialog($("#gift-dialog"));
+  });
+  $("#gift-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const res = C.giftTicket(state, { rewardId: $("#gift-reward").value, title: $("#gift-title").value, note: $("#gift-note").value, useBy: $("#gift-useby").value }, ctx());
+    if (!res.ok) { $("#err-gift").textContent = res.errors[0].message; return; }
+    $("#gift-dialog").close();
+    dirty.add(relOf(state));
+    save(); renderAll(); toast(`Given to ${partnerNameOf(state)} 🎁`);
+  });
 
   const openShops = new Set(), closedShops = new Set();
   document.addEventListener("toggle", (e) => {
@@ -1266,6 +1357,7 @@
         : `You have <strong id="reward-balance">${sum.balance}</strong> points to spend.${theirPoints(now) === null ? "" : ` ${esc(partnerNameOf(state))} has ${theirPoints(now)}.`}`;
       $("#reward-grid").innerHTML = rewardCards(sum);
     }
+    renderTickets(now);
     const redeemed = eachShown(redeemedRows).flat().sort((a, b) => b.at - a.at).slice(0, 200);
     $("#redeem-history").innerHTML = redeemed.length ? redeemed.map((x) => x.html).join("") : `<li class="muted">Nothing redeemed yet.</li>`;
   }
@@ -1273,7 +1365,7 @@
   const ACTIVITY_VERBS = {
     "task-added": "added", "task-missed": "missed", "task-forgiven": "forgave the missed task", "task-still-due": "said this is still due:", "task-can-wait": "said this can wait:", "location-on": "started sharing their location", "location-off": "stopped sharing their location", "task-edited": "updated", "task-deleted": "removed", "task-completed": "completed",
     "task-reopened": "reopened", "reward-added": "added the reward", "reward-edited": "updated the reward",
-    "reward-deleted": "removed the reward", "reward-redeemed": "enjoyed", "paused": "paused participation",
+    "reward-deleted": "removed the reward", "reward-redeemed": "enjoyed", "ticket-saved": "saved a reward for later:", "ticket-used": "used the saved reward", "ticket-returned": "handed back the saved reward", "ticket-gift": "gave a reward:", "paused": "paused participation",
     "resumed": "resumed participation", "clicked": "clicked", "self-click": "clicked themselves", "paired": "paired with", "unpaired": "unlinked from",
     "checkin": "checked in", "praise": "sent a kind note", "agreement-added": "added the agreement",
     "agreement-edited": "changed the agreement", "agreement-agreed": "agreed to", "agreement-withdrawn": "withdrew from",
@@ -1921,9 +2013,11 @@
     if (!rd) return;
     const r = state.rewards.find((x) => x.id === rd.dataset.redeem && !x.deleted);
     if (!r) return;
-    if (!await ask(`Redeem "${r.title}"?`, `This uses ${r.cost} of your points${many() ? ` with ${partnerNameOf(state)}` : ""}.`, "Redeem")) return;
-    const res = C.redeemReward(state, r.id, ctx());
-    if (res.ok) { playSound("chime"); toast(`Enjoy your treat! ${r.emoji}`); save(); renderAll(); }
+    const how = await ask(`Redeem "${r.title}"?`, `This uses ${r.cost} of your points${many() ? ` with ${partnerNameOf(state)}` : ""}. Use it now, or save it for later and use it when you choose.`, "Use now", { extraLabel: "🎟️ Save for later" });
+    if (!how) return;
+    const later = how === "extra";
+    const res = C.redeemReward(state, r.id, ctx(), { later });
+    if (res.ok) { playSound("chime"); toast(later ? `Saved for later 🎟️ It's in Saved rewards.` : `Enjoy your treat! ${r.emoji}`); save(); renderAll(); }
     else toast(res.reason === "insufficient" ? `${res.needed} more points to go` : "Reward not found");
   });
 
@@ -2697,7 +2791,7 @@
     fillRequestRewards();
     $("#request-kind").value = kind || "permission";
     if (rewardId) $("#request-reward").value = rewardId;
-    $("#request-text").value = ""; $("#err-request").textContent = "";
+    $("#request-text").value = ""; $("#err-request").textContent = ""; $("#request-later").checked = false;
     syncRequestKind();
     openDialog($("#request-dialog"));
     $("#request-text").focus();
@@ -2712,7 +2806,7 @@
   $("#request-open").addEventListener("click", () => openRequestDialog("permission"));
   $("#request-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    const res = C.sendRequest(state, { kind: $("#request-kind").value, rewardId: $("#request-reward").value, text: $("#request-text").value }, ctx());
+    const res = C.sendRequest(state, { kind: $("#request-kind").value, rewardId: $("#request-reward").value, text: $("#request-text").value, later: $("#request-later").checked }, ctx());
     if (!res.ok) { $("#err-request").textContent = res.errors[0].message; return; }
     $("#request-dialog").close();
     save(); renderAll(); toast(`Sent to ${memberName(res.request.to)} 🙋`);
@@ -2734,11 +2828,19 @@
       $("#task-title").value = q.text.slice(0, 70);
       return;
     }
-    if (act === "approve" && q.kind === "reward" && !await ask(`Approve "${q.title}"?`, `This spends ${q.cost} of ${memberName(q.by)}'s points.`, "Approve")) return;
-    const res = C.answerRequest(state, q.id, act === "approve", {}, ctx());
+    let answer = {};
+    if (act === "approve" && q.kind === "reward") {
+      // Saved for later (2.14): the approver can give it a "use by" date.
+      const ok = await ask(`Approve "${q.title}"?`, q.later
+        ? `This spends ${q.cost} of ${memberName(q.by)}'s points now. It waits in their Saved rewards until they use it, and only they can use or hand it back.`
+        : `This spends ${q.cost} of ${memberName(q.by)}'s points.`, "Approve", { useBy: !!q.later });
+      if (!ok) return;
+      if (ok.useBy) answer = { useBy: ok.useBy };
+    }
+    const res = C.answerRequest(state, q.id, act === "approve", answer, ctx());
     if (!res.ok) { await ask("Couldn't approve", res.errors[0].message, "OK", { alertOnly: true }); return; }
     save(); renderAll();
-    toast(act === "approve" ? (q.kind === "reward" ? `Approved. Enjoy, ${memberName(q.by)} 🎁` : "Approved 💞") : "Declined");
+    toast(act === "approve" ? (q.kind === "reward" ? (q.later ? `Approved: saved for ${memberName(q.by)} 🎟️` : `Approved. Enjoy, ${memberName(q.by)} 🎁`) : "Approved 💞") : "Declined");
   });
   $("#task-dialog").addEventListener("close", () => { taskFromRequestId = null; });
 
@@ -4776,7 +4878,7 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     x: ["history"], d: ["history"], rb: ["history"], gs: ["history", "#goal-list"],
     // 2.13.6
     dn: ["history"], rf: ["tasks", "#routine-list"], fg: ["history"], ru: ["history"], sc: ["history"], te: ["tasks"], tx: ["tasks"],
-    rn: ["rewards", "#reward-grid"], gn: ["history", "#goal-list"], aa: ["agreements"], pz: ["connect"]
+    rn: ["rewards", "#reward-grid"], tku: ["rewards", "#ticket-panel"], tkr: ["rewards", "#ticket-panel"], tkg: ["rewards", "#ticket-panel"], tks: ["rewards", "#ticket-panel"], gn: ["history", "#goal-list"], aa: ["agreements"], pz: ["connect"]
   };
   function openFromNotification(t) {
     if (!t || typeof t !== "object") return;
