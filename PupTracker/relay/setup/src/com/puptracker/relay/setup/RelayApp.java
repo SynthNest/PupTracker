@@ -206,9 +206,9 @@ public final class RelayApp {
     static boolean writable(File d) {
         try {
             if (!d.isDirectory() && !d.mkdirs()) return false;
-            File t = File.createTempFile("w", ".tmp", d);
+            File t = File.createTempFile("pup-write-test", ".tmp", d); // the prefix must be 3+ characters
             return t.delete();
-        } catch (IOException | SecurityException e) {
+        } catch (IOException | RuntimeException e) {
             return false;
         }
     }
