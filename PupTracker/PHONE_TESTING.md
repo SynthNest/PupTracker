@@ -364,6 +364,11 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zs. Messages on tasks (2.18.2)
+- [ ] Hand in a proof task with a message: the task shows "💬 You: “…”" while it waits; the partner sees it with your name.
+- [ ] Approve it with a message: the completed task shows both lines ("💬 …" and "✅ …") on both phones, also for a
+      routine step.
+
 ## 4zr. Update checks every 8 hours (2.18.1)
 - [ ] After the next release: a phone that last checked more than 8 hours ago shows "Update ready" when the app is
       opened or brought back to the screen (no restart needed).
