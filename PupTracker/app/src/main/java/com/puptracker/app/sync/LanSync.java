@@ -127,7 +127,6 @@ public final class LanSync {
     private static final long PENDING_MS = 15 * 60_000;    // keep trying a waiting sync this long
     // In the background (Live notifications on), the phone wakes for a meeting slot every few minutes instead of every
     // half minute: often while the couple were recently in touch, less often later. Both cadences line up on the clock.
-    private static final long BG_RECENT_MS = 2 * 60_000, BG_IDLE_MS = 6 * 60_000, RECENT_USE_MS = 30 * 60_000;
     private static final long WINDOW_DIRECT_MS = 1500;      // per address, when retrying directly inside a meeting slot
     public static final String ACTION_PUNCH_WAKE = "com.puptracker.app.PUNCH_WAKE";
     private static final long ADDR_RESEND_MS = 30 * 60 * 1000;
@@ -242,7 +241,51 @@ public final class LanSync {
         migrateSinglePeer();
         // Debug builds: a file named test-web-relay makes relays be reached as web traffic first (emulator tests, 2.8).
         if (com.puptracker.app.BuildConfig.DEBUG) RelayTransport.forceWeb = new java.io.File(ctx.getFilesDir(), "test-web-relay").exists();
+        final SharedPreferences mem = ctx.getSharedPreferences(NET_MEMORY, Context.MODE_PRIVATE);
+        netMemory = new NetMemory(mem.getString("v1", ""), data -> mem.edit().putString("v1", data).apply());
+        if (!RelayTransport.forceWeb) RelayTransport.memory = netMemory;
+        final SharedPreferences dia = ctx.getSharedPreferences(DIARY, Context.MODE_PRIVATE);
+        diary = new LineDiary(dia.getString("v1", ""), data -> dia.edit().putString("v1", data).apply());
     }
+
+    /** What the connection did each day (2.15.0, see LineDiary). */
+    private final LineDiary diary;
+    private static final String DIARY = "pup_diary";
+
+    private void note(LineDiary.Kind k) { diary.add(k, System.currentTimeMillis()); }
+
+    /**
+     * The connection diary for the settings page: per day, newest first, plus how often the relay pings each line now
+     * (no relay names: an address may carry its key).
+     */
+    public String diaryJson() {
+        try {
+            JSONObject o = new JSONObject();
+            JSONArray days = new JSONArray();
+            for (Map.Entry<String, long[]> e : diary.all()) {
+                JSONObject d = new JSONObject().put("day", e.getKey());
+                for (LineDiary.Kind k : LineDiary.Kind.values()) d.put(k.name().toLowerCase(java.util.Locale.US), e.getValue()[k.ordinal()]);
+                days.put(d);
+            }
+            o.put("days", days);
+            o.put("today", LineDiary.day(System.currentTimeMillis()));
+            JSONArray ls = new JSONArray();
+            List<RelayLine> all;
+            synchronized (this) { all = new ArrayList<>(lines.values()); }
+            for (RelayLine l : all) ls.put(new JSONObject().put("ping", l.pingMinutes()).put("ceiling", l.pingCeiling()).put("ok", l.isConnected()));
+            o.put("lines", ls);
+            o.put("listening", background || foreground);
+            return o.toString();
+        } catch (JSONException e) {
+            return "{}";
+        }
+    }
+
+    public void clearDiary() { diary.clear(); }
+
+    /** What each network taught the relay lines (2.15.0, see NetMemory). */
+    private final NetMemory netMemory;
+    private static final String NET_MEMORY = "pup_netmem";
 
     /** Where proof photos and recordings live (app-private storage). */
     public static ProofFiles proofFiles(Context c) { return new ProofFiles(new java.io.File(c.getFilesDir(), "proof")); }
@@ -1513,7 +1556,8 @@ public final class LanSync {
     }
 
     /**
-     * The next meeting slot: on the half minute in front or with a sync waiting, else every 2 or 6 minutes.
+     * The next meeting slot: on the half minute in front, else every 2 or 6 minutes, or 30 or 60 when the partners that
+     * letters don't reach haven't been met for hours (2.15.0, SlotPlan).
      *
      * <p>When letters reach every partner and nothing waits, in the background, there's nothing to meet for: the slot
      * only looks after the relay lines. Since 2.5.15 it's a watchdog rather than a clock: it comes just after the
@@ -1523,17 +1567,30 @@ public final class LanSync {
      */
     long nextSlot(long now) {
         boolean waiting;
-        synchronized (remoteLock) { waiting = !pending.isEmpty(); }
-        long every = slotEvery(foreground, waiting, now - lastActiveAt);
+        long waitingFor = -1; // since the newest change waiting to go (the shortest, over every partner)
+        synchronized (remoteLock) {
+            waiting = !pending.isEmpty();
+            for (Work w : pending.values()) waitingFor = waitingFor < 0 ? Math.max(0, now - w.since) : Math.min(waitingFor, Math.max(0, now - w.since));
+        }
         watchdogSlot = false;
         if (!waiting && allCovered()) {
             long due = lineDeadline();
             if (due > 0) { watchdogSlot = true; return Math.max(due, lastLineCheck + LINE_RECHECK_MS); }
-            every = LINE_CHECK_MS; // letters reach everyone: slots only look after the lines
+            return SlotPlan.next(now, LINE_CHECK_MS); // letters reach everyone: slots only look after the lines
         }
-        long start = now - now % every;
-        if (now - start > 1500) start += every;
-        return start;
+        // Slower for partners not met in hours (2.15.0, see SlotPlan): slots stay on the clock, so they still meet.
+        return SlotPlan.next(now, SlotPlan.every(foreground, waitingFor, now - lastActiveAt, foreground ? 0 : sinceMetApart(now)));
+    }
+
+    /** How long since the partners that relay letters don't reach were last synced with (the shortest), from now. */
+    private long sinceMetApart(long now) {
+        long best = Long.MAX_VALUE;
+        for (String id : peers()) {
+            if (covered(id)) continue;
+            SharedPreferences p = peerPrefs(id);
+            best = Math.min(best, now - Math.max(p.getLong("lastSync", 0), p.getLong("pairedAt", 0)));
+        }
+        return best == Long.MAX_VALUE ? 0 : Math.max(0, best);
     }
 
     private static final long PING_GRACE_MS = 90_000;   // a ping may come this much after its time before the line is checked
@@ -1560,11 +1617,6 @@ public final class LanSync {
             if (watchdogSlot && t != wakeScheduledFor) scheduleWake(t);
             notifyAll(); // the punch thread takes the new time
         }
-    }
-
-    static long slotEvery(boolean foreground, boolean waiting, long sinceActive) {
-        if (foreground) return WINDOW_MS;
-        return waiting || sinceActive < RECENT_USE_MS ? BG_RECENT_MS : BG_IDLE_MS;
     }
 
     private boolean canUseExactAlarms() {
@@ -1601,6 +1653,7 @@ public final class LanSync {
     /** How long PunchWakeReceiver should keep the phone awake for this slot (0: too late, or not listening). */
     public synchronized long wakeHoldFor(long slot) {
         if (punchThread == null || !punchThread.isAlive()) return 0;
+        note(LineDiary.Kind.WAKES); // the phone was woken for this (2.15.0)
         long now = System.currentTimeMillis();
         // A meeting that's late is missed; a line check that's late is still worth doing (2.5.15): long enough for a
         // line's check to hear back from the relay (RelayLine.kickWaitMs) or give up on it.
@@ -1670,6 +1723,7 @@ public final class LanSync {
         byte[] key;
         synchronized (this) { key = loadKey(peer); }
         Pipe s = null;
+        note(LineDiary.Kind.SLOTS);
         try {
             if (key == null) return;
             if (work != null && !forcedPunch()) {
@@ -2449,7 +2503,7 @@ public final class LanSync {
         Network def = defaultNetwork();
         boolean moved = def != null && !def.equals(lastNetwork);
         if (def != null) lastNetwork = def;
-        if (moved) { moveLines(); lookAgain(); } // connections on the old network are gone (or should be)
+        if (moved) { netMemory.useNetwork(networkKey(), System.currentTimeMillis()); moveLines(); lookAgain(); } // connections on the old network are gone (or should be)
         if (now.equals(lastSeenInfo)) return;
         lastSeenInfo = now;
         if (!moved) kickLines(true);
@@ -2457,6 +2511,49 @@ public final class LanSync {
     }
 
     private volatile Network lastNetwork;
+
+    /**
+     * Which network the phone is on, for NetMemory (2.15.0): its kind, plus for mobile data the operator's code and for
+     * the rest the DNS servers, the IPv4 subnet and the gateway. Nothing here needs a permission (a Wi-Fi's name would
+     * need location access). "" when Android doesn't say.
+     */
+    private String networkKey() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            Network n = cm == null ? null : cm.getActiveNetwork();
+            android.net.NetworkCapabilities c = n == null ? null : cm.getNetworkCapabilities(n);
+            LinkProperties lp = n == null ? null : cm.getLinkProperties(n);
+            if (c == null || lp == null) return "";
+            if (!c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) && c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                android.telephony.TelephonyManager tm = (android.telephony.TelephonyManager) ctx.getSystemService(Context.TELEPHONY_SERVICE);
+                String op = tm == null ? "" : tm.getNetworkOperator();
+                if ((op == null || op.isEmpty()) && tm != null) op = tm.getSimOperator();
+                return "mobile|" + (op == null ? "" : op);
+            }
+            String kind = c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) ? "vpn"
+                    : c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ? "wifi"
+                    : c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) ? "eth" : "other";
+            List<String> parts = new ArrayList<>();
+            for (InetAddress d : lp.getDnsServers()) parts.add("d" + d.getHostAddress());
+            for (LinkAddress a : lp.getLinkAddresses()) {
+                if (!(a.getAddress() instanceof Inet4Address)) continue;
+                byte[] b = a.getAddress().getAddress();
+                int bits = a.getPrefixLength();
+                for (int i = 0; i < b.length; i++) {
+                    int keep = Math.max(0, Math.min(8, bits - 8 * i));
+                    b[i] = (byte) (b[i] & (0xff << (8 - keep)));
+                }
+                parts.add("s" + InetAddress.getByAddress(b).getHostAddress() + "/" + bits);
+            }
+            for (android.net.RouteInfo r : lp.getRoutes()) {
+                if (r.isDefaultRoute() && r.getGateway() != null) parts.add("g" + r.getGateway().getHostAddress());
+            }
+            Collections.sort(parts);
+            return kind + "|" + android.text.TextUtils.join(",", parts);
+        } catch (RuntimeException | java.net.UnknownHostException e) {
+            return "";
+        }
+    }
 
     private Network defaultNetwork() {
         try {
@@ -2624,6 +2721,8 @@ public final class LanSync {
             RelayLine l = lines.get(relay);
             if (l == null) {
                 l = new RelayLine(relay, () -> relayTargets(Collections.singletonList(relay)), LINE_PING_MINUTES, lineHandler);
+                if (!netMemory.knowsNetwork()) netMemory.useNetwork(networkKey(), System.currentTimeMillis());
+                l.setMemory(netMemory); // starts with the pings this network allowed before (2.15.0)
                 lines.put(relay, l);
                 l.setInterest(in.claims, in.watches);
                 lineSigs.put(relay, in.sig.toString());
@@ -2665,6 +2764,7 @@ public final class LanSync {
         synchronized (this) {
             if (foreground || background || checking || !canCheckMail()) return 0;
             checking = true;
+            note(LineDiary.Kind.CHECKS);
             updateLines();
             ls = new ArrayList<>(lines.values());
         }
@@ -2837,6 +2937,9 @@ public final class LanSync {
                     try {
                         int st = l.post(inbox, pass, slot != Mailbox.SLOT_NOW, slot, blob, POST_WAIT_MS);
                         if (st > 0) best = Math.max(best, 0) | st;
+                        long now = System.currentTimeMillis();
+                        diary.add(LineDiary.Kind.OUT, 1, now);
+                        diary.add(LineDiary.Kind.BYTES_OUT, blob.length, now);
                         break;
                     } catch (IOException e) {
                         Log.w(TAG, "letter not posted: " + e.getMessage());
@@ -2959,6 +3062,7 @@ public final class LanSync {
     private final RelayLine.Handler lineHandler = new RelayLine.Handler() {
         @Override public void onState(RelayLine line, boolean connected, String problem) {
             emit("lineChanged", "relay", line.name, "ok", connected ? "true" : "false", "problem", problem);
+            if (connected) note(LineDiary.Kind.CONNECTS);
             if (connected) {
                 try { letterWork.execute(LanSync.this::sendAllWaiting); } catch (RuntimeException ignored) { }
             }
@@ -2974,7 +3078,9 @@ public final class LanSync {
             }
         }
 
-        @Override public void onPing(RelayLine line) { lineHeard(); }
+        @Override public void onPing(RelayLine line) { note(LineDiary.Kind.PINGS); lineHeard(); }
+
+        @Override public void onDiedInSilence(RelayLine line) { note(LineDiary.Kind.SILENT); }
 
         @Override public void onLetter(final RelayLine line, final String inboxHex, final byte[] id, final int slot, final byte[] blob) {
             final PowerManager.WakeLock wl = awake("line", 60_000);
@@ -2992,6 +3098,9 @@ public final class LanSync {
     private void takeLetter(RelayLine line, String inboxHex, byte[] id, int slot, byte[] blob) {
         String peer = myInboxes.get(inboxHex);
         if (peer == null) return;
+        long arrived = System.currentTimeMillis();
+        diary.add(LineDiary.Kind.IN, 1, arrived);
+        diary.add(LineDiary.Kind.BYTES_IN, blob.length, arrived);
         boolean kept = slot != Mailbox.SLOT_NOW;
         byte[] key;
         synchronized (this) { key = loadKey(peer); }
@@ -3149,7 +3258,7 @@ public final class LanSync {
         synchronized (this) { ls = new ArrayList<>(lines.values()); }
         long now = System.currentTimeMillis();
         for (RelayLine l : ls) {
-            if (all) { l.resetPing(); l.kick(false); }
+            if (all) l.kick(false); // same network, new addresses: what it taught about pings still holds (2.15.0)
             else if (!l.isConnected()) l.kick(false);
             else if (now - l.lastHeard() > l.pingMinutes() * 60_000L + 60_000) l.kick(true);
         }

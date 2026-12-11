@@ -44,7 +44,24 @@ public final class RelayTransport {
     /** The way that last worked with this relay (plain until something else had to be used). */
     public static Way preferred(InetSocketAddress relay) {
         Way w = preferred.get(id(relay));
+        if (w == null) w = learned(relay);
         return w != null ? w : forceWeb ? Way.WEB : Way.PLAIN;
+    }
+
+    /** What the current network taught about each relay's way, kept across restarts (2.15.0). Null: nothing kept. */
+    public static volatile NetMemory memory;
+
+    private static Way learned(InetSocketAddress relay) {
+        NetMemory m = memory;
+        String s = m == null ? null : m.way(id(relay));
+        if (s == null) return null;
+        try { return Way.valueOf(s); } catch (IllegalArgumentException e) { return null; }
+    }
+
+    private static void note(InetSocketAddress relay, Way w) {
+        preferred.put(id(relay), w);
+        NetMemory m = memory;
+        if (m != null) m.noteWay(id(relay), w.name());
     }
 
     /** How this connection was made, or null when it didn't come from here. */
@@ -53,7 +70,7 @@ public final class RelayTransport {
     /** The relay answered on this connection: use the same way next time. */
     public static void worked(InetSocketAddress relay, Socket s) {
         Way w = wayOf(s);
-        if (w != null) preferred.put(id(relay), w);
+        if (w != null) note(relay, w);
     }
 
     /** The connection was made, but the relay never answered properly: next time, try the next way. */
@@ -61,13 +78,13 @@ public final class RelayTransport {
         Way w = wayOf(s);
         if (w == null) return;
         Way[] all = Way.values();
-        preferred.put(id(relay), all[(w.ordinal() + 1) % all.length]);
+        note(relay, all[(w.ordinal() + 1) % all.length]);
     }
 
     /** Tests: start with this way. */
     static void prefer(InetSocketAddress relay, Way w) { preferred.put(id(relay), w); }
 
-    /** Forget what was learned (a new network starts over). */
+    /** Forget what was learned this run (a new network: what it taught before, if anything, is used instead). */
     public static void reset() { preferred.clear(); }
 
     /**

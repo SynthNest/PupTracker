@@ -364,6 +364,17 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zk. Connection diary and battery (2.15.0)
+- [ ] Settings → Stay in sync when apart → **📊 Connection diary**: a table with Today and the last days. Under it,
+      "Relay: connected, pings every N min".
+- [ ] Send a check-in from the partner: Letters received goes up by one, and Data received by a few KB (Refresh).
+- [ ] With Live notifications on, leave the phone overnight. Next morning: "Times Pup Tracker woke the phone" should
+      be small (a handful, not hundreds), and "pings every" should have climbed to 18 or 25 min. Send Claude a screenshot
+      of the table, together with Settings → Battery → Pup Tracker.
+- [ ] Turn Wi-Fi off and on again: a sync still arrives each time. The next day, the pings on home Wi-Fi start at what
+      they reached before instead of 8 min.
+- [ ] Start counting over → the table starts from zero.
+
 ## 4zj. Wrong phone clocks (2.14.2)
 Only if you want to try it (it needs a clock set by hand, and the app shows its ⏰ warning meanwhile):
 - [ ] Phone B: Settings → Date & time → automatic off, set the time 30 minutes back. Both phones: edit the same task

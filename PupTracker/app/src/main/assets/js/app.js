@@ -3807,10 +3807,52 @@ Tap the link to download it, then open the file to install. Android asks once to
     toast(ok ? "Link copied." : "Couldn't copy: long-press the link to copy it.");
   }
 
+  // Connection diary (2.15.0): what staying in sync did each day, from the phone's own counts (LineDiary).
+  const DIARY_ROWS = [
+    ["pings", "Relay pings heard"],
+    ["connects", "Connections to the relay"],
+    ["silent", "Connections that died silently"],
+    ["wakes", "Times Pup Tracker woke the phone"],
+    ["slots", "Direct-connection tries"],
+    ["checks", "Background checks"],
+    ["in", "Letters received"],
+    ["out", "Letters sent"],
+    ["bytes_in", "Data received through the relay"],
+    ["bytes_out", "Data sent through the relay"],
+  ];
+  function diarySize(n) {
+    n = Number(n) || 0;
+    return n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
+  }
+  function renderDiary() {
+    const d = nativeJson("connectionDiary"), box = $("#diary-table"), lines = $("#diary-lines");
+    if (!d || !Array.isArray(d.days)) { box.innerHTML = `<p class="muted tiny">Only the Android app keeps a diary.</p>`; lines.textContent = ""; return; }
+    const today = d.days.find((x) => x.day === d.today) || {}, all = {};
+    for (const x of d.days) for (const k of Object.keys(x)) if (k !== "day") all[k] = (all[k] || 0) + (Number(x[k]) || 0);
+    const cell = (o, k) => (k.startsWith("bytes") ? diarySize(o[k]) : String(Number(o[k]) || 0));
+    const span = d.days.length > 1 ? `Last ${d.days.length} days` : "All";
+    box.innerHTML = `<table class="diary"><thead><tr><th></th><th scope="col">Today</th><th scope="col">${span}</th></tr></thead><tbody>${
+      DIARY_ROWS.map(([k, label]) => `<tr><th scope="row">${esc(label)}</th><td>${esc(cell(today, k))}</td><td>${esc(cell(all, k))}</td></tr>`).join("")}</tbody></table>`;
+    const ls = Array.isArray(d.lines) ? d.lines : [];
+    lines.textContent = !ls.length ? (d.listening ? "No relay connection right now." : "Nothing is listening right now (the app is closed and Live notifications are off).")
+      : ls.map((l, i) => `${ls.length > 1 ? `Relay ${i + 1}: ` : "Relay: "}${l.ok ? "connected" : "not connected"}, pings every ${Number(l.ping) || 0} min${Number(l.ceiling) < 25 ? ` (at most ${Number(l.ceiling)} on this network)` : ""}`).join(". ") + ".";
+  }
+
   document.addEventListener("click", (e) => {
     // The button itself, even when the tap lands on the emoji or text inside it.
     const t = e.target, id = (t.closest && t.closest("button") || t).id;
-    if (id === "relay-guide-toggle") {
+    if (id === "diary-toggle") {
+      const b = $("#diary-box"), open = b.hidden;
+      b.hidden = !open;
+      $("#diary-toggle").setAttribute("aria-expanded", String(open));
+      if (open) renderDiary();
+    } else if (id === "diary-refresh") {
+      renderDiary();
+    } else if (id === "diary-clear") {
+      callNative("clearConnectionDiary");
+      renderDiary();
+      toast("Counting from now on.");
+    } else if (id === "relay-guide-toggle") {
       const g = $("#relay-guide"), open = g.hidden;
       g.hidden = !open;
       $("#relay-guide-toggle").setAttribute("aria-expanded", String(open));

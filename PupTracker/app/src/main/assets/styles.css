@@ -403,6 +403,10 @@ button.proof-thumb{padding:0;width:100%;min-height:0;display:block;font:inherit;
 .partner-card .row.wrap{gap:8px}
 #relay-guide-toggle,#relay-guide{margin-top:10px}
 .relay-steps{padding-left:20px}
+.diary{width:100%;border-collapse:collapse;font-size:.85rem}
+.diary th,.diary td{padding:6px 4px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}
+.diary th[scope=row],.diary thead th:first-child{text-align:left;font-weight:600}
+.diary thead th{color:var(--muted,inherit);font-weight:700}
 .relay-howto{display:grid;gap:10px;font-size:.92em;line-height:1.4}
 .relay-howto .row{margin-top:6px}
 .relay-link{font-family:ui-monospace,monospace;font-size:.85em;word-break:break-all;color:var(--accent,#e7a3ff)}

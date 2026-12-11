@@ -36,6 +36,8 @@ public final class RelayLine {
         void onLetter(RelayLine line, String inboxHex, byte[] id, int slot, byte[] blob);
         /** The relay's ping came, so the line is alive until the next one is due (2.5.15). On the reading thread. */
         default void onPing(RelayLine line) { }
+        /** The line turned out to have died without a word (it asks for pings more often now) (2.15.0). */
+        default void onDiedInSilence(RelayLine line) { }
     }
 
     /** Where the relay is: looked up again before every connection (a name can point somewhere new). */
@@ -120,7 +122,28 @@ public final class RelayLine {
     public int pingMinutes() { return pingNow; }
 
     /** Another network: its connections may live longer, so go back to the usual pings (from the next connection). */
-    public void resetPing() { pingNow = pingMinutes; pingCeiling = MAX_PING_MINUTES; pingsHeard = 0; }
+    public void resetPing() { pingNow = pingMinutes; pingCeiling = MAX_PING_MINUTES; pingsHeard = 0; useLearned(); }
+
+    /** Where this line keeps what each network taught it (2.15.0). Null: nothing is kept (start at pingMinutes). */
+    private volatile NetMemory memory;
+
+    /** Use (and keep learning into) this memory; the pings start where this network left them. Before start(). */
+    public void setMemory(NetMemory m) { memory = m; useLearned(); }
+
+    /** Start from what the current network taught this relay's line, if anything (2.15.0). */
+    private void useLearned() {
+        NetMemory m = memory;
+        int[] p = m == null ? null : m.ping(name, System.currentTimeMillis());
+        if (p == null) return;
+        pingCeiling = p[1];
+        pingNow = Math.max(MIN_PING_MINUTES, Math.min(p[0], p[1]));
+    }
+
+    /** The pings changed on this network: keep it for next time. */
+    private void remember() {
+        NetMemory m = memory;
+        if (m != null) m.notePing(name, pingNow, pingCeiling, System.currentTimeMillis());
+    }
 
     /**
      * The line died without a word: ask for pings twice as often from the next connection on (8 → 4 → 2 minutes), and
@@ -133,6 +156,8 @@ public final class RelayLine {
         pingCeiling = Math.min(pingCeiling, below);
         pingNow = Math.max(MIN_PING_MINUTES, was / 2);
         pingsHeard = 0;
+        remember();
+        handler.onDiedInSilence(this);
     }
 
     /** The longest pings this line may still try on this network. */
@@ -147,6 +172,7 @@ public final class RelayLine {
         next = Math.min(next, Math.min(pingCeiling, MAX_PING_MINUTES));
         if (next <= pingNow) return false;
         pingNow = next;
+        remember();
         return true;
     }
 
@@ -342,7 +368,10 @@ public final class RelayLine {
                     continue;
                 }
                 problem = why.isEmpty() ? "unreachable" : why;
-                wait = BACKOFF_MS[Math.min(failures, BACKOFF_MS.length - 1)];
+                // A relay that said no (private, wrong key, full) won't change its mind in seconds: wait the
+                // long step at once. A change of settings makes a new line, and kick() still tries again at once (2.15.0).
+                if (refusal(why)) failures = Math.max(failures, BACKOFF_MS.length - 1);
+                wait = jittered(BACKOFF_MS[Math.min(failures, BACKOFF_MS.length - 1)], JITTER.nextDouble());
                 failures++;
             }
             if (was) handler.onState(this, false, why.isEmpty() ? "unreachable" : why);
@@ -464,6 +493,16 @@ public final class RelayLine {
             }
         }
     }
+
+    /** Why-strings from connectAndServe that mean the relay answered and said no (not that it couldn't be reached). */
+    static boolean refusal(String why) {
+        return "private relay".equals(why) || "wrong relay key".equals(why) || "relay is full".equals(why);
+    }
+
+    private static final java.util.Random JITTER = new java.util.Random();
+
+    /** A wait made up to a fifth shorter or longer (r in [0,1)), so phones don't all come back the same second (2.15.0). */
+    static long jittered(long ms, double r) { return Math.round(ms * (0.8 + 0.4 * r)); }
 
     public static String hex(byte[] b, int off, int len) {
         StringBuilder sb = new StringBuilder(len * 2);

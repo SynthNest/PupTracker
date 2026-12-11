@@ -229,6 +229,8 @@ really keep everyone else out, make the relay private (above) and only give the 
   key, and the relay checks it (against a hash the receiving phone registered) before reading the rest. A wrong pass
   closes the connection. The registered inboxes are kept in `mailbox/inboxes.txt` (hashes only), so letters can still
   wait for a phone after the relay restarts.
+- Since relay 2.9.4 a phone's line gets no ping right after the relay sent it something anyway (a letter, an answer):
+  any traffic keeps the connection fresh in the routers on the way, and each ping wakes a sleeping phone's radio.
 - Limits keep strangers from tying it up. Since 2.6.1 "per address" means per IPv4 address or per IPv6 /64 network (a
   home or a phone gets a whole /64 of addresses, so counting single IPv6 addresses let one person get around every
   limit): 45 seconds to wait for a partner, 2 minutes of silence or 30 minutes or

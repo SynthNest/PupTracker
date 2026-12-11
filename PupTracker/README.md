@@ -87,6 +87,15 @@ server and no third-party service**.
   so the newest change wins on both phones even if one phone's clock is slow or was set ahead. This covers editing or
   removing tasks and rewards, your name/role/pause, and ticking a task again after undoing it. (Most other things
   already worked this way; points never depended on clocks.)
+- **Less battery for staying in sync (2.15.0):** the phone remembers, for each network it has been on (home Wi-Fi,
+  mobile data, ...), how far apart the relay may ping it there and which way reaches the relay, so moving between
+  networks or Live notifications starting again no longer starts over with short pings for two hours. A relay that
+  turned the phone away (private, wrong key, full) is asked again after 5 minutes, not every few seconds, and retries
+  are spread out a little so phones don't all reconnect in the same second. A partner that relay letters don't reach
+  and who hasn't been met for 6 hours costs a wake-up every 30 minutes instead of every 6 (every hour after 2 days);
+  older apps still meet it. Relay 2.9.4 skips its ping when it just sent something anyway. **Settings → Stay in sync
+  when apart → Connection diary** counts per day what syncing did (pings, connections, wake-ups, letters, data), only
+  counts, kept for a week. The plan behind it: `CONNECTIVITY_PLAN.md`.
 - **Locked when checked off (2.13.7):** a task (or routine step) ticked off by the owner, or approved after its proof was checked, is locked: nobody can untick it, on either phone, and an older app's "reopen" is ignored. The owner is asked first ("Once you mark it done it's locked"). A pup's own tick can still be undone (a slip of the finger). A repeating task's next copy opens as usual.
 - **No changes once done (2.13.8):** a done task can't be edited (its Edit button goes away); a pup's own tick can be undone first, a locked one never. A repeating task's next copy can be changed once it opens. Routine edits never touch steps already done. **Completed** has "Completed tasks are listed on this phone for" (1 day to Always): it only hides older ones from the list; points and history stay.
 - **Long lists scroll (2.13.8):** Completed, Missed, Recent check-ins, the people on Check-in, Messages, letters, requests, hand-ins, after-a-yellow, consequences, each agreement group, goals and Treats enjoyed show up to about two thirds of the screen, then scroll on their own with a thin bar.

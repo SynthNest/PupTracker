@@ -555,6 +555,9 @@ public final class PupRelay {
                     for (byte[] p : frame) { out.write(p); n += p.length; }
                     if (queue.isEmpty()) out.flush();
                     queued.addAndGet(-n);
+                    // Anything sent keeps the connection fresh in every router on the way, as a ping would: the next
+                    // ping comes a full interval after it, so a phone getting letters isn't also woken for pings (2.9.4).
+                    lastPing = System.currentTimeMillis();
                 }
             } catch (IOException | InterruptedException e) {
                 if (!s.isClosed()) vlog("line " + id + ": couldn't write (" + e.getClass().getSimpleName() + "), closing");
@@ -1168,7 +1171,7 @@ public final class PupRelay {
     // relay → phone: 'O' | length(2) | JSON | HMAC(key, "PUPADMOK1" | challenge | command | JSON)
     //                or 'X' reason (ADMIN_WRONG, ADMIN_CANT, ADMIN_UNKNOWN)
 
-    public static final String VERSION = "2.9.3";
+    public static final String VERSION = "2.9.4";
     public static final byte[] ADMIN_MAGIC = "PUPADMN1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_KEY_LABEL = "PUPADMINKEY1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_ASK_LABEL = "PUPADMIN1".getBytes(StandardCharsets.US_ASCII);
