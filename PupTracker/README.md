@@ -54,7 +54,8 @@ server and no third-party service**.
   - **From GitHub too (2.13):** every release is also published on the project's GitHub page
     (github.com/SynthNest/PupTracker/releases), and the app looks there as well as on its relays, so people who don't
     use the owner's relay still get updates. The same checks apply (size, SHA-256, newer, same signing key, Android
-    asks); GitHub only sees that a phone asked. Settings → App updates → **Also look on GitHub** switches it off.
+    asks); GitHub only sees that a phone asked. Since 2.16.1 the relay is asked first and GitHub only when no relay
+    has an update to give (none set up, or not reachable); the "Also look on GitHub" box is gone.
     After an update the app asks once right away, which also tells its relays its new version (see PupRelay below).
   - **Samsung (2.5.13):** Auto Blocker stops every install that isn't from the Play Store or Galaxy Store, and no app
     can get around it. So on Samsung phones **Install** first asks the person to switch it off, opens that screen

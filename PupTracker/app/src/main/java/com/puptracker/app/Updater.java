@@ -94,10 +94,7 @@ final class Updater {
 
     private static SharedPreferences prefs(Context c) { return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
 
-    /** Whether to look on GitHub too (on unless the person switched it off). */
-    static boolean useGithub(Context c) { return prefs(c).getBoolean("github", true); }
 
-    static void setGithub(Context c, boolean on) { prefs(c).edit().putBoolean("github", on).apply(); }
 
     /** GitHub's address; debug builds may point it at a test relay on the PC (testGithub = http://10.0.2.2:PORT/pup-update/). */
     static String githubBase(Context c) {
@@ -190,7 +187,7 @@ final class Updater {
             if (!newer) { deleteApk(c); if (p.getLong("readyVersion", 0) != 0) p.edit().remove("readyVersion").apply(); }
             o.put("current", cur).put("currentName", BuildConfig.VERSION_NAME).put("checkedAt", p.getLong("checkedAt", 0))
                     .put("newer", newer).put("ready", ready).put("canInstall", canInstall(c)).put("samsung", samsung(c))
-                    .put("busy", busy()).put("error", p.getString("error", "")).put("github", useGithub(c));
+                    .put("busy", busy()).put("error", p.getString("error", ""));
             if (m != null) o.put("latest", m.json());
         } catch (JSONException ignored) { }
         return o;
@@ -235,8 +232,6 @@ final class Updater {
         new Thread(() -> {
             try {
                 List<Map.Entry<String, List<InetSocketAddress>>> relays = sync.updateRelays();
-                boolean github = useGithub(app);
-                if (relays.isEmpty() && !github) { fail(app, "norelay"); return; }
                 Manifest best = null;
                 boolean reached = false;
                 for (Map.Entry<String, List<InetSocketAddress>> r : relays) {
@@ -251,7 +246,9 @@ final class Updater {
                         } catch (IOException ignored) { /* try its other address, then the next relay */ }
                     }
                 }
-                if (github) {
+                // GitHub only when no relay had an update file to give (2.16.1): not reached, none set, or a relay
+                // that hands out no app updates. There's no switch for it any more.
+                if (best == null) {
                     try {
                         byte[] body = web(app, "latest.json", MAX_MANIFEST, null, null);
                         reached = true;
@@ -340,8 +337,7 @@ final class Updater {
         List<Map.Entry<String, List<InetSocketAddress>>> relays = sync.updateRelays();
         java.util.Collections.sort(relays, (x, y) -> Boolean.compare(!x.getKey().equals(m.from), !y.getKey().equals(m.from)));
         final int[] lastPct = {-1};
-        boolean github = useGithub(app);
-        if (github && GITHUB_FROM.equals(m.from)) { Boolean got = fromGithub(app, m, f, lastPct); if (got != null) return got; }
+        if (GITHUB_FROM.equals(m.from)) { Boolean got = fromGithub(app, m, f, lastPct); if (got != null) return got; }
         for (Map.Entry<String, List<InetSocketAddress>> r : relays) {
             for (InetSocketAddress a : r.getValue()) {
                 MessageDigest sha = MessageDigest.getInstance("SHA-256");
@@ -357,7 +353,7 @@ final class Updater {
                 return false;
             }
         }
-        if (github && !GITHUB_FROM.equals(m.from)) { Boolean got = fromGithub(app, m, f, lastPct); if (got != null) return got; }
+        if (!GITHUB_FROM.equals(m.from)) { Boolean got = fromGithub(app, m, f, lastPct); if (got != null) return got; }
         deleteApk(app);
         fail(app, "unreachable");
         return false;

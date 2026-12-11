@@ -479,9 +479,8 @@ Both phones on 2.14.0.
       "A phone has a newer app (…)" and, if a newer relay is out, "Restarting into relay …".
 
 ## 4y. Updates from GitHub, and PupRelay updating itself (2.13)
-- [ ] Settings → App updates shows **Also look on GitHub** ticked. **Check for updates** with the relay computer off
-      (or on mobile data without a relay): it still finds the newest version (from GitHub).
-- [ ] Untick it and check again with the relay off: "Couldn't reach the relay computer or GitHub". Tick it again.
+- [ ] **Check for updates** with the relay computer off (or on mobile data without a relay): it still finds the newest
+      version (from GitHub). Since 2.16.1 there's no "Also look on GitHub" box; with the relay on, only the relay is asked.
 - [ ] Install an update that came from GitHub: Android asks as usual; on Samsung, Auto Blocker steps as before.
 - [ ] PupRelay.exe (2.9.1 or newer) on a Windows PC: the window shows "Relay 2.9.1 · Up to date (checked …)" a few minutes
       after it starts. When a newer relay is published, within 8 hours (or right after a phone with the new app opens

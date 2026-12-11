@@ -115,8 +115,8 @@ the person to switch it off, opens the Auto Blocker screen (found by name among 
 Security settings), continues on resume, then offers to reopen it to switch it back on. The app never changes it.
 The owner confirmed this works on their Samsung (2.5.12 → 2.5.13).
 
-GitHub source (2.13): the app also reads `releases/latest/download/latest.json` over HTTPS (Settings → App updates →
-"Also look on GitHub", on by default) with exactly the same checks. Relay self-updates need `relay-latest.txt` signed
+GitHub source (2.13): the app also reads `releases/latest/download/latest.json` over HTTPS only when no relay had an update file to
+give (2.16.1; the "Also look on GitHub" box and its pref were removed), with exactly the same checks. Relay self-updates need `relay-latest.txt` signed
 with the relay update key (Ed25519; public half `PupRelay.UPDATE_KEY`). Losing that key means relays can't be updated
 any more (a new key needs a new PupRelay download for everyone); never commit it. Test a relay update only on 48401 with
 `-Dpuprelay.updateBase=http://127.0.0.1:PORT/` in a test copy's `app\PupRelay.cfg` (see handoff §64). Always test the
