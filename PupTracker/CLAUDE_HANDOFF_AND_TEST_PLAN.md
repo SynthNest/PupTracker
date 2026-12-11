@@ -2862,3 +2862,15 @@ IPv4 address in the app (both would mean two lines to one relay: double pings).
 **Tests:** JVM 163 (new `RouterSetupTest.onlyInternetIpv4AddressesCountAsComingFromOutside`), Node 129, lint 0. The
 relay and setup sources compile with javac 17. The window itself wasn't opened here (the real relay owns 48400); the
 owner sees it once PupRelay.exe updates itself to 2.9.5.
+
+## 78. v2.15.2 A seen yellow/red no longer keeps the Check-in tab's count (2026-12-10)
+**Bug (owner's report):** after a partner called red, the Check-in tab kept a "1" for a day although nothing was
+left to do there. `renderNavBadges` counted every `C.attention` item, and `attention` lists the partner's latest
+non-green check-in for 24 h (`partnerAlert`) whether or not it was marked seen; the banner's Seen only hid the banner.
+**Fix (app.js only):** `renderNavBadges` skips `alert` items whose id is in `seenAlerts()` (`pup_alert_seen`), and the
+Seen button re-renders the badges. The person's dot, their check-in card and the people overview still show the
+alert (they show status, not a to-do).
+**Verified on emulators (API 33, test relay 48401):** Nebula checked in yellow → Pup's banner showed and the tab said
+2 (the alert + an old unread test message); Seen → 1, still 1 after a reload (the unread message). The test check-in
+was removed afterwards (both phones), the relay setting put back, Pup paused, Live off.
+**Tests:** JVM 163, Node 129, lint 0 (no rule changed in core.js).
