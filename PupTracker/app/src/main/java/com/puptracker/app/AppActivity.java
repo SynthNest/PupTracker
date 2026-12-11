@@ -46,7 +46,7 @@ import java.util.regex.Pattern;
  * Only pages from file:///android_asset/ are ever loaded; every other navigation or request is
  * blocked, so the bridge is never reachable from remote content.
  */
-public class MainActivity extends Activity {
+public class AppActivity extends Activity {
     static final String ASSET_ROOT = "file:///android_asset/";
     private static final int REQ_NOTIFICATIONS = 41;
     private static final int REQ_SAVE = 51;
@@ -60,17 +60,18 @@ public class MainActivity extends Activity {
     private static final int MAX_FILE_BYTES = 10 * 1024 * 1024;
     private static final Pattern FILE_NAME = Pattern.compile("^[A-Za-z0-9._-]{1,80}\\.json$");
 
-    private static volatile WeakReference<MainActivity> current = new WeakReference<>(null);
+    private static volatile WeakReference<AppActivity> current = new WeakReference<>(null);
 
     private WebView webView;
+    private android.view.View rootView;
     private LanSync lanSync;
 
     /** The visible app, for routing sync events (null when none). */
-    static MainActivity currentActivity() { return current.get(); }
+    static AppActivity currentActivity() { return current.get(); }
 
     /** The app in front with its page loaded: partner syncs merge here; otherwise Live notifications handle them. */
-    static MainActivity resumedActivity() {
-        MainActivity a = current.get();
+    static AppActivity resumedActivity() {
+        AppActivity a = current.get();
         return a != null && a.resumed && a.pageTrusted && a.webView != null ? a : null;
     }
 
@@ -87,7 +88,7 @@ public class MainActivity extends Activity {
 
     /** Lets receivers nudge the visible app (e.g. "Done" tapped on a notification). */
     static void notifyIfRunning(String event) {
-        MainActivity a = current.get();
+        AppActivity a = current.get();
         if (a != null && a.resumed) a.runOnUiThread(() -> a.sendEvent(event, new JSONObject()));
     }
 
@@ -104,11 +105,11 @@ public class MainActivity extends Activity {
         takeOpenRequest(getIntent());
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF17111F);
         webView = new WebView(this);
-        webView.setBackgroundColor(0xFF17111F);
         root.addView(webView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
+        rootView = root;
+        Look.apply(this, root, webView); // the last background and text size chosen in Profile → Look (2.17)
         applyInsets(root);
 
         WebSettings s = webView.getSettings();
@@ -531,6 +532,14 @@ public class MainActivity extends Activity {
     final class Bridge {
         private boolean trusted() { return pageTrusted; }
 
+        /** Profile → Look (2.17): bar colours and text size for the chosen background. */
+        @JavascriptInterface public void setLook(String json) {
+            if (!trusted() || json == null || json.length() > 500) return;
+            if (Look.save(getApplicationContext(), json)) runOnUiThread(() -> { if (rootView != null) Look.apply(AppActivity.this, rootView, webView); });
+        }
+        @JavascriptInterface public String appIcon() { return trusted() ? Look.icon(getApplicationContext()) : ""; }
+        @JavascriptInterface public boolean setAppIcon(String id) { return trusted() && Look.setIcon(getApplicationContext(), id); }
+
         @JavascriptInterface public String getInfo() {
             if (!trusted()) return "{}";
             JSONObject o = new JSONObject();
@@ -539,14 +548,14 @@ public class MainActivity extends Activity {
                 o.put("release", Build.VERSION.RELEASE);
                 o.put("version", BuildConfig.VERSION_NAME);
                 o.put("notifications", notificationStatus());
-                o.put("exactAlarms", Build.VERSION.SDK_INT < 31 ? "not-needed" : ReminderScheduler.canUseExactAlarms(MainActivity.this) ? "granted" : "denied");
+                o.put("exactAlarms", Build.VERSION.SDK_INT < 31 ? "not-needed" : ReminderScheduler.canUseExactAlarms(AppActivity.this) ? "granted" : "denied");
                 o.put("timeZone", java.util.TimeZone.getDefault().getID());
             } catch (JSONException ignored) { }
             return o.toString();
         }
 
         @JavascriptInterface public void requestNotifications() {
-            if (trusted()) runOnUiThread(MainActivity.this::askNotificationPermission);
+            if (trusted()) runOnUiThread(AppActivity.this::askNotificationPermission);
         }
 
         @JavascriptInterface public void openNotificationSettings() {
@@ -570,7 +579,7 @@ public class MainActivity extends Activity {
 
         /** json = { reminders: [{id, at, title, text}], activeTaskIds: [...] } — replaces all alarms. */
         @JavascriptInterface public void setReminders(String json) {
-            if (trusted()) applyReminders(MainActivity.this, json);
+            if (trusted()) applyReminders(AppActivity.this, json);
         }
 
         // --- home-screen widgets (2.5.11)
@@ -579,16 +588,16 @@ public class MainActivity extends Activity {
         // ------------------------------------------------------------- location sharing (2.11)
 
         /** The partners this person shares their location with (the page works it out from the agreements). */
-        @JavascriptInterface public void setLocationShares(String jsonArray) { if (trusted()) LocationShare.setShares(MainActivity.this, jsonArray); }
+        @JavascriptInterface public void setLocationShares(String jsonArray) { if (trusted()) LocationShare.setShares(AppActivity.this, jsonArray); }
 
         /** "none", "foreground" or "always", and whether location is on in Android's settings. */
         @JavascriptInterface public String locationState() {
             if (!trusted()) return "{}";
             try {
                 JSONObject o = new JSONObject();
-                o.put("permission", LocationShare.permission(MainActivity.this));
-                o.put("on", LocationShare.locationOn(MainActivity.this));
-                o.put("status", LocationShare.status(MainActivity.this));
+                o.put("permission", LocationShare.permission(AppActivity.this));
+                o.put("on", LocationShare.locationOn(AppActivity.this));
+                o.put("status", LocationShare.status(AppActivity.this));
                 o.put("watching", new org.json.JSONArray(LocationShare.watching()));
                 o.put("askAlways", Build.VERSION.SDK_INT >= 29);
                 return o.toString();
@@ -624,7 +633,7 @@ public class MainActivity extends Activity {
 
         /** Ask a partner's phone where it is; the answer comes as a "location" event. */
         @JavascriptInterface public boolean askLocation(String peer, String json) {
-            return trusted() && SyncHub.lanSync(MainActivity.this).askLocation(peer, json);
+            return trusted() && SyncHub.lanSync(AppActivity.this).askLocation(peer, json);
         }
 
         /**
@@ -655,10 +664,10 @@ public class MainActivity extends Activity {
             return android.provider.Settings.Global.getInt(getContentResolver(), android.provider.Settings.Global.AUTO_TIME, 1) != 0;
         }
         @JavascriptInterface public void setWidgetData(String json) {
-            if (trusted() && json != null && json.length() <= 100_000) Widgets.setData(MainActivity.this, json);
+            if (trusted() && json != null && json.length() <= 100_000) Widgets.setData(AppActivity.this, json);
         }
-        @JavascriptInterface public String takeWidgetActions() { return trusted() ? Widgets.take(MainActivity.this) : "[]"; }
-        @JavascriptInterface public void widgetResult(String kind, String text) { if (trusted()) Widgets.setResult(MainActivity.this, kind, text); }
+        @JavascriptInterface public String takeWidgetActions() { return trusted() ? Widgets.take(AppActivity.this) : "[]"; }
+        @JavascriptInterface public void widgetResult(String kind, String text) { if (trusted()) Widgets.setResult(AppActivity.this, kind, text); }
         @JavascriptInterface public String takeOpenRequest() {
             if (!trusted()) return "";
             String id = openRequest;
@@ -674,7 +683,7 @@ public class MainActivity extends Activity {
         }
 
         // --- app updates from the relay (2.5.12); answers come back as "update" events
-        @JavascriptInterface public String updateStatus() { return trusted() ? Updater.status(MainActivity.this).toString() : "{}"; }
+        @JavascriptInterface public String updateStatus() { return trusted() ? Updater.status(AppActivity.this).toString() : "{}"; }
         @JavascriptInterface public void updateCheck() { if (trusted()) Updater.check(getApplicationContext(), lanSync); }
         @JavascriptInterface public void updateInstall() { if (trusted()) Updater.install(getApplicationContext(), lanSync); }
         /** Samsung: open Auto Blocker (or Security and privacy) for the person to switch off. "autoblocker" | "security" | "failed". */
@@ -682,13 +691,13 @@ public class MainActivity extends Activity {
             if (!trusted()) return "failed";
             final String[] r = {"failed"};
             final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
-            runOnUiThread(() -> { try { r[0] = Updater.openAutoBlocker(MainActivity.this); } finally { done.countDown(); } });
+            runOnUiThread(() -> { try { r[0] = Updater.openAutoBlocker(AppActivity.this); } finally { done.countDown(); } });
             try { done.await(5, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             return r[0];
         }
 
         @JavascriptInterface public String takePendingActions() {
-            return trusted() ? ReminderScheduler.takeActions(MainActivity.this) : "[]";
+            return trusted() ? ReminderScheduler.takeActions(AppActivity.this) : "[]";
         }
 
         @JavascriptInterface public void saveFile(String name, String content) {
@@ -731,8 +740,8 @@ public class MainActivity extends Activity {
                     try { r.put("ok", false); r.put("error", "Proof photos must be taken with the camera."); } catch (JSONException ignored) { }
                     sendEvent("proofPhoto", r);
                 } else {
-                    CaptureProvider.shotFile(MainActivity.this).delete();
-                    Uri out = CaptureProvider.shotUri(MainActivity.this);
+                    CaptureProvider.shotFile(AppActivity.this).delete();
+                    Uri out = CaptureProvider.shotUri(AppActivity.this);
                     Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, out)
                             .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
                     i.setClipData(android.content.ClipData.newRawUri("", out));
@@ -764,7 +773,7 @@ public class MainActivity extends Activity {
         /** A stored proof file as a data: URL, or "" when this phone doesn't have it (yet). */
         @JavascriptInterface public String mediaUrl(String id) {
             if (!trusted() || !com.puptracker.app.sync.ProofFiles.validId(id)) return "";
-            byte[] b = LanSync.proofFiles(MainActivity.this).read(id);
+            byte[] b = LanSync.proofFiles(AppActivity.this).read(id);
             if (b == null) return "";
             return "data:" + com.puptracker.app.sync.ProofFiles.mime(id) + ";base64," + android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP);
         }
@@ -773,7 +782,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String missingMedia(String idsJson) {
             JSONArray out = new JSONArray();
             if (!trusted()) return out.toString();
-            com.puptracker.app.sync.ProofFiles files = LanSync.proofFiles(MainActivity.this);
+            com.puptracker.app.sync.ProofFiles files = LanSync.proofFiles(AppActivity.this);
             for (String id : idList(idsJson)) if (!files.has(id)) out.put(id);
             return out.toString();
         }
@@ -785,7 +794,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public void deleteMedia(String idsJson) {
             if (!trusted()) return;
-            com.puptracker.app.sync.ProofFiles files = LanSync.proofFiles(MainActivity.this);
+            com.puptracker.app.sync.ProofFiles files = LanSync.proofFiles(AppActivity.this);
             for (String id : idList(idsJson)) files.delete(id);
         }
 
@@ -793,7 +802,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void pruneMedia(String keepJson) {
             if (!trusted()) return;
             final Set<String> keep = new HashSet<>(idList(keepJson));
-            new Thread(() -> LanSync.proofFiles(MainActivity.this).prune(keep, 6L * 3600 * 1000, System.currentTimeMillis()), "proof-prune").start();
+            new Thread(() -> LanSync.proofFiles(AppActivity.this).prune(keep, 6L * 3600 * 1000, System.currentTimeMillis()), "proof-prune").start();
         }
 
         // ------------------------------------------------------------- Live notifications
@@ -801,22 +810,22 @@ public class MainActivity extends Activity {
         /** json = { on, privacy, sound, quietEnabled, quietStart, quietEnd, partnerName } */
         @JavascriptInterface public void setLive(String json) {
             if (!trusted() || json == null || json.length() > 4000) return;
-            LiveAlerts.configure(MainActivity.this, json);
-            runOnUiThread(() -> LiveService.sync(MainActivity.this));
+            LiveAlerts.configure(AppActivity.this, json);
+            runOnUiThread(() -> LiveService.sync(AppActivity.this));
         }
 
         /** What we share with one partner, as a sync payload, used to answer them while the app is closed. */
         @JavascriptInterface public void setSnapshot(String peer, String json) {
             if (!trusted() || json == null || json.length() > com.puptracker.app.sync.SyncProtocol.MAX_FRAME / 2) return;
             final String copy = json;
-            new Thread(() -> LiveAlerts.setSnapshot(MainActivity.this, peer, copy), "live-snapshot").start();
+            new Thread(() -> LiveAlerts.setSnapshot(AppActivity.this, peer, copy), "live-snapshot").start();
         }
 
         /** [{ peer, payload }]: what partners sent while the app was closed. */
         @JavascriptInterface public String takeInbox() {
             if (!trusted()) return "[]";
             java.util.List<String> ids = lanSync.peers();
-            return LiveAlerts.takeInbox(MainActivity.this, ids.size() == 1 ? ids.get(0) : null);
+            return LiveAlerts.takeInbox(AppActivity.this, ids.size() == 1 ? ids.get(0) : null);
         }
 
         @JavascriptInterface public boolean isLiveListening() { return trusted() && lanSync.isListening(); }
@@ -865,8 +874,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void unpair(String peer) {
             if (!trusted()) return;
             lanSync.unpair(peer);
-            LiveAlerts.dropSnapshots(MainActivity.this, lanSync.peers());
-            runOnUiThread(() -> LiveService.sync(MainActivity.this));
+            LiveAlerts.dropSnapshots(AppActivity.this, lanSync.peers());
+            runOnUiThread(() -> LiveService.sync(AppActivity.this));
         }
 
         // --- internet sync (optional, off by default; Wi-Fi is always tried first) ---
@@ -914,7 +923,7 @@ public class MainActivity extends Activity {
         }
 
         /** While pairing from far away, keep the app from being frozen once the person switches to their messenger. */
-        private void stayAwakeForPairing() { runOnUiThread(() -> LiveService.sync(MainActivity.this)); }
+        private void stayAwakeForPairing() { runOnUiThread(() -> LiveService.sync(AppActivity.this)); }
 
         @JavascriptInterface public String takeSharedText() {
             if (!trusted()) return "";

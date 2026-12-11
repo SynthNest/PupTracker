@@ -298,8 +298,25 @@
           <legend>Badge</legend>
           <div class="avatar-picker badge-picker" id="badge-picker"></div>
         </fieldset>
-        <label for="theme-select">Accent theme</label>
-        <select id="theme-select"><option value="berry">Berry pink</option><option value="lilac">Lilac</option><option value="mint">Mint</option><option value="honey">Honey</option></select>
+      </div>
+
+      <div class="panel settings-panel look-panel" id="look-panel">
+        <h3>✨ Look</h3>
+        <p class="muted tiny">How the app looks on this phone. Your partners pick their own.</p>
+        <fieldset><legend>Background</legend><div class="look-grid" id="look-bg"></div></fieldset>
+        <fieldset><legend>Accent color</legend><div class="look-swatches" id="look-accent"></div>
+          <div class="look-hue" id="look-hue-box" hidden><label for="look-hue">Your own color</label><input type="range" id="look-hue" min="0" max="359" step="1"></div>
+        </fieldset>
+        <fieldset><legend>Cards</legend><div class="segmented look-seg" id="look-cards"></div></fieldset>
+        <fieldset><legend>Corners</legend><div class="segmented look-seg" id="look-round"></div></fieldset>
+        <fieldset><legend>Text size</legend><div class="segmented look-seg" id="look-size"></div></fieldset>
+        <fieldset><legend>Celebrations</legend><div class="segmented look-seg" id="look-celebrate"></div>
+          <button type="button" class="link-button tiny" id="look-try">Try it</button></fieldset>
+        <label class="check" for="look-motion"><input type="checkbox" id="look-motion"> Animations (buttons, screens sliding in, numbers rolling)</label>
+        <fieldset id="look-partners-box" hidden><legend>Partner colors</legend><div id="look-partners" class="look-partners"></div></fieldset>
+        <fieldset id="look-icon-box"><legend>App icon</legend><div class="look-grid icons" id="look-icon"></div>
+          <p class="muted tiny" id="look-icon-hint">The icon changes on the home screen and in the app list after a few seconds. If it was on your home screen, you may need to put it there again.</p></fieldset>
+        <button type="button" class="link-button" id="look-reset">Back to the original look</button>
       </div>
 
       <div class="panel card" id="role-card">
@@ -895,6 +912,7 @@
 
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="js/boot-check.js"></script>
+  <script src="js/look.js"></script>
   <script src="js/core.js"></script>
   <script src="js/app.js"></script>
 </body>

@@ -124,7 +124,7 @@ final class Widgets {
 
     /** Open the app (on a task's hand-in, if handIn is a task id). */
     static PendingIntent openApp(Context c, String handIn, String part) {
-        Intent i = new Intent(c, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        Intent i = new Intent(c, AppActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .setData(Uri.parse("puptracker-widget://open/" + part));
         if (handIn != null) i.putExtra(EXTRA_HAND_IN, handIn);
         return PendingIntent.getActivity(c, 0, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);

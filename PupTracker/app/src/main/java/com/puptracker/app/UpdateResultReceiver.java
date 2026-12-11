@@ -22,7 +22,7 @@ public final class UpdateResultReceiver extends BroadcastReceiver {
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = Build.VERSION.SDK_INT >= 33 ? intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class) : legacyIntent(intent);
             if (confirm == null) { Updater.emit(c, "failed", message("install")); return; }
-            MainActivity a = MainActivity.currentActivity();
+            AppActivity a = AppActivity.currentActivity();
             try {
                 if (a != null) a.startActivity(confirm);
                 else c.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

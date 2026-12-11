@@ -23,7 +23,7 @@ public class BootReceiver extends BroadcastReceiver {
             ReminderScheduler.rescheduleAll(context);
             // Live notifications: start listening again after a reboot or update (allowed for these broadcasts).
             if (Intent.ACTION_BOOT_COMPLETED.equals(a) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) LiveService.sync(context);
-            MainActivity.notifyIfRunning("remindersChanged");
+            AppActivity.notifyIfRunning("remindersChanged");
         }
         if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) {
             // Just updated (2.13.1): tell the relays now, so they update themselves too. Off the main thread, and

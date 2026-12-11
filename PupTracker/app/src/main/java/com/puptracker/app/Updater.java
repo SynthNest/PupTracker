@@ -213,7 +213,7 @@ final class Updater {
             if (!"progress".equals(stage)) o.put("busy", false);
             if (extra != null) for (java.util.Iterator<String> it = extra.keys(); it.hasNext(); ) { String k = it.next(); o.put(k, extra.get(k)); }
         } catch (JSONException ignored) { }
-        MainActivity m = MainActivity.currentActivity();
+        AppActivity m = AppActivity.currentActivity();
         if (m != null) m.sendEvent("update", o);
     }
 
@@ -299,7 +299,7 @@ final class Updater {
         if (!canInstall(app)) {
             // Android lets the person allow installs from this app; when they come back, the page asks again.
             Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + app.getPackageName()));
-            MainActivity a = MainActivity.currentActivity();
+            AppActivity a = AppActivity.currentActivity();
             try {
                 if (a != null) a.startActivity(i);
                 else app.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
