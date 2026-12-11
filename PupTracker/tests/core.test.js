@@ -2791,3 +2791,83 @@ test("2.14.2: tick, undo, tick again with a slow clock leaves the task done once
   const [c1, r1, c2] = s.ledger.filter((e) => e.taskId === t.id);
   assert.ok(c1.at < r1.at && r1.at < c2.at, "ledger order follows what happened");
 });
+
+// ------------------------------------------------------------ 2.16.0: start days and "can't be done before"
+
+test("2.16.0: a task locked until a set time can't be ticked before it, on either phone, and the owner can still edit it", () => {
+  const { owner, pup } = ownerPup();
+  assert.equal(C.addTask(owner, { ...task("Too soon"), due: "2026-03-02T20:00", notBefore: "2026-03-03T00:00" }, O("2026-03-01T10:00")).errors[0].field, "notBefore", "it has to open before it's due");
+  assert.equal(C.addTask(owner, { ...task("Bad"), notBefore: "tomorrow" }, O("2026-03-01T10:00")).errors[0].field, "notBefore");
+  const t = C.addTask(owner, { ...task("Tomorrow only"), due: "2026-03-02T20:00", notBefore: "2026-03-02T00:00" }, O("2026-03-01T10:00")).task;
+  assert.equal(t.notBefore, "2026-03-02T00:00");
+  assert.equal(C.addTask(owner, task("Any time"), O("2026-03-01T10:00")).task.notBefore, undefined, "nothing stored when not set");
+  syncBoth(owner, pup, at("2026-03-01T10:01"));
+  const there = pup.tasks.find((x) => x.id === t.id);
+  assert.equal(there.notBefore, "2026-03-02T00:00", "it travels with the task");
+  const early = C.completeTask(pup, t.id, P("2026-03-01T12:00"));
+  assert.equal(early.reason, "not-yet");
+  assert.equal(early.opensAt, at("2026-03-02T00:00"));
+  assert.equal(C.completeTask(owner, t.id, O("2026-03-01T12:00")).reason, "not-yet", "not by the owner either");
+  assert.equal(C.editLock(owner, t, at("2026-03-01T12:00")), "", "the owner can still change it");
+
+  // An edited (or old) app ticks it anyway: the owner's phone doesn't take a tick dated before it opened.
+  pup.ledger.push({ id: "l-forged", type: "complete", taskId: t.id, title: t.title, points: 10, at: at("2026-03-01T12:00"), by: "d-b", for: "d-b", due: t.due });
+  syncBoth(owner, pup, at("2026-03-01T12:01"));
+  assert.ok(!owner.ledger.some((e) => e.id === "l-forged"));
+  pup.ledger = pup.ledger.filter((e) => e.id !== "l-forged");
+
+  assert.ok(C.completeTask(pup, t.id, P("2026-03-02T08:00")).ok, "open from its time");
+  syncBoth(owner, pup, at("2026-03-02T08:01"));
+  assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 10);
+
+  // Taking the lock off.
+  const u = C.addTask(owner, { ...task("Later"), due: "2026-03-05T20:00", notBefore: "2026-03-05T00:00" }, O("2026-03-02T09:00")).task;
+  assert.ok(C.updateTask(owner, u.id, { ...task("Later"), due: "2026-03-05T20:00", notBefore: "" }, O("2026-03-02T09:01")).ok);
+  assert.equal(owner.tasks.find((x) => x.id === u.id).notBefore, undefined);
+  assert.ok(C.completeTask(owner, u.id, O("2026-03-02T09:02")).ok);
+});
+
+test("2.16.0: on a repeating task only the first copy waits for its set time; backups keep it", () => {
+  const s = emptyState();
+  const t = addT(s, { due: "2026-03-03T08:00", repeat: { freq: "daily", interval: 1 }, notBefore: "2026-03-03T00:00" });
+  assert.equal(C.completeTask(s, t.id, ctx("2026-03-02T09:00")).reason, "not-yet");
+  const r = C.completeTask(s, t.id, ctx("2026-03-03T07:00"));
+  assert.ok(r.ok);
+  assert.equal(r.next.notBefore, undefined, "the next one opens on its own day as before");
+  assert.equal(C.opensAt(s, r.next), at("2026-03-04T00:00"));
+  const back = C.validateData(JSON.parse(JSON.stringify(s)));
+  assert.ok(back.ok, JSON.stringify(back.errors));
+  assert.equal(back.data.tasks.find((x) => x.id === t.id).notBefore, "2026-03-03T00:00");
+});
+
+test("2.16.0: a routine can start on a later day (say tomorrow, when today's is already done)", () => {
+  const { owner, pup } = ownerPup();
+  assert.equal(C.saveRoutine(owner, null, ROUTINE({ start: "March 2" }), O("2026-03-01T07:00")).errors[0].field, "start");
+  const r = C.saveRoutine(owner, null, ROUTINE({ start: "2026-03-02" }), O("2026-03-01T07:00")).routine;
+  assert.equal(r.start, "2026-03-02");
+  assert.equal(stepsOn(owner, "2026-03-01").length, 0, "nothing today");
+  assert.equal(stepsOn(owner, "2026-03-02").length, 2, "tomorrow's are set out");
+  const b = C.routineBoard(owner, at("2026-03-01T07:01"))[0];
+  assert.equal(b.later, true);
+  assert.equal(b.startsOn, "2026-03-02");
+  syncBoth(owner, pup, at("2026-03-01T07:02"));
+  C.processRoutines(pup, P("2026-03-01T07:03"));
+  assert.equal(stepsOn(pup, "2026-03-01").length, 0, "the pup's phone agrees");
+  assert.equal(C.routineBoard(pup, at("2026-03-02T07:00"))[0].later, false, "and on the day it's on");
+
+  // Made today, then moved to tomorrow: today's steps go (nothing happened to them), tomorrow's stay.
+  const m = C.saveRoutine(owner, null, ROUTINE({ title: "Water" }), O("2026-03-01T07:10")).routine;
+  assert.equal(stepsOn(owner, "2026-03-01").filter((t) => t.routineId === m.id).length, 2);
+  C.saveRoutine(owner, m.id, ROUTINE({ title: "Water", start: "2026-03-02" }), O("2026-03-01T07:11"));
+  assert.equal(stepsOn(owner, "2026-03-01").filter((t) => t.routineId === m.id).length, 0);
+  assert.equal(stepsOn(owner, "2026-03-02").filter((t) => t.routineId === m.id).length, 2);
+
+  // One that has started keeps its start (and streak) when edited with today's date, as the form sends it.
+  C.saveRoutine(owner, m.id, ROUTINE({ title: "Water", start: "2026-03-05" }), O("2026-03-05T07:00"));
+  assert.equal(C.findRoutine(owner, m.id).start, "2026-03-02");
+  // A past day for one that hasn't started yet means today.
+  const n = C.saveRoutine(owner, null, ROUTINE({ title: "Later", start: "2026-03-20" }), O("2026-03-05T07:00")).routine;
+  C.saveRoutine(owner, n.id, ROUTINE({ title: "Later", start: "2026-03-01" }), O("2026-03-05T07:01"));
+  assert.equal(C.findRoutine(owner, n.id).start, "2026-03-05");
+  assert.equal(C.routineStartFrom("2030-01-01", "2026-03-05", at("2026-03-05T07:00")), "2027-03-05", "at most a year ahead");
+});

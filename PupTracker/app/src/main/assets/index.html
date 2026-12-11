@@ -502,6 +502,13 @@
       <label for="task-due">Due</label>
       <input id="task-due" type="datetime-local" aria-describedby="err-due">
       <p class="field-error" id="err-due" role="alert"></p>
+      <label class="check" for="task-lock-toggle"><input type="checkbox" id="task-lock-toggle" aria-controls="task-lock-box"> 🔒 Can't be done before a set time</label>
+      <div id="task-lock-box" hidden>
+        <label for="task-not-before">Opens</label>
+        <input id="task-not-before" type="datetime-local" aria-describedby="task-lock-hint err-not-before">
+        <p class="muted tiny" id="task-lock-hint">Until then it shows 🔒 and can't be ticked off or handed in, on either phone. For a repeating task, only the first one waits; the next ones open on their own day.</p>
+        <p class="field-error" id="err-not-before" role="alert"></p>
+      </div>
       <label for="task-points">Points for completion (0–100)</label>
       <input id="task-points" type="number" min="0" max="100" inputmode="numeric">
       <label for="task-repeat">Repeat</label>
@@ -538,9 +545,13 @@
       <p class="field-error" id="err-routine-title" role="alert"></p>
       <fieldset><legend>On these days</legend><div class="weekday-picker" id="routine-days"></div></fieldset>
       <p class="field-error" id="err-routine-days" role="alert"></p>
-      <label for="routine-by">Everything done by</label>
-      <input id="routine-by" type="time" aria-describedby="err-routine-by">
+      <div class="two-col">
+        <div><label for="routine-by">Everything done by</label><input id="routine-by" type="time" aria-describedby="err-routine-by"></div>
+        <div><label for="routine-start">Starts</label><input id="routine-start" type="date" aria-describedby="routine-start-hint err-routine-start"></div>
+      </div>
       <p class="field-error" id="err-routine-by" role="alert"></p>
+      <p class="muted tiny" id="routine-start-hint">Pick a later day to start it then (say, tomorrow when today's is already done). Nothing shows or counts before it.</p>
+      <p class="field-error" id="err-routine-start" role="alert"></p>
       <fieldset>
         <legend>Steps</legend>
         <div id="routine-steps" class="routine-step-editor"></div>

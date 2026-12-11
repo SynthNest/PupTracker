@@ -364,6 +364,16 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zn. Start days and "can't be done before" (2.16.0)
+Both phones need 2.16.0 (an older app doesn't know the lock and would let it be ticked; the owner's phone then
+doesn't count that tick).
+- [ ] Owner: add a task due tomorrow, tick **🔒 Can't be done before a set time** (it fills in tomorrow 12:00 AM). Both
+      phones show 🔒 and "Opens tomorrow", no tick box; the widget's Done says "Not yet". The owner can still Edit it.
+- [ ] Change the time to later today: "Opens at …". After that time it can be ticked as usual.
+- [ ] Add a routine with **Starts** tomorrow: the card says "🗓️ Starts tomorrow", nothing to tick today; tomorrow its
+      steps are there.
+- [ ] An existing routine made today: Edit → Starts tomorrow → today's steps go away (unless already done).
+
 ## 4zm. Seen alerts and the Check-in count (2.15.2)
 - [ ] When a partner checks in yellow or red, the Check-in tab gets a count and the banner shows. Tap **Seen**: the
       count drops at once (other things waiting there, like unread messages, still count). The dot by their name stays.

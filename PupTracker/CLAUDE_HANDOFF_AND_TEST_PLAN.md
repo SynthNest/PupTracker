@@ -2874,3 +2874,31 @@ alert (they show status, not a to-do).
 2 (the alert + an old unread test message); Seen → 1, still 1 after a reload (the unread message). The test check-in
 was removed afterwards (both phones), the relay setting put back, Pup paused, Live off.
 **Tests:** JVM 163, Node 129, lint 0 (no rule changed in core.js).
+
+## 79. v2.16.0 Routine start day; tasks that can't be done before a set time (2026-12-10)
+**Asked:** a routine made today (today's already done as a task) should start tomorrow; one-time tasks the owner set
+for tomorrow could be ticked today.
+**Routines:** they always had `start` (YYYY-MM-DD, set to the creation day; `routineScheduled` needs `key >= start`),
+so nothing new syncs and older apps honour it. `validateRoutineInput` accepts an optional `start` (error field
+`start`); `saveRoutine` applies `routineStartFrom(asked, current, now)`: "" keeps it (same, or the routine has started
+and a day up to today is asked: an edit from the form, which shows today, must not reset the streak's start); a past
+day for one not started yet → today; at most a year ahead. `syncRoutineTasks` then drops today's/tomorrow's unsettled
+steps that no longer belong. `routineBoard` adds `later` (start after today) and finds `startsOn` up to 380 days out.
+UI: "Starts" date next to "Everything done by" (min today; an already-started routine shows today), card
+"🗓️ Starts tomorrow.", toast "· starts tomorrow"; `startsLabel` shows a date beyond 6 days.
+**Tasks:** new optional field `notBefore` (local datetime, stored only when set; `validateTaskInput` checks it's valid
+and, not in strict mode, not after `due`). `opensAt` = max(`seriesOpensAt` (the old 2.10.1 rule), notBefore), so the
+existing paths follow: row 🔒 + "Opens …", `completeTask` "not-yet", hand-in, widgets (`opens`). `editLock` uses
+`seriesOpensAt` only, and the row's Edit button now uses `editLock` (it hid Edit for any not-yet task; found on the
+emulator). `addNextOccurrence` strips `notBefore` (only the first copy waits). `updateTask` deletes it when cleared.
+`trustedFromPartner`: a pup's `complete` dated before the task's `notBefore` isn't taken. `opensLabel` adds a time
+unless midnight ("at 6:00 PM", "tomorrow at 9:00 AM"). An older app drops the unknown field when it re-cleans the task
+and doesn't enforce it, so both phones should update (the owner's phone still ignores early ticks).
+**Tests:** Node 132 (3 new: the task lock on both phones incl. a forged early tick, the edit lock and clearing it; a
+repeating task's first copy only and a backup round trip; routine start incl. the "made today, start tomorrow" case,
+an edited started routine keeping its start, past and too-far dates). JVM 163, lint 0.
+**Emulator (API 33, Pup):** task form: ticking the lock filled tomorrow 12:00 AM; row 🔒 "Opens tomorrow", no tick box;
+after the fix Edit shows and opens with the lock filled in; changed to 11:30 PM today → "Opens at 11:30 PM" and the
+toast "Task updated · 🔒 opens at 11:30 PM". Routine with Starts tomorrow: only tomorrow's step made, card "🗓️ Starts
+tomorrow.", toast "Routine added 🌅 · starts tomorrow". Test task and routine removed afterwards. Not run: two-phone
+sync of the lock (covered by Node), the widget's "Not yet" toast (existing path).
