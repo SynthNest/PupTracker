@@ -42,6 +42,7 @@
   let book;   // every relationship on this phone, one per partner (see C.loadBook)
   let state;  // the relationship being worked on right now (see withRel)
   let startupNotice = "";
+  let firstRun = false; // nothing was saved on this phone yet: the welcome tour starts by itself (2.17.1)
   (function load() {
     const raw = storageGet(STORAGE_KEY);
     const res = C.loadBook(raw, raw ? null : readLegacy(), { now: Date.now() });
@@ -55,6 +56,7 @@
       startupNotice = "Saved data couldn't be read, so a fresh start was made. The old data was kept aside.";
     }
     state = C.bookStates(book)[0];
+    firstRun = !raw && res.source !== "v1";
   })();
 
   const ctx = () => ({ now: Date.now(), by: state.deviceId });
@@ -2985,6 +2987,112 @@
   });
   $("#live-battery").addEventListener("click", () => callNative("openBatterySettings"));
 
+  // ------------------------------------------------------------ welcome tour (2.17.1)
+
+  // Each step points at something on the screen (or none: a card in the middle). tab: the section shown first.
+  const TOUR = [
+    { title: "Welcome to Pup Tracker 🐾", text: "A private place for you and your partners: tasks, rewards, check-ins and agreements. Everything stays on your phones; no company's servers, no accounts. Want a quick look around? It takes about a minute.", start: true },
+    { el: ".hero", tab: "tasks", top: true, title: "Your day at a glance", text: "What's due today, your points, the clicker, and a quick green / yellow / red check-in." },
+    { el: "#tab-tasks", tab: "tasks", title: "Tasks", text: "Things to do, once or repeating, some with a photo or voice note as proof. Tick them off to earn points. Routines bundle the steps of a morning or evening." },
+    { el: "#tab-rewards", tab: "rewards", title: "Rewards", text: "Treats you agree on together, bought with points. Use one now or save it for later, and gift them to each other." },
+    { el: "#tab-connect", tab: "connect", title: "Check-in and messages", text: "Say how you're doing any time. Red stops everything at once, no questions asked, and only you can resume. Your messages are here too." },
+    { el: "#tab-agreements", tab: "agreements", title: "Agreements", text: "Rules, limits, aftercare, and anything that could cost points. They only count once you both agree, and either of you can withdraw." },
+    { el: "#tab-more", title: "More", text: "Your progress and badges, your profile (name, picture, role, and ✨ Look to make the app yours), and settings." },
+    { title: "Last step: connect 🤝", text: "Pair with your partner in Settings. Side by side on the same Wi-Fi it takes seconds; from afar you both check a short number. You can pause or unlink at any time.", end: true }
+  ];
+  let tourAt = -1;
+  function tourLayer() {
+    let l = $("#tour");
+    if (l) return l;
+    l = document.createElement("div");
+    l.id = "tour";
+    l.innerHTML = `<div class="tour-spot" aria-hidden="true"></div>
+      <div class="tour-bubble" role="dialog" aria-modal="true" aria-labelledby="tour-title">
+        <p class="eyebrow" id="tour-count"></p><h3 id="tour-title"></h3><p id="tour-text"></p>
+        <div class="tour-dots" aria-hidden="true"></div>
+        <div class="tour-actions"><button type="button" class="link-button" id="tour-skip">Skip</button><span class="spacer"></span>
+          <button type="button" class="secondary small" id="tour-back">Back</button><button type="button" class="primary small" id="tour-next">Next</button></div>
+      </div>`;
+    document.body.appendChild(l);
+    l.addEventListener("click", (e) => {
+      if (e.target.closest("#tour-skip")) endTour();
+      else if (e.target.closest("#tour-back")) showTourStep(tourAt - 1);
+      else if (e.target.closest("#tour-next")) { if (TOUR[tourAt].end) { endTour(); return; } showTourStep(tourAt + 1); }
+      else if (e.target.closest("#tour-pair")) { endTour(); selectTab("settings", false, true); $("#pair-card").scrollIntoView({ block: "start" }); }
+      else if (e.target.closest("#tour-profile")) { endTour(); selectTab("profile", false, true); }
+    });
+    window.addEventListener("resize", () => { if (tourAt >= 0) placeTour(); });
+    return l;
+  }
+  function startTour() {
+    if (headless) return;
+    closeMore();
+    document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+    tourLayer().hidden = false;
+    document.body.classList.add("touring");
+    showTourStep(0);
+  }
+  function endTour() {
+    tourAt = -1;
+    storageSet("pup_tour", "done");
+    const l = $("#tour"); if (l) l.hidden = true;
+    document.body.classList.remove("touring");
+    setTimeout(askNotificationsOnce, 400);
+  }
+  function askNotificationsOnce() {
+    if (native && !headless && state.settings.notifications && !storageGet("pup_asked_notifications")) {
+      storageSet("pup_asked_notifications", "1");
+      callNative("requestNotifications");
+    }
+  }
+  function showTourStep(i) {
+    if (i < 0 || i >= TOUR.length) return;
+    tourAt = i;
+    const step = TOUR[i], l = tourLayer();
+    if (step.tab && currentTab !== step.tab) selectTab(step.tab, false, false);
+    if (step.top) window.scrollTo(0, 0);
+    $("#tour-count").textContent = step.start ? "HELLO" : step.end ? "ALL SET" : `${i} OF ${TOUR.length - 2}`;
+    $("#tour-title").textContent = step.title;
+    $("#tour-text").textContent = step.text;
+    $("#tour-back").hidden = i === 0;
+    $("#tour-skip").hidden = !!step.end;
+    $("#tour-next").textContent = step.start ? "Show me around" : step.end ? "Done" : "Next";
+    // On the last card: straight to pairing, or to the profile first.
+    const extra = l.querySelector(".tour-go");
+    if (extra) extra.remove();
+    if (step.end) $("#tour-text").insertAdjacentHTML("afterend", `<div class="tour-go button-row"><button type="button" class="primary" id="tour-pair">🤝 Pair now</button><button type="button" class="secondary" id="tour-profile">🐾 Set up my profile</button></div>`);
+    if (step.end) $("#tour-next").textContent = "Later";
+    l.querySelector(".tour-dots").innerHTML = TOUR.map((_, n) => `<i class="${n === i ? "on" : ""}"></i>`).join("");
+    const b = l.querySelector(".tour-bubble");
+    b.classList.remove("in"); void b.offsetWidth; b.classList.add("in");
+    placeTour();
+    $("#tour-next").focus();
+  }
+  /** The spotlight goes round the step's element; the bubble sits above or below it, inside the screen. */
+  function placeTour() {
+    const step = TOUR[tourAt], l = $("#tour");
+    if (!step || !l) return;
+    const spot = l.querySelector(".tour-spot"), b = l.querySelector(".tour-bubble");
+    const el = step.el ? $(step.el) : null;
+    const r = el && !el.closest("[hidden]") ? el.getBoundingClientRect() : null;
+    const vw = window.innerWidth, vh = window.innerHeight, pad = 6;
+    if (!r || !r.width) {
+      spot.className = "tour-spot none";
+      b.className = b.className.replace(/ ?(above|below|middle)/g, "") + " middle";
+      b.style.top = ""; b.style.bottom = "";
+      return;
+    }
+    spot.className = "tour-spot";
+    const top = Math.max(4, r.top - pad), h = Math.min(vh - 8, r.bottom + pad) - top;
+    Object.assign(spot.style, { left: Math.max(4, r.left - pad) + "px", top: top + "px", width: Math.min(vw - 8, r.width + pad * 2) + "px", height: h + "px" });
+    const below = r.top + r.height / 2 < vh / 2;
+    b.className = b.className.replace(/ ?(above|below|middle)/g, "") + (below ? " below" : " above");
+    const bh = b.offsetHeight || 220; // the bubble always fits on the screen, even over a tall target
+    if (below) { b.style.top = Math.max(12, Math.min(vh - bh - 12, top + h + 12)) + "px"; b.style.bottom = ""; }
+    else { b.style.bottom = Math.max(12, Math.min(vh - bh - 12, vh - top + 12)) + "px"; b.style.top = ""; }
+  }
+  $("#tour-again").addEventListener("click", startTour);
+
   // ------------------------------------------------------------ Profile → Look (2.17)
 
   const SEG = {
@@ -3029,7 +3137,6 @@
       toast(look.icon === "discreet" ? "Icon changed: it's called “Checklist” now" : "Icon changed 🐾");
       return;
     }
-    if (e.target.closest("#look-try")) { L.burstFrom(e.target, true); return; }
     if (e.target.closest("#look-reset")) { look = { ...L.DEFAULT, icon: look.icon, partners: {} }; lookChanged(); toast("Back to the original look"); }
   });
   $("#look-panel").addEventListener("change", (e) => {
@@ -3038,7 +3145,7 @@
       const k = n.slice(5);
       look[k] = k === "size" ? Number(e.target.value) : e.target.value;
       lookChanged();
-      if (k === "celebrate") L.burstFrom(e.target.closest("label"), false);
+      if (k === "celebrate") L.burst(window.innerWidth / 2, window.innerHeight / 2, true); // a preview, in the middle
       return;
     }
     if (e.target.id === "look-motion") { look.motion = e.target.checked ? "on" : "off"; lookChanged(); }
@@ -5423,11 +5530,11 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
   save({ noSync: true });
   pruneProofMedia();
   fetchProofMedia(false);
-  if (native && !headless && state.settings.notifications && !storageGet("pup_asked_notifications")) {
-    storageSet("pup_asked_notifications", "1");
-    callNative("requestNotifications");
-  }
+  // A new install sees the tour first; Android's "allow notifications?" comes when it ends (2.17.1).
+  const touring = firstRun && !headless && !storageGet("pup_tour");
+  if (!touring) askNotificationsOnce();
   if (startupNotice) setTimeout(() => toast(startupNotice), 400);
+  if (touring) setTimeout(startTour, 700);
   sayIfUpdated();
   renderUpdates();
   setTimeout(autoCheckUpdates, 4000);

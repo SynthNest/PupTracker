@@ -2943,5 +2943,23 @@ back (found and fixed: a roll that jumped backwards for one frame, rAF time befo
 unwrap screenshot; icon → Heart (only `.IconHeart` launchable, app kept running, opened from the heart), → Discreet
 ("Checklist" in the app list), → Paw (`am start .MainActivity` works again). Look reset afterwards. Not checked: a real
 Samsung launcher's handling of the icon switch, the glass blur's speed on older phones.
-**Tests:** Node 134 (new tests/look.test.js: accent text ≥ 4.5:1 on every background for every preset and 7 own hues,
+**Tests (2.17.0):** Node 134 (new tests/look.test.js: accent text ≥ 4.5:1 on every background for every preset and 7 own hues,
 text on accent buttons ≥ 4.5:1; a bad saved look falls back), JVM 163, lint 0.
+
+## 82. v2.17.1 Welcome tour; celebration preview in the middle (2026-12-10)
+**Asked:** the celebration preview played in the top-left corner; drop "Try it"; a tutorial for new people.
+**Preview:** the Look panel is redrawn on every change, so the label the burst was aimed at was gone (rect 0,0). It now
+bursts in the middle of the screen; "Try it" removed.
+**Tour (app.js `TOUR`, `startTour`/`showTourStep`/`placeTour`/`endTour`, CSS `#tour`):** 8 steps: a welcome card,
+spotlights on `.hero`, `#tab-tasks`, `#tab-rewards`, `#tab-connect`, `#tab-agreements`, `#tab-more` (switching to that
+section behind it), then "Last step: connect" with "Pair now" (Settings → `#pair-card`) / "Set up my profile" /
+"Later". The spotlight is a box with a 9999px shadow (so the target shows through, no z-index games); the bubble goes
+above or below the target and is kept on screen using its own height. Starts by itself only when `firstRun` (nothing
+saved under STORAGE_KEY and not a v1 upgrade) and `pup_tour` is unset; ending or skipping sets `pup_tour=done`.
+Settings has "🐾 Show the tour". The first-run notification permission request moved into `askNotificationsOnce()`,
+called at start unless the tour runs, else when it ends (they used to stack: the system dialog over the tour).
+**Verified on emulator (PupTest35, API 35):** it is paired, so a temporary Android user (`pm create-user`) gave a true
+first start: tour started by itself, steps 1–7 screenshotted (spotlight on the hero and tabs), "Pair now" → Settings
+with the pair card at the top and `pup_tour=done`; after `pm clear --user 10` with the final build: tour first, no
+permission dialog; Skip → the permission dialog. Celebration preview: 16 bits at the screen centre. The test user was
+removed afterwards. Tests: Node 134, JVM 163, lint 0.
