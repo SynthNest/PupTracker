@@ -1048,6 +1048,12 @@
       const mine = C.myTaskMessage(state, t.id, me);
       if (!headless) proofActions = `<button class="task-action" data-tasknote="${esc(t.id)}" aria-label="${mine ? "Change your message on" : "Leave a message on"} ${esc(t.title)}" title="${mine ? "Change your message" : "Leave a message"}">💬</button>` + proofActions;
     }
+    // Asking about this task (2.18.6): whoever doesn't set the tasks can ask to pause, change or take it off.
+    if (!done && !canManage() && state.partner && !headless) {
+      const asked = C.pendingTaskRequest(state, t.id);
+      if (asked) proofMeta += `<span class="chip-wait">🙋 ${asked.change === "remove" ? "Asked to take it off" : asked.change === "pause" ? `Asked to pause it until ${esc(fmtUseBy(C.toMillis(asked.until + "T12:00")))}` : "Asked to change it"}</span> `;
+      else proofActions += `<button class="task-action" data-task-ask="${esc(t.id)}" aria-label="Ask about ${esc(t.title)}: pause, change or take it off" title="Ask to pause, change or take it off">🙋</button>`;
+    }
     const titleEl = lead.startsWith("<input") ? `<label class="task-title" for="chk-${esc(t.id)}">` : `<span class="task-title"${lead.includes("data-handin") ? ` data-handin="${esc(t.id)}"` : ""}>`;
     // A routine step: its time and routine are shown on the routine card, and it's changed through the routine.
     const step = !!t.routineId;
@@ -1236,7 +1242,7 @@
       const r = R();
       $("#tasks-eyebrow").textContent = iAmOwner() ? `OVERSEEING ${personName(r.pup).toUpperCase()}` : iAmPup() ? `FROM ${personName(r.owner).toUpperCase()}` : "YOUR ROUTINE";
       $("#tasks-title").textContent = iAmOwner() ? `${personName(r.pup)}'s tasks` : iAmPup() ? "Your tasks" : "Open tasks";
-      $("#tasks-foot").textContent = iAmPup() ? `Tasks come from your ${ownerWord().toLowerCase()}. Ask for changes with a request. You can always pause or call red.`
+      $("#tasks-foot").textContent = iAmPup() ? `Tasks come from your ${ownerWord().toLowerCase()}. Tap 🙋 on a task to ask to pause it, change it or take it off. You can always pause or call red.`
         : iAmOwner() ? `Tasks are agreements, not punishments. ${personName(r.pup)} can always pause, call red, or ask for a change.`
         : "Tasks are reminders and agreements, not punishments. Either person can pause, reschedule or remove an item at any time.";
       const ma = C.missedAgreement(state, Date.now());
@@ -1264,13 +1270,14 @@
     const me = state.deviceId, toMe = q.to === me;
     const buttons = [];
     if (toMe && q.status === "pending") {
-      buttons.push(`<button class="primary small" data-request="${esc(q.id)}" data-act="approve">${q.kind === "task" ? "Add as task" : "Approve"}</button>`);
+      const yes = q.kind !== "task" ? "Approve" : !q.taskId ? "Add as task" : q.change === "remove" ? "Take it off" : q.change === "pause" ? "Pause it" : "Approve and edit";
+      buttons.push(`<button class="primary small" data-request="${esc(q.id)}" data-act="approve">${yes}</button>`);
       buttons.push(`<button class="task-action" data-request="${esc(q.id)}" data-act="decline">Decline</button>`);
     }
     if (!toMe && q.status === "pending") buttons.push(`<button class="task-action" data-request="${esc(q.id)}" data-act="withdraw">Withdraw</button>`);
     const head = toMe ? `From ${esc(personName(q.by))}` : `To ${esc(personName(q.to))}`;
     return `<article class="agreement request ${q.status}">
-      <h4><span aria-hidden="true">${REQ_ICON[q.kind]}</span> ${esc(C.requestLabel(q))}</h4>
+      <h4>${q.taskId ? "" : `<span aria-hidden="true">${REQ_ICON[q.kind]}</span> `}${esc(C.requestLabel(q))}</h4>
       ${q.kind === "reward" && q.text ? `<p class="agreement-details">${esc(q.text)}</p>` : ""}
       ${q.reply ? `<p class="agreement-details">Reply: “${esc(q.reply)}”</p>` : ""}
       <p class="task-meta">${relDot()}${head} · ${esc(fmtWhen(q.at))}${q.kind === "reward" ? ` · ${q.cost} pts` : ""}${q.later ? " · 🎟️ for later" : ""} · ${esc(REQ_STATUS[q.status])}</p>
@@ -2897,28 +2904,62 @@
     const rewards = state.rewards.filter((r) => !r.deleted).sort((a, b) => a.cost - b.cost);
     $("#request-reward").innerHTML = rewards.map((r) => `<option value="${esc(r.id)}">${esc(r.emoji)} ${esc(r.title)} (${r.cost} pts)</option>`).join("");
   }
-  relPickHooks["request-form"] = fillRequestRewards;
-  function openRequestDialog(kind, rewardId) {
-    relPicker($("#request-form"), canSendRequest, { editing: !!rewardId });
-    fillRequestRewards();
+  /** The open tasks a request can be about (2.18.6): mine to do, plus today's routine steps. */
+  function requestableTasks() {
+    const now = Date.now(), me = state.deviceId, r = R(), list = [];
+    const mineToDo = (t) => r.mode !== "owner-pup" || (t.assignee || r.pup) === me;
+    for (const t of C.visibleTasks(state, now).open) if (mineToDo(t) && !t.routineId) list.push({ id: t.id, label: t.title });
+    for (const b of C.routineBoard(state, now)) {
+      if (b.today) b.steps.forEach((t) => { if (!b.folded.done.has(t.id) && !b.folded.failed.has(t.id) && mineToDo(t)) list.push({ id: t.id, label: `${b.routine.title}: ${t.title}`, step: true }); });
+    }
+    return list;
+  }
+  function fillRequestTasks() {
+    const list = requestableTasks();
+    $("#request-task").innerHTML = `<option value="">Something new (a new task, or another change)</option>`
+      + list.map((t) => `<option value="${esc(t.id)}"${t.step ? ` data-step="1"` : ""}>${esc(t.label)}</option>`).join("");
+  }
+  relPickHooks["request-form"] = () => { fillRequestRewards(); fillRequestTasks(); syncRequestKind(); };
+  function openRequestDialog(kind, rewardId, taskId) {
+    relPicker($("#request-form"), canSendRequest, { editing: !!rewardId || !!taskId });
+    fillRequestRewards(); fillRequestTasks();
     $("#request-kind").value = kind || "permission";
     if (rewardId) $("#request-reward").value = rewardId;
+    $("#request-task").value = taskId && $(`#request-task option[value="${CSS.escape(taskId)}"]`) ? taskId : "";
+    $("#request-change").value = "pause";
+    const day = (n) => C.dateKey(new Date(Date.now() + n * 86400000));
+    $("#request-until").min = day(1); $("#request-until").max = day(90); $("#request-until").value = day(3);
     $("#request-text").value = ""; $("#err-request").textContent = ""; $("#request-later").checked = false;
     syncRequestKind();
     openDialog($("#request-dialog"));
-    $("#request-text").focus();
+    (taskId ? $("#request-change") : $("#request-text")).focus();
   }
   function syncRequestKind() {
     const k = $("#request-kind").value;
     $("#request-reward-row").hidden = k !== "reward";
-    $("#request-text-label").textContent = k === "reward" ? "Message (optional)" : k === "attention" ? "What would you like? (optional)" : k === "task" ? "Which task or change?" : "What would you like to do?";
-    $("#request-text").placeholder = k === "permission" ? "e.g. May I stay up until 11 tonight?" : k === "task" ? "e.g. Add a short walk every morning" : k === "attention" ? "e.g. Cuddles and a movie" : "";
+    $("#request-task-row").hidden = k !== "task";
+    const opt = $("#request-task").selectedOptions[0];
+    const about = k === "task" && !!$("#request-task").value, step = !!(opt && opt.dataset.step);
+    $("#request-change-row").hidden = !about;
+    // Routine steps change with their routine: only "change it" (2.18.6).
+    for (const o of $("#request-change").options) o.disabled = step && o.value !== "change";
+    if (step) $("#request-change").value = "change";
+    const change = $("#request-change").value;
+    $("#request-until-row").hidden = !about || change !== "pause";
+    $("#request-text-label").textContent = about ? (change === "change" ? "What should change?" : "Why? (optional)")
+      : k === "reward" ? "Message (optional)" : k === "attention" ? "What would you like? (optional)" : k === "task" ? "Which task or change?" : "What would you like to do?";
+    $("#request-text").placeholder = about ? (change === "change" ? "e.g. Can it be 15 minutes instead of 30?" : change === "pause" ? "e.g. I'm away this week" : "e.g. It doesn't fit my days any more")
+      : k === "permission" ? "e.g. May I stay up until 11 tonight?" : k === "task" ? "e.g. Add a short walk every morning" : k === "attention" ? "e.g. Cuddles and a movie" : "";
   }
   $("#request-kind").addEventListener("change", syncRequestKind);
+  $("#request-task").addEventListener("change", syncRequestKind);
+  $("#request-change").addEventListener("change", syncRequestKind);
   $("#request-open").addEventListener("click", () => openRequestDialog("permission"));
   $("#request-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    const res = C.sendRequest(state, { kind: $("#request-kind").value, rewardId: $("#request-reward").value, text: $("#request-text").value, later: $("#request-later").checked }, ctx());
+    const kind = $("#request-kind").value, taskId = kind === "task" ? $("#request-task").value : "";
+    const res = C.sendRequest(state, { kind, rewardId: $("#request-reward").value, text: $("#request-text").value, later: $("#request-later").checked,
+      ...(taskId ? { taskId, change: $("#request-change").value, until: $("#request-until").value } : {}) }, ctx());
     if (!res.ok) { $("#err-request").textContent = res.errors[0].message; return; }
     $("#request-dialog").close();
     save(); renderAll(); toast(`Sent to ${memberName(res.request.to)} 🙋`);
@@ -2927,12 +2968,31 @@
     if (e.target.closest("[data-overview-requests]")) { selectTab("tasks"); $("#request-panel").scrollIntoView({ block: "start" }); return; }
     const ar = e.target.closest("[data-ask-reward]");
     if (ar) { openRequestDialog("reward", ar.dataset.askReward); return; }
+    const at = e.target.closest("[data-task-ask]");
+    if (at) { const st = relWhere((s) => s.tasks.some((t) => t.id === at.dataset.taskAsk)); if (st) withRel(st, () => openRequestDialog("task", "", at.dataset.taskAsk)); return; }
     const b = e.target.closest("[data-request]");
     if (!b) return;
     const q = state.requests.find((x) => x.id === b.dataset.request && !x.deleted);
     if (!q) return;
     const act = b.dataset.act;
     if (act === "withdraw") { if (C.withdrawRequest(state, q.id, ctx()).ok) { save(); renderAll(); toast("Withdrawn"); } return; }
+    if (act === "approve" && q.kind === "task" && q.taskId && C.TASK_CHANGES.includes(q.change)) {
+      // About one task (2.18.6): approving does what it asks.
+      const t = C.openCopyOf(state, q.taskId) || state.tasks.find((x) => x.id === q.taskId);
+      const title = t ? t.title : "this task";
+      if (q.change === "remove" && !await ask(`Take “${title}” off for good?`, "It's removed for both of you. Points already earned stay.", "Take it off")) return;
+      if (q.change === "pause" && !await ask(`Pause “${title}” until ${fmtUseBy(C.toMillis(q.until + "T12:00"))}?`, "It comes back that day, and can't be ticked off before then.", "Pause it")) return;
+      const res = C.answerRequest(state, q.id, true, {}, ctx());
+      if (!res.ok) { await ask("Couldn't do that", res.errors[0].message, "OK", { alertOnly: true }); return; }
+      save(); renderAll();
+      if (q.change === "change") {
+        const open = C.openCopyOf(state, q.taskId);
+        if (open && !open.routineId && !C.editLock(state, open, Date.now())) { openTaskDialog(open); toast("Approved. Make the change ✏️"); }
+        else toast(open && open.routineId ? "Approved. Change it in the routine ✏️" : "Approved 💞");
+      } else toast(q.change === "remove" ? "Taken off 🗑️" : "Paused ⏸️");
+      syncSoon([q.by]);
+      return;
+    }
     if (act === "approve" && q.kind === "task") {
       // Turn the suggestion into a real task: the owner checks the details first.
       openTaskDialog(null, { fixed: true });

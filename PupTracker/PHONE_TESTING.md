@@ -364,6 +364,14 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zw. Asking about a task (2.18.6, both phones need it)
+- [ ] As the pup, 🙋 on a task → Pause it, Back on a day → Send: the task shows "🙋 Asked to pause it until …". On the
+      owner's phone the request says "⏸️ Pause “…” until …" with **Pause it**; approving moves the task to that day
+      ("Opens …") on both phones and it can't be ticked before.
+- [ ] "Take it off for good" → owner taps **Take it off** → gone on both phones. "Change it" (needs a few words) →
+      **Approve and edit** opens the task's editor. A routine step only offers "Change it".
+- [ ] An owner still on 2.18.5 sees the request as text and can answer it (nothing changes on its own then).
+
 ## 4zv. A pup's self-click price follows them (2.18.5)
 - [ ] On a phone that is the pup in one relationship (owner leads) and paired as equals with someone else: in the
       equals relationship "Click myself" is greyed out and says "As <owner>'s pup, you click yourself with <owner>…"
