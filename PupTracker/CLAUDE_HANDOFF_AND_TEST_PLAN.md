@@ -3098,3 +3098,31 @@ elsewhere doesn't limit; solo is limited too). It fails against the 2.18.4 core.
 equals with Sky): Sky's view shows "Click myself" greyed with the reason (tapping it only shows the reason); Alex's view
 "Click myself · 4 pts" worked, Alex points 10 → 6, nothing charged with Sky. Browser storage cleared afterwards. Not
 run on the emulators (they're paired only with each other as equals).
+
+## 89. v2.18.6 Asking about one task: pause until a day, change, take off for good (2026-12-11)
+**Asked:** let whoever does a task ask whoever sets it to take a task off permanently, adjust it, or pause it for a
+while, from Requests or straight from the task.
+**Rules (core.js):** a "task" request may carry `taskId`, `change` (TASK_CHANGES: remove / change / pause) and `until`
+("YYYY-MM-DD", pause only: after today, at most TASK_PAUSE_MAX_DAYS = 90 days, not after a repeating task's end).
+`sendRequest` checks the task is open (`openCopyOf`: the task, or its series' open copy once that one is done or
+missed), routine steps only "change", "change" needs words, one waiting request per task/series
+(`pendingTaskRequest`). Its `text` is written for people and older apps ("⏸️ Pause “Drink water” until Mar 4: why",
+"🗑️ Take “Walk” off for good: why", "✏️ Change “Tidy”: what"). `answerRequest` approve → `applyTaskChange` on the
+approver's phone (needs canManage): remove deletes every open copy of the series (points earned stay); pause moves the
+open copy's due to that day (same time; a repeating one's next occurrence on/after it via nextDue) and sets
+`notBefore` to that day's start, so it can't be ticked during the pause and nothing is missed; change does nothing by
+itself. A forged "approved" from the pup's phone changes no task (only the approver's own answer applies anything).
+validateRequestRecord/cleanRequest know the fields; mergeRequest keeps them when an older app's copy (which drops
+them) wins.
+**UI (app.js, index.html):** task rows for whoever can't manage tasks get a 🙋 task-action (or a "🙋 Asked to …" chip
+while one waits); the request dialog has `#request-task-row` (Which task? `requestableTasks()`: open tasks for me +
+today's routine steps), `#request-change` (steps: only change), `#request-until` (date, min tomorrow, max +90).
+Request cards: "Pause it" / "Take it off" / "Approve and edit" with a confirmation; "change" opens openTaskDialog on
+the open copy (a step: "Change it in the routine"). The pup's task footnote mentions 🙋.
+**Tests:** 2 new core tests (validation, wording, forged approval, pause moves + locks + syncs, remove, change, routine
+step; an older owner app's answer keeps the fields, backup round trip, a bad `change` refused). Node 139, JVM 177, lint 0.
+**Verified in a browser** (assets on 5317, made-up Nox = Alex's pup): 🙋 on "Drink water" → form preselected, paused to
+Mon Dec 14 with a reason → chip on the task; as Alex: "Pause it" → confirm → task due 2026-12-14T21:00, notBefore
+00:00, "Opens Mon"; "Approve and edit" opened the editor on "Evening walk"; Requests → task picker → Take it off →
+Alex confirmed → deleted; a routine step offered only "change". Storage cleared. Not run on the emulators (they're
+paired as equals, where both can edit tasks directly and the 🙋 button doesn't show).

@@ -23,6 +23,11 @@ server and no third-party service**.
 - **Owner and pup roles:** when two paired phones choose different roles (Owner/Pet, Dom/sub, Handler/Pup…):
   - the **owner** sets up tasks and rewards, sees the pup's day, points and check-ins on the home screen, answers requests, gives agreed consequences, and can deduct points within an allowance the pup agreed to;
   - the **pup** earns the points, completes tasks and sends **requests** (a reward, permission, attention, or a task change). The pup can always pause, call red, decline a consequence, withdraw agreement, or unlink.
+  - **Ask about a task (2.18.6):** 🙋 on any of the pup's open tasks (or Requests → A task or routine change → Which
+    task?) asks to **pause it until a day** (up to 90 days), **change it**, or **take it off for good**. Approving does
+    it on the owner's phone: a paused task moves to that day and can't be ticked before then (a repeating one's next copy
+    falls on or after it); taking it off deletes it (points earned stay); "change" opens the task's editor. Routine
+    steps can only be asked to change (they change with their routine). Older apps see the request as text.
   - On your own, you can do everything. Paired phones with the same role keep equal controls.
   - **Roles are locked while paired:** once the phones are owner and pup, neither phone can switch roles. The role picker is greyed out, and a backup or "Reset to demo data" can't change a role either. To change roles, unlink and pair again (pairing always needs both phones and a code). Unlinking, or a phone that isn't paired, goes back to "Just me".
 - **Clicker:**

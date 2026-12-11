@@ -776,6 +776,22 @@
         <select id="request-reward" aria-describedby="err-request"></select>
         <label class="check"><input type="checkbox" id="request-later"> 🎟️ Save it for later: it waits in Saved rewards until I use it</label>
       </div>
+      <div id="request-task-row" hidden>
+        <label for="request-task">Which task?</label>
+        <select id="request-task"></select>
+        <div id="request-change-row" hidden>
+          <label for="request-change">What should happen to it?</label>
+          <select id="request-change">
+            <option value="pause">⏸️ Pause it for a while</option>
+            <option value="change">✏️ Change it</option>
+            <option value="remove">🗑️ Take it off for good</option>
+          </select>
+          <div id="request-until-row">
+            <label for="request-until">Back on</label>
+            <input type="date" id="request-until">
+          </div>
+        </div>
+      </div>
       <label for="request-text" id="request-text-label">Your request</label>
       <textarea id="request-text" maxlength="200" aria-describedby="err-request"></textarea>
       <p class="field-error" id="err-request" role="alert"></p>

@@ -2969,3 +2969,87 @@ test("task messages: an older partner sends none (ours stay), they survive a bac
   bad.data.taskNotes = [{ ...bad.data.taskNotes[0], text: "x".repeat(500) }];
   assert.equal(C.validateSyncPayload(JSON.parse(JSON.stringify(bad))).ok, false, "too long");
 });
+
+test("requests about one task (2.18.6): pause until a day, take off for good, or change; only approving does it", () => {
+  const { owner, pup } = ownerPup();
+  owner.profile.name = "Alex"; C.touchMember(owner, at("2026-03-01T09:03"));
+  const water = C.addTask(owner, { title: "Drink water", due: "2026-03-01T20:00", points: 5, repeat: { freq: "daily" } }, O("2026-03-01T09:05")).task;
+  const walk = C.addTask(owner, task("Walk"), O("2026-03-01T09:05")).task;
+  syncBoth(owner, pup, at("2026-03-01T09:06"));
+  const ask = (input, when) => C.sendRequest(pup, { kind: "task", ...input }, P(when || "2026-03-01T10:00"));
+  // What can and can't be asked.
+  assert.match(ask({ taskId: water.id }).errors[0].message, /what should happen/);
+  assert.match(ask({ taskId: water.id, change: "pause", until: "2026-03-01" }).errors[0].message, /after today/);
+  assert.match(ask({ taskId: water.id, change: "pause", until: "2026-07-01" }).errors[0].message, /at most 90 days/);
+  assert.match(ask({ taskId: water.id, change: "pause", until: "nope" }).errors[0].message, /day it should come back/);
+  assert.match(ask({ taskId: walk.id, change: "change", text: "" }).errors[0].message, /what should change/);
+  assert.match(ask({ taskId: "t-nothing-here", change: "remove" }).errors[0].message, /done or gone/);
+  assert.equal(C.sendRequest(owner, { kind: "task", taskId: water.id, change: "remove" }, O("2026-03-01T10:00")).ok, false, "requests go from the pup");
+  // Pause the daily task until the 4th: the request says it in words too (older apps show only the text).
+  const p = ask({ taskId: water.id, change: "pause", until: "2026-03-04", text: "Away at my sister's" });
+  assert.ok(p.ok, JSON.stringify(p.errors));
+  assert.equal(p.request.text, "⏸️ Pause “Drink water” until Mar 4: Away at my sister's");
+  assert.deepEqual([p.request.taskId, p.request.change, p.request.until], [water.id, "pause", "2026-03-04"]);
+  assert.match(ask({ taskId: water.id, change: "remove" }).errors[0].message, /already a request about this task/);
+  // The pup's phone can't make it happen: only the owner's answer does.
+  assert.equal(C.answerRequest(pup, p.request.id, true, {}, P("2026-03-01T10:01")).ok, false);
+  syncBoth(owner, pup, at("2026-03-01T10:02"));
+  const forged = JSON.parse(JSON.stringify(pup));
+  forged.requests.find((q) => q.id === p.request.id).status = "approved";
+  forged.requests.find((q) => q.id === p.request.id).updatedAt = at("2026-03-01T10:03");
+  const before = JSON.stringify(owner.tasks);
+  syncBoth(owner, forged, at("2026-03-01T10:03"));
+  assert.equal(JSON.stringify(owner.tasks), before, "a forged approval changes no task");
+  owner.requests.find((q) => q.id === p.request.id).status = "pending"; // back to the real state for the rest
+  const okP = C.answerRequest(owner, p.request.id, true, { reply: "Have fun" }, O("2026-03-01T10:05"));
+  assert.ok(okP.ok, JSON.stringify(okP.errors));
+  const moved = owner.tasks.find((t) => t.id === water.id);
+  assert.equal(moved.due, "2026-03-04T20:00"); assert.equal(moved.notBefore, "2026-03-04T00:00");
+  syncBoth(owner, pup, at("2026-03-01T10:06"));
+  assert.equal(pup.tasks.find((t) => t.id === water.id).due, "2026-03-04T20:00", "the pup's phone gets the pause");
+  assert.equal(C.completeTask(pup, water.id, P("2026-03-02T12:00")).reason, "not-yet", "can't be done during the pause");
+  assert.equal(C.completeTask(pup, water.id, P("2026-03-04T12:00")).ok, true, "back on the day");
+  // Take the walk off for good: approving deletes it; declining would have left it.
+  const r = ask({ taskId: walk.id, change: "remove", text: "My knee" }, "2026-03-01T10:10");
+  assert.ok(r.ok); assert.equal(r.request.text, "🗑️ Take “Walk” off for good: My knee");
+  syncBoth(owner, pup, at("2026-03-01T10:11"));
+  assert.ok(C.answerRequest(owner, r.request.id, true, {}, O("2026-03-01T10:12")).ok);
+  syncBoth(owner, pup, at("2026-03-01T10:13"));
+  assert.equal(pup.tasks.find((t) => t.id === walk.id).deleted, true);
+  // A change is the owner's to make: approving leaves the task as it is (the app opens the editor).
+  const tidy = C.addTask(owner, task("Tidy"), O("2026-03-01T10:14")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:15"));
+  const c = ask({ taskId: tidy.id, change: "change", text: "Can it be 15 minutes?" }, "2026-03-01T10:16");
+  assert.equal(c.request.text, "✏️ Change “Tidy”: Can it be 15 minutes?");
+  syncBoth(owner, pup, at("2026-03-01T10:17"));
+  assert.ok(C.answerRequest(owner, c.request.id, true, {}, O("2026-03-01T10:18")).ok);
+  assert.equal(owner.tasks.find((t) => t.id === tidy.id).deleted, false);
+  // Routine steps: only "change".
+  C.saveRoutine(owner, null, ROUTINE(), O("2026-03-01T07:00"));
+  syncBoth(owner, pup, at("2026-03-01T10:20"));
+  const step = pup.tasks.find((t) => t.routineId && !t.deleted);
+  assert.ok(step, "the routine made its steps"); assert.match(ask({ taskId: step.id, change: "pause", until: "2026-03-03" }, "2026-03-01T10:21").errors[0].message, /change with their routine/);
+});
+
+test("requests about one task survive an older owner app, a backup, and refuse bad fields", () => {
+  const { owner, pup } = ownerPup();
+  const t = C.addTask(owner, task("Stretch"), O("2026-03-01T09:05")).task;
+  syncBoth(owner, pup, at("2026-03-01T09:06"));
+  const q = C.sendRequest(pup, { kind: "task", taskId: t.id, change: "pause", until: "2026-03-05" }, P("2026-03-01T10:00")).request;
+  // An older owner app keeps only the fields it knows, and answers.
+  const old = JSON.parse(JSON.stringify(C.syncPayload(pup, at("2026-03-01T10:01"))));
+  const oq = old.data.requests.find((x) => x.id === q.id);
+  delete oq.taskId; delete oq.change; delete oq.until;
+  Object.assign(oq, { status: "approved", updatedAt: at("2026-03-01T10:05"), updatedBy: "d-a" });
+  const v = C.validateSyncPayload(old);
+  assert.ok(v.ok);
+  C.applyMerge(pup, C.mergeShared(pup, v.data), at("2026-03-01T10:06"));
+  const mine = pup.requests.find((x) => x.id === q.id);
+  assert.equal(mine.status, "approved"); assert.equal(mine.taskId, t.id); assert.equal(mine.until, "2026-03-05");
+  // Backups keep them; bad ones are refused.
+  const back = JSON.parse(JSON.stringify(C.serializeBackup(pup, 1)));
+  assert.ok(C.parseBackup(JSON.stringify(back), P("2026-03-01T10:07")).ok);
+  assert.equal(back.data.requests.find((x) => x.id === q.id).change, "pause");
+  back.data.requests.find((x) => x.id === q.id).change = "explode";
+  assert.equal(C.parseBackup(JSON.stringify(back), P("2026-03-01T10:07")).ok, false);
+});

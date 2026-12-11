@@ -97,6 +97,9 @@
   const NEWER_KINDS = ["location"];
   // What a pup can ask the owner for. The owner approves or declines each request.
   const REQUEST_KINDS = ["reward", "permission", "task", "attention"];
+  // 2.18.6: a "task" request may be about one task: take it off for good, change it, or pause it until a date.
+  const TASK_CHANGES = ["remove", "change", "pause"];
+  const TASK_PAUSE_MAX_DAYS = 90;
   const REQUEST_STATUS = ["pending", "approved", "declined", "withdrawn"];
   // pending -> accepted -> done; the receiver may decline at any point; the giver may let it go.
   const CONSEQUENCE_STATUS = ["pending", "accepted", "declined", "done", "cancelled"];
@@ -3477,6 +3480,39 @@
     return q.kind === "reward" ? q.title : q.text || (q.kind === "attention" ? "Some attention" : q.kind);
   }
 
+  /** "Dec 18" for a "YYYY-MM-DD" date (the words travel in the request's text, for older apps and notifications). */
+  function shortDate(key) {
+    const d = parseDateKey(key);
+    return d ? `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.m - 1]} ${d.d}` : key;
+  }
+
+  /** What a request about one task says (2.18.6): the change, the task and why. Older apps show just this text. */
+  function taskChangeText(change, title, until, why) {
+    const head = change === "remove" ? `🗑️ Take “${title}” off for good`
+      : change === "pause" ? `⏸️ Pause “${title}” until ${shortDate(until)}` : `✏️ Change “${title}”`;
+    return cleanText(why ? `${head}: ${why}` : head, LIMITS.requestText);
+  }
+
+  /**
+   * The copy of a task a request about it means now (2.18.6): the task itself while it's open, or the open copy of its
+   * series once that one was done or missed. null when nothing of it is open.
+   */
+  function openCopyOf(state, taskId, folded) {
+    const f = folded || foldLedger(state.ledger);
+    const open = (t) => t && !t.deleted && !f.done.has(t.id) && !f.failed.has(t.id);
+    const t = state.tasks.find((x) => x.id === taskId);
+    if (open(t)) return t;
+    if (!t || !t.seriesId) return null;
+    return state.tasks.filter((x) => x.seriesId === t.seriesId && open(x)).sort((a, b) => (toMillis(a.due) || 0) - (toMillis(b.due) || 0))[0] || null;
+  }
+
+  /** The request about this task still waiting (2.18.6), or null. */
+  function pendingTaskRequest(state, taskId) {
+    const t = state.tasks.find((x) => x.id === taskId);
+    return (state.requests || []).find((q) => !q.deleted && q.status === "pending" && q.taskId
+      && (q.taskId === taskId || (t && t.seriesId && (state.tasks.find((x) => x.id === q.taskId) || {}).seriesId === t.seriesId))) || null;
+  }
+
   function sendRequest(state, input, ctx) {
     const i = input || {};
     const no = (field, message) => ({ ok: false, errors: [{ field, message }] });
@@ -3484,8 +3520,28 @@
     const r = roles(state);
     if (r.mode === "owner-pup" && r.owner === ctx.by) return no("_", "Requests go from the pup to the owner.");
     if (!REQUEST_KINDS.includes(i.kind)) return no("kind", "Choose what you're asking for.");
-    const text = cleanText(i.text, LIMITS.requestText);
-    let rewardId = "", title = "", cost = 0;
+    let text = cleanText(i.text, LIMITS.requestText);
+    let rewardId = "", title = "", cost = 0, about = null;
+    if (i.kind === "task" && i.taskId) { // about one task (2.18.6)
+      const folded = foldLedger(state.ledger);
+      const t = openCopyOf(state, i.taskId, folded);
+      if (!t) return no("taskId", "That task is already done or gone.");
+      if (!TASK_CHANGES.includes(i.change)) return no("change", "Choose what should happen to it.");
+      if (t.routineId && i.change !== "change") return no("change", "Routine steps change with their routine: ask to change it.");
+      let until = "";
+      if (i.change === "pause") {
+        const today = dateKey(new Date(ctx.now)), last = dateKey(new Date(ctx.now + TASK_PAUSE_MAX_DAYS * 86400000));
+        if (typeof i.until !== "string" || !parseDateKey(i.until)) return no("until", "Choose the day it should come back.");
+        if (i.until <= today) return no("until", "Choose a day after today.");
+        if (i.until > last) return no("until", `Pause it for at most ${TASK_PAUSE_MAX_DAYS} days.`);
+        if (t.repeat && t.repeat.until && i.until > t.repeat.until) return no("until", "That's after this task stops repeating. Ask to take it off instead.");
+        until = i.until;
+      }
+      if (i.change === "change" && !text) return no("text", "Say what should change.");
+      if (pendingTaskRequest(state, t.id)) return no("_", "There's already a request about this task. Wait for the answer, or withdraw it first.");
+      about = { taskId: t.id, change: i.change, ...(until ? { until } : {}) };
+      text = taskChangeText(i.change, t.title, until, cleanText(i.text, LIMITS.requestText));
+    }
     if (i.kind === "reward") {
       const rw = state.rewards.find((x) => x.id === i.rewardId && !x.deleted);
       if (!rw) return no("rewardId", "Choose a reward.");
@@ -3498,6 +3554,7 @@
     const q = {
       id: newId("rq"), at: ctx.now, by: ctx.by, to: state.partner.deviceId, kind: i.kind, text, rewardId, title, cost,
       ...(i.kind === "reward" && i.later ? { later: true } : {}),
+      ...(about || {}),
       status: "pending", reply: "", updatedAt: ctx.now, updatedBy: ctx.by, deleted: false
     };
     state.requests.push(q);
@@ -3506,10 +3563,47 @@
     return { ok: true, request: q };
   }
 
+  /**
+   * Approving a request about one task (2.18.6) does what it asked, on the approver's phone: "remove" deletes the task
+   * (every open copy of a repeating one; points already earned stay), "pause" moves it to the day it comes back and
+   * locks it until then (a repeating task's next copy falls on or after that day), "change" leaves the editing to the
+   * approver. Returns "" or why it can't.
+   */
+  function applyTaskChange(state, q, ctx) {
+    if (!canManage(state, ctx.by)) return "Only the one who sets the tasks can do that.";
+    const folded = foldLedger(state.ledger);
+    const t = openCopyOf(state, q.taskId, folded);
+    if (q.change === "remove") {
+      if (!t) return "";
+      const series = t.seriesId ? state.tasks.filter((x) => x.seriesId === t.seriesId && !x.deleted && !folded.done.has(x.id) && !folded.failed.has(x.id)) : [t];
+      for (const x of series) deleteTask(state, x.id, ctx);
+      return "";
+    }
+    if (q.change !== "pause") return "";
+    if (!t) return "That task is already done or gone.";
+    const from = toMillis(`${q.until}T00:00`);
+    if (!Number.isFinite(from) || from <= ctx.now) return ""; // the pause would already be over
+    const time = (t.due || "").slice(11, 16) || "09:00";
+    let due = t.due;
+    if (!(toMillis(t.due) >= from)) {
+      due = t.repeat && t.repeat.freq !== "none" ? (nextDue(t, from - 1) || `${q.until}T${time}`) : `${q.until}T${time}`;
+    }
+    const nb = `${q.until}T00:00`;
+    t.due = due;
+    if (!t.notBefore || toMillis(t.notBefore) < from) t.notBefore = nb;
+    t.dueSetAt = ctx.now; t.updatedAt = nextStamp(t.updatedAt, ctx.now); t.updatedBy = ctx.by;
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "task-edited", ref: t.id, text: `${t.title}: paused until ${shortDate(q.until)}` });
+    return "";
+  }
+
   /** The person asked approves or declines. Approving a reward request spends the pup's points. */
   function answerRequest(state, id, approve, input, ctx) {
     const q = (state.requests || []).find((x) => x.id === id && !x.deleted);
     if (!q || q.to !== ctx.by || q.status !== "pending") return { ok: false, errors: [{ field: "_", message: "This request has already been answered." }] };
+    if (approve && q.kind === "task" && q.taskId && TASK_CHANGES.includes(q.change)) {
+      const why = applyTaskChange(state, q, ctx);
+      if (why) return { ok: false, errors: [{ field: "_", message: why }] };
+    }
     let ticket = null;
     if (approve && q.kind === "reward") {
       const earner = earnerFor(state, q.by);
@@ -3814,6 +3908,9 @@
     if (typeof q.rewardId !== "string" || (q.rewardId && !ID_RE.test(q.rewardId))) fail(errors, `${path}.rewardId`, "invalid");
     if (!Number.isInteger(q.cost) || q.cost < 0 || q.cost > LIMITS.rewardCostMax) fail(errors, `${path}.cost`, "invalid");
     if (q.later !== undefined && typeof q.later !== "boolean") fail(errors, `${path}.later`, "invalid");
+    if (q.taskId !== undefined && (typeof q.taskId !== "string" || !ID_RE.test(q.taskId))) fail(errors, `${path}.taskId`, "invalid");
+    if (q.change !== undefined && !TASK_CHANGES.includes(q.change)) fail(errors, `${path}.change`, "unsupported value");
+    if (q.until !== undefined && (typeof q.until !== "string" || !parseDateKey(q.until))) fail(errors, `${path}.until`, "invalid");
   }
 
   function cleanRequest(q) {
@@ -3821,7 +3918,8 @@
       id: q.id, at: q.at, by: q.by, to: q.to, kind: q.kind, text: cleanText(q.text, LIMITS.requestText),
       rewardId: q.rewardId, title: cleanText(q.title, LIMITS.rewardTitle), cost: q.cost, status: q.status,
       reply: cleanText(q.reply, LIMITS.requestText), updatedAt: q.updatedAt, updatedBy: String(q.updatedBy || q.by), deleted: q.deleted,
-      ...(q.later ? { later: true } : {})
+      ...(q.later ? { later: true } : {}),
+      ...(q.taskId && q.change ? { taskId: q.taskId, change: q.change, ...(q.until ? { until: q.until } : {}) } : {})
     };
   }
 
@@ -4343,9 +4441,10 @@
    */
   function mergeRequest(a, b) {
     const answered = (x) => x.status === "approved" || x.status === "declined";
-    if (a.status === "withdrawn" && answered(b)) return b;
-    if (b.status === "withdrawn" && answered(a)) return a;
-    return newer(a, b);
+    const w = a.status === "withdrawn" && answered(b) ? b : b.status === "withdrawn" && answered(a) ? a : newer(a, b);
+    // Which task it's about never changes (2.18.6); an older app answering it drops those fields, so keep them.
+    const about = a.taskId ? a : b.taskId ? b : null;
+    return about && !w.taskId ? { ...w, taskId: about.taskId, change: about.change, ...(about.until ? { until: about.until } : {}) } : w;
   }
 
   /** A ticket only changes in its holder's hands (2.14): a change made by anyone else never wins. Its facts never change. */
@@ -4497,7 +4596,7 @@
     PROOF_KEEP_MS, needsProof, normalizeProof, proofLabel, proofReviewer, canReviewProof, latestSubmission, pendingSubmission, handedInOnTime,
     canHandIn, canSkipProof, submitProof, reviewProof, withdrawProof, proofToReview, proofKeepIds, proofMediaIds, settleHandIns,
     COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,
-    canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel,
+    canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel, pendingTaskRequest, openCopyOf, TASK_CHANGES,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
     defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, seriesOpensAt, routineStartFrom, alignToRepeat, dueSetAt, setOutLate,
     createState, defaultSettings, defaultProfile, touchMember,
