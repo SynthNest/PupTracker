@@ -2902,3 +2902,15 @@ after the fix Edit shows and opens with the lock filled in; changed to 11:30 PM 
 toast "Task updated · 🔒 opens at 11:30 PM". Routine with Starts tomorrow: only tomorrow's step made, card "🗓️ Starts
 tomorrow.", toast "Routine added 🌅 · starts tomorrow". Test task and routine removed afterwards. Not run: two-phone
 sync of the lock (covered by Node), the widget's "Not yet" toast (existing path).
+
+## 80. v2.16.1 Updates: relay first, GitHub as fallback; spacing (2026-12-10)
+**Asked:** no need for an "Also look on GitHub" box: ask the relay, and GitHub only if no relay is available. Some
+cards/buttons touched.
+**Done:** `Updater.check` asks every relay, then GitHub only when `best == null` (no relay reached, none set up, or
+relays that hand out no app updates). The `github` pref, `useGithub`/`setGithub`, the bridge `updateSetGithub`, the
+`#update-github` box and the state's `github` field were removed; `download` still tries where it was found first,
+then the relays, then GitHub. CSS: `#ticket-panel{margin-bottom:14px}` (Saved rewards touched the first reward card),
+`#diary-toggle{margin-top:10px}` (touched "Set up or test a relay computer").
+**Emulator (API 33, Pup):** no box; Check with the real relay set → manifest `from` = the relay; relay set to an unused
+port → `from` = "github", "That's the newest one". Relay setting put back. Screenshots: both gaps there.
+**Tests:** JVM 163, Node 132, lint 0.

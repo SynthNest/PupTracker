@@ -5080,7 +5080,6 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     inst.hidden = !l;
     if (l) inst.textContent = `Install ${l.versionName}`;
     inst.disabled = $("#update-check").disabled = !!info.busy;
-    $("#update-github").checked = info.github !== false;
   }
   /** About once a day, on opening the app: ask the relay. */
   function autoCheckUpdates() {
@@ -5343,7 +5342,6 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
   sayIfUpdated();
   renderUpdates();
   setTimeout(autoCheckUpdates, 4000);
-  $("#update-github").addEventListener("change", (e) => { callNative("updateSetGithub", e.target.checked); });
   $("#update-check").addEventListener("click", () => { updateManual = true; updateMsg = "Checking…"; renderUpdates(); callNative("updateCheck"); });
   $("#update-install").addEventListener("click", startInstall);
   // Things that change with the clock alone: today's counts, letters becoming ready to open, a review falling due.

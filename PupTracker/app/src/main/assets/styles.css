@@ -597,6 +597,8 @@ button.status-pill.paused{color:var(--gold)}
 
 /* Saved rewards (2.14): tickets waiting to be used */
 .ticket-list{display:grid;gap:10px}
+#ticket-panel{margin-bottom:14px} /* a gap before the reward cards (2.16.1) */
+#diary-toggle{margin-top:10px}  /* not touching "Set up or test a relay computer" */
 .ticket{display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:start;border:1px dashed #b98ad8;border-radius:14px;padding:12px;background:linear-gradient(135deg,#2c1f38,#241a2d)}
 .ticket.gift{border-color:#f3a6c8}
 .ticket-emoji{font-size:28px;line-height:1}
