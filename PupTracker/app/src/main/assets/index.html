@@ -677,6 +677,18 @@
     </form>
   </dialog>
 
+  <!-- A message on a done task (2.18.3) -->
+  <dialog id="tasknote-dialog" aria-labelledby="tasknote-title">
+    <form method="dialog" id="tasknote-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">LEAVE A MESSAGE</p><h2 id="tasknote-title">Task</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <label for="tasknote-text">Message</label>
+      <textarea id="tasknote-text" maxlength="200" placeholder="e.g. All done, that was a hard one! Or: Good pup 💜" aria-describedby="err-tasknote"></textarea>
+      <p class="muted tiny">It stays on the task for both of you to read. You can change or remove it later.</p>
+      <p class="field-error" id="err-tasknote" role="alert"></p>
+      <div class="dialog-actions"><button type="button" class="secondary" id="tasknote-remove" hidden>Remove</button><span class="spacer"></span><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary">Save</button></div>
+    </form>
+  </dialog>
+
   <!-- Full-size proof photo -->
   <dialog id="photo-viewer" class="photo-viewer" aria-label="Photo">
     <button type="button" class="icon-button" data-close aria-label="Close">✕</button>

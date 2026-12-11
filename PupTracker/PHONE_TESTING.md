@@ -364,6 +364,13 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zt. A message on any done task (2.18.3, both phones need it)
+- [ ] Tick an ordinary task: the "Good job" toast has "💬 Add a message"; tapping it opens the message box. Save: the
+      message shows under the done task ("💬 You: …") and on the partner's phone with your name.
+- [ ] The partner taps 💬 on the same done task and adds theirs: both show on both phones. Change and Remove work.
+- [ ] The same with a routine step.
+- [ ] A partner still on 2.18.2 keeps syncing (they just don't see the messages).
+
 ## 4zs. Messages on tasks (2.18.2)
 - [ ] Hand in a proof task with a message: the task shows "💬 You: “…”" while it waits; the partner sees it with your name.
 - [ ] Approve it with a message: the completed task shows both lines ("💬 …" and "✅ …") on both phones, also for a

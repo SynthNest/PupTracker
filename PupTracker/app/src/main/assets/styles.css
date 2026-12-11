@@ -134,6 +134,10 @@ button:disabled{opacity:.55;cursor:default}
 .task-note{margin:0;font-size:13px;line-height:1.4;color:var(--ink);padding:4px 0 4px 9px;border-left:2px solid var(--line);overflow-wrap:anywhere}
 .task-note b{font-weight:600;color:var(--muted)}
 .task-note.reply{border-left-color:var(--accent)}
+.task-note.mine{border-left-color:var(--accent-text)}
+/* A toast with a button (2.18.3): tappable only while it shows */
+#toast.show.act{pointer-events:auto}
+.toast-act{margin-left:10px;border:0;border-radius:99px;padding:5px 11px;font:inherit;font-size:13px;font-weight:750;background:var(--accent-ink);color:var(--accent);cursor:pointer}
 .chip-soft{display:inline-block;white-space:nowrap;font-size:10px;padding:1px 6px;border-radius:99px;background:var(--soft);color:var(--ink-soft)}
 .points{font-size:12px;color:var(--gold);white-space:nowrap}
 .task-actions{display:flex;gap:6px;align-items:center}
