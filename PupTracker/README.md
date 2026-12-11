@@ -87,6 +87,12 @@ server and no third-party service**.
   so the newest change wins on both phones even if one phone's clock is slow or was set ahead. This covers editing or
   removing tasks and rewards, your name/role/pause, and ticking a task again after undoing it. (Most other things
   already worked this way; points never depended on clocks.)
+- **Start days and "can't be done before" (2.16.0):** a routine's form has **Starts**: pick a later day (say tomorrow,
+  when today's was already done) and nothing shows or counts before it; the routine card says "🗓️ Starts tomorrow".
+  A task's form has **🔒 Can't be done before a set time**: until then the task shows 🔒 "Opens tomorrow" (or "Opens
+  at 6:00 PM") and can't be ticked off, handed in or done from a widget, on either phone; the owner can still edit it.
+  On a repeating task only the first copy waits. The owner's phone also ignores a tick dated before that time coming
+  from the pup's phone.
 - **Less battery for staying in sync (2.15.0):** the phone remembers, for each network it has been on (home Wi-Fi,
   mobile data, ...), how far apart the relay may ping it there and which way reaches the relay, so moving between
   networks or Live notifications starting again no longer starts over with short pings for two hours. A relay that

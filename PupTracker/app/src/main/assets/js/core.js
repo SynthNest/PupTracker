@@ -662,7 +662,14 @@
     if (strict && rawProof !== undefined && rawProof !== null && (!isObj(rawProof) || !Number.isInteger(rawProof.photos) || rawProof.photos < 0 || rawProof.photos > LIMITS.proofPhotosMax || typeof rawProof.voice !== "boolean")) {
       errors.push({ field: "proof", message: "Proof settings are not valid." });
     }
-    return { ok: errors.length === 0, errors, value: { title, due, points, note, repeat, proof } };
+    // Can't be done before (2.16.0): a local date and time; empty or missing means any time.
+    const rawNb = input && input.notBefore;
+    const notBefore = typeof rawNb === "string" && rawNb ? rawNb : "";
+    if (rawNb !== undefined && rawNb !== null && rawNb !== "" && (typeof rawNb !== "string" || !parseLocal(rawNb))) errors.push({ field: "notBefore", message: "Choose a valid date and time." });
+    else if (!strict && notBefore && parseLocal(due) && toMillis(notBefore) > toMillis(due)) {
+      errors.push({ field: "notBefore", message: "It has to open before it's due." });
+    }
+    return { ok: errors.length === 0, errors, value: { title, due, points, note, repeat, proof, ...(notBefore ? { notBefore } : {}) } };
   }
 
   /** What a task needs handed in before it counts: { photos: how many, voice: a recording }, or null. */
@@ -727,6 +734,7 @@
     if (!startChanged && task.repeat && task.repeat.start && !(input.repeat && input.repeat.start)) v.value.repeat.start = task.repeat.start;
     const moved = v.value.due !== task.due;
     if (moved) v.value.due = firstDueFrom(v.value, ctx.now);
+    if (!v.value.notBefore) delete task.notBefore; // the lock was taken off
     Object.assign(task, v.value, { updatedAt: nextStamp(task.updatedAt, ctx.now), updatedBy: ctx.by }, moved ? { dueSetAt: ctx.now } : {});
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-edited", ref: task.id, text: task.title });
     return { ok: true, task };
@@ -740,7 +748,7 @@
     if (!task) return "";
     const f = folded || foldLedger(state.ledger);
     if (f.done.has(task.id)) return "done";
-    return opensAt(state, task, f) > now ? "not-yet" : "";
+    return seriesOpensAt(state, task, f) > now ? "not-yet" : ""; // a "can't be done before" can still be edited (2.16.0)
   }
 
   /** Soft delete (a tombstone is needed for sync). Points already earned stay earned. */
@@ -778,11 +786,21 @@
   }
 
   /**
+   * When a task can be done: the later of its "can't be done before" (2.16.0, set by whoever made it) and, for the
+   * next copy of a repeating task, seriesOpensAt. 0 = any time. folded: foldLedger(ledger), optional.
+   */
+  function opensAt(state, task, folded) {
+    if (!task) return 0;
+    const nb = task.notBefore ? toMillis(task.notBefore) : 0;
+    return Math.max(seriesOpensAt(state, task, folded), Number.isFinite(nb) ? nb : 0);
+  }
+
+  /**
    * When a repeating task's next copy can be done (2.10.1): from the day after the one before it was due (or done,
    * if later), and never later than the start of its own day. Finishing today's daily task doesn't let tomorrow's be
    * ticked straight away. 0 = any time (a one-off task, or the first of a series). folded: foldLedger(ledger), optional.
    */
-  function opensAt(state, task, folded) {
+  function seriesOpensAt(state, task, folded) {
     if (!task) return 0;
     const due = toMillis(task.due);
     if (!Number.isFinite(due)) return 0;
@@ -807,7 +825,7 @@
   function addNextOccurrence(state, task, ctx) {
     const nd = nextDue(task, ctx.now);
     if (!nd || state.tasks.some((t) => !t.deleted && t.seriesId === task.seriesId && t.due === nd)) return null;
-    const { yellow, yellowAt, ...base } = task; // a decision after a yellow was about this copy only
+    const { yellow, yellowAt, notBefore, ...base } = task; // a decision after a yellow, and a "can't be done before", were about this copy only
     const next = { ...base, id: newId("t"), due: nd, repeat: { ...task.repeat, days: (task.repeat.days || []).slice() }, dueSetAt: ctx.now, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
     state.tasks.push(next);
     return next;
@@ -1198,6 +1216,8 @@
       steps.push({ id, title: t, points, proof: normalizeProof(st.proof) });
     });
     if (strict && typeof i.active !== "boolean") errors.push({ field: "active", message: "must be true/false" });
+    // The day it starts (2.16.0), only when given: a routine's start is kept on the record itself.
+    if (!strict && i.start !== undefined && i.start !== null && i.start !== "" && !parseDateKey(String(i.start))) errors.push({ field: "start", message: "Choose a valid start date." });
     return { ok: errors.length === 0, errors, value: { title, emoji, days, by, bonus, steps, active: i.active !== false } };
   }
 
@@ -1217,9 +1237,24 @@
       state.routines.push(r);
     }
     Object.assign(r, v.value, { updatedAt: Math.max(ctx.now, (r.updatedAt || 0) + 1), updatedBy: ctx.by });
+    const start = routineStartFrom(input && input.start, r.start, ctx.now);
+    if (start) r.start = start;
     addActivity(state, { at: ctx.now, by: ctx.by, type: id ? "routine-edited" : "routine-added", ref: r.id, text: r.title });
     syncRoutineTasks(state, ctx);
     return { ok: true, routine: r };
+  }
+
+  /**
+   * The start day asked for (2.16.0): never before today (days gone by can't be started any more) unless it's the
+   * routine's own start, unchanged, and at most a year ahead. "" = keep what it has.
+   */
+  function routineStartFrom(asked, current, now) {
+    const key = typeof asked === "string" && parseDateKey(asked) ? asked : "";
+    if (!key || key === current) return "";
+    const n = new Date(now), today = dateKey(n), max = dateKey(new Date(n.getFullYear() + 1, n.getMonth(), n.getDate()));
+    if (current && current <= today && key <= today) return ""; // it has started: it stays as it is (and keeps its streak)
+    if (key < today) return today; // it hadn't started yet: from today
+    return key > max ? max : key;
   }
 
   function deleteRoutine(state, id, ctx) {
@@ -1397,13 +1432,14 @@
       const steps = state.tasks.filter((t) => !t.deleted && t.routineId === r.id && String(t.due).startsWith(todayKey))
         .sort((a, b) => r.steps.findIndex((s) => t2s(a) === s.id) - r.steps.findIndex((s) => t2s(b) === s.id));
       const today = routineScheduled(r, todayKey);
-      // Made or changed after today's time (2.13.3): the day it starts, as YYYY-MM-DD.
+      // Set to start on a later day (2.16.0), or made or changed after today's time (2.13.3): the day it starts.
+      const later = r.active && r.start > todayKey;
       let startsOn = "";
-      if (today && !steps.length && toMillis(`${todayKey}T${r.by}`) <= (r.updatedAt || 0)) {
-        const n = new Date(now);
-        for (let i = 1; i <= 7 && !startsOn; i++) { const k = dateKey(new Date(n.getFullYear(), n.getMonth(), n.getDate() + i)); if (routineScheduled(r, k)) startsOn = k; }
+      if (later || (today && !steps.length && toMillis(`${todayKey}T${r.by}`) <= (r.updatedAt || 0))) {
+        const n = new Date(now), upTo = later ? 380 : 7;
+        for (let i = 1; i <= upTo && !startsOn; i++) { const k = dateKey(new Date(n.getFullYear(), n.getMonth(), n.getDate() + i)); if (routineScheduled(r, k)) startsOn = k; }
       }
-      return { routine: r, today, startsOn, steps, done: steps.filter((t) => folded.done.has(t.id)).length, streak: routineStreak(state, r, now), folded };
+      return { routine: r, today, later, startsOn, steps, done: steps.filter((t) => folded.done.has(t.id)).length, streak: routineStreak(state, r, now), folded };
     }).sort((a, b) => a.routine.by.localeCompare(b.routine.by) || a.routine.createdAt - b.routine.createdAt);
   }
   /** The step id a routine task was made from (the last part of its id). */
@@ -4196,8 +4232,13 @@
     const ok = (e) => {
       if (e.by !== pup || e.at < side.since) return true;
       if (e.type === "forgive") return false;
-      // A completion is worth what the task is worth here, and only for a task this phone knows.
-      if (e.type === "complete") return taskById.has(e.taskId);
+      // A completion is worth what the task is worth here, and only for a task this phone knows, ticked once it was
+      // open (2.16.0: not before its "can't be done before").
+      if (e.type === "complete") {
+        const t = taskById.get(e.taskId);
+        const nb = t && t.notBefore ? toMillis(t.notBefore) : 0;
+        return !!t && !(Number.isFinite(nb) && e.at < nb);
+      }
       if (e.type !== "adjust" || !(e.points > 0)) return true;
       let m = /^l-rb-(.+)-\d{8}-(\d+)$/.exec(e.id);
       if (m) {
@@ -4373,7 +4414,7 @@
     COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,
     canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
-    defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, alignToRepeat, dueSetAt, setOutLate,
+    defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, seriesOpensAt, routineStartFrom, alignToRepeat, dueSetAt, setOutLate,
     createState, defaultSettings, defaultProfile, touchMember,
     foldLedger, isDone, visibleTasks,
     validateTaskInput, addTask, updateTask, deleteTask, completeTask, reopenTask,

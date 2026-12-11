@@ -961,12 +961,14 @@
     });
   }
 
-  /** "tomorrow", "Sat" or "Dec 12" for when a task opens. */
+  /** "at 6:00 PM" (today), "tomorrow", "Sat at 9:00 AM" or "Dec 12" for when a task opens (a time unless midnight). */
   function opensLabel(ms) {
     const d = new Date(ms), now = new Date(), tm = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-    if (d.toDateString() === tm.toDateString()) return "tomorrow";
-    if (ms - now.getTime() < 6 * 86400000) return d.toLocaleDateString([], { weekday: "short" });
-    return d.toLocaleDateString([], { month: "short", day: "numeric" });
+    const at = d.getHours() || d.getMinutes() ? ` at ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : "";
+    if (d.toDateString() === now.toDateString()) return at ? at.trim() : "today";
+    if (d.toDateString() === tm.toDateString()) return "tomorrow" + at;
+    if (ms - now.getTime() < 6 * 86400000) return d.toLocaleDateString([], { weekday: "short" }) + at;
+    return d.toLocaleDateString([], { month: "short", day: "numeric" }) + at;
   }
 
   function taskRow(t, done) {
@@ -1028,7 +1030,7 @@
       <span class="points">+${t.points} pts</span>
       ${(canManage() && !step) || proofActions ? `<div class="task-actions">
         ${proofActions}
-        ${canManage() && !step ? `${done || notYet ? "" : `<button class="task-action" data-edit="${esc(t.id)}" aria-label="Edit ${esc(t.title)}">Edit</button>`}
+        ${canManage() && !step ? `${done || C.editLock(state, t, Date.now()) ? "" : `<button class="task-action" data-edit="${esc(t.id)}" aria-label="Edit ${esc(t.title)}">Edit</button>`}
         <button class="task-action delete" data-delete="${esc(t.id)}" aria-label="Delete ${esc(t.title)}">×</button>` : ""}
       </div>` : ""}
     </article>`);
@@ -1592,6 +1594,9 @@
     $("#task-until").value = rule.until || "";
     $$("#weekday-picker input").forEach((cb) => { cb.checked = (rule.days || []).includes(Number(cb.value)); });
     $("#task-note").value = task ? task.note : "";
+    $("#task-lock-toggle").checked = !!(task && task.notBefore);
+    $("#task-not-before").value = task && task.notBefore ? task.notBefore : "";
+    syncTaskLock();
     $("#task-proof-photos").value = String(task && task.proof ? task.proof.photos : 0);
     $("#task-proof-voice").checked = !!(task && task.proof && task.proof.voice);
     taskProofHint();
@@ -1610,6 +1615,17 @@
 
   $("#add-task-open").addEventListener("click", () => openTaskDialog(null));
 
+  /** "Can't be done before" (2.16.0): shown when ticked; starts at the beginning of the due day when that's still ahead. */
+  function syncTaskLock() {
+    const on = $("#task-lock-toggle").checked;
+    $("#task-lock-box").hidden = !on;
+    if (on && !$("#task-not-before").value) {
+      const due = $("#task-due").value, day = C.parseLocal(due) ? `${due.slice(0, 10)}T00:00` : "";
+      if (day && C.toMillis(day) > Date.now()) $("#task-not-before").value = day;
+    }
+  }
+  $("#task-lock-toggle").addEventListener("change", () => { syncTaskLock(); if ($("#task-lock-toggle").checked && !$("#task-not-before").value) $("#task-not-before").focus(); });
+
   $("#task-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const form = e.currentTarget; clearErrors(form);
@@ -1621,14 +1637,17 @@
       until: $("#task-until").value || ""
     };
     const proof = { photos: Number($("#task-proof-photos").value) || 0, voice: $("#task-proof-voice").checked };
-    const input = { title: $("#task-title").value, due: $("#task-due").value, points: $("#task-points").value, note: $("#task-note").value, repeat, proof };
+    const notBefore = $("#task-lock-toggle").checked ? $("#task-not-before").value : "";
+    if ($("#task-lock-toggle").checked && !notBefore) { $("#err-not-before").textContent = "Choose when it opens, or untick the lock."; $("#task-not-before").focus(); return; }
+    const input = { title: $("#task-title").value, due: $("#task-due").value, points: $("#task-points").value, note: $("#task-note").value, repeat, proof, notBefore };
     const res = editingTaskId ? C.updateTask(state, editingTaskId, input, ctx()) : C.addTask(state, input, ctx());
     if (!res.ok) {
-      showErrors(res.errors, { title: ["#task-title", "#err-title"], due: ["#task-due", "#err-due"], until: ["#task-until", "#err-until"], repeat: ["#task-repeat", "#err-until"], _: ["#task-title", "#err-title"] });
+      showErrors(res.errors, { title: ["#task-title", "#err-title"], due: ["#task-due", "#err-due"], until: ["#task-until", "#err-until"], repeat: ["#task-repeat", "#err-until"], notBefore: ["#task-not-before", "#err-not-before"], _: ["#task-title", "#err-title"] });
       return;
     }
     if (!editingTaskId && taskFromRequestId) { C.answerRequest(state, taskFromRequestId, true, {}, ctx()); }
-    const moved = res.task && res.task.due !== input.due ? ` · first one ${fmtDue(res.task.due)}` : "";
+    const opensLater = res.task && res.task.notBefore && C.toMillis(res.task.notBefore) > Date.now() ? ` · 🔒 opens ${opensLabel(C.toMillis(res.task.notBefore))}` : "";
+    const moved = (res.task && res.task.due !== input.due ? ` · first one ${fmtDue(res.task.due)}` : "") + opensLater;
     toast((editingTaskId ? "Task updated" : taskFromRequestId ? "Added from the request 🐾" : "New task added 🐾") + moved);
     editingTaskId = null; taskFromRequestId = null;
     $("#task-dialog").close();
@@ -4359,6 +4378,7 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     if (!d) return "next time";
     const day = new Date(d.y, d.m - 1, d.d);
     if (day.getTime() === new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1).getTime()) return "tomorrow";
+    if (day.getTime() - t.getTime() > 6 * 86400000) return "on " + day.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
     return "on " + day.toLocaleDateString(undefined, { weekday: "long" });
   }
 
@@ -4382,6 +4402,7 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     const next = C.STREAK_BONUS.find(([d]) => st.current < d);
     let body;
     if (!r.active) body = `<p class="muted tiny">Resting for now. The streak waits.</p>`;
+    else if (b.later) body = `<p class="muted tiny">🗓️ Starts ${esc(startsLabel(b.startsOn || r.start))}.</p>`;
     else if (!b.today) body = `<p class="muted tiny">Not today (${esc(daysLabel(r.days))}).</p>`;
     else if (!b.steps.length && b.startsOn) body = `<p class="muted tiny">Today's ${esc(fmtTime(r.by))} had already passed when this was set, so it starts ${esc(startsLabel(b.startsOn))}.</p>`;
     else if (!b.steps.length) body = `<p class="muted tiny">Today's steps show up here.</p>`;
@@ -4445,6 +4466,10 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     const days = r ? r.days : [0, 1, 2, 3, 4, 5, 6];
     $$("#routine-days input").forEach((x) => { x.checked = days.includes(Number(x.value)); });
     $("#routine-by").value = r ? r.by : "09:00";
+    // Starts (2.16.0): today for a new one; one that started already shows today (keeping it as it is).
+    const today = C.dateKey(new Date());
+    $("#routine-start").min = today;
+    $("#routine-start").value = r && r.start > today ? r.start : today;
     $("#routine-steps").innerHTML = "";
     (r ? r.steps : [null, null]).forEach(stepRow);
     $("#routine-bonus").value = r ? r.bonus : 10;
@@ -4469,11 +4494,12 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     })).filter((s) => s.title.trim());
     const res = C.saveRoutine(state, editingRoutineId, {
       title: $("#routine-title").value, emoji: $("#routine-emoji").value, by: $("#routine-by").value,
-      days: $$("#routine-days input:checked").map((x) => Number(x.value)), steps, bonus: $("#routine-bonus").value, active: $("#routine-active").checked
+      days: $$("#routine-days input:checked").map((x) => Number(x.value)), steps, bonus: $("#routine-bonus").value, active: $("#routine-active").checked,
+      start: $("#routine-start").value || ""
     }, ctx());
-    if (!res.ok) return showErrors(res.errors, { title: ["#routine-title", "#err-routine-title"], days: ["#routine-days input", "#err-routine-days"], by: ["#routine-by", "#err-routine-by"], steps: ["#routine-steps .step-title", "#err-routine-steps"], bonus: ["#routine-bonus", "#err-routine-bonus"], _: ["#routine-title", "#err-routine-title"] });
+    if (!res.ok) return showErrors(res.errors, { title: ["#routine-title", "#err-routine-title"], days: ["#routine-days input", "#err-routine-days"], by: ["#routine-by", "#err-routine-by"], start: ["#routine-start", "#err-routine-start"], steps: ["#routine-steps .step-title", "#err-routine-steps"], bonus: ["#routine-bonus", "#err-routine-bonus"], _: ["#routine-title", "#err-routine-title"] });
     const later = C.routineBoard(state, Date.now()).find((x) => x.routine.id === res.routine.id);
-    const starts = later && later.startsOn ? ` · today's time has passed, it starts ${startsLabel(later.startsOn)}` : "";
+    const starts = later && later.later ? ` · starts ${startsLabel(later.startsOn || later.routine.start)}` : later && later.startsOn ? ` · today's time has passed, it starts ${startsLabel(later.startsOn)}` : "";
     toast((editingRoutineId ? "Routine updated" : `Routine added ${res.routine.emoji}`) + starts);
     $("#routine-dialog").close(); editingRoutineId = null;
     save(); renderAll();
