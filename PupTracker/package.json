@@ -1,6 +1,6 @@
 {
   "name": "pup-tracker",
-  "version": "2.14.1",
+  "version": "2.14.2",
   "private": true,
   "description": "Unit tests for the Pup Tracker web assets (no runtime dependencies).",
   "scripts": {

@@ -83,6 +83,10 @@ server and no third-party service**.
   ("first one Tomorrow 9:00 PM"). A one-off task given a time that's already over can still be done, but it isn't
   counted as late and is never missed under a "Missed tasks" agreement, nor is one whose deadline was moved into the past.
 - **Points ledger:** points come from an append-only ledger, each entry belonging to one person, of completions, reopens, redemptions and adjustments. A double tap or two partners completing the same task can't award points twice.
+- **Wrong phone clocks can't undo a change (2.14.2):** every change is stamped later than the version it replaces,
+  so the newest change wins on both phones even if one phone's clock is slow or was set ahead. This covers editing or
+  removing tasks and rewards, your name/role/pause, and ticking a task again after undoing it. (Most other things
+  already worked this way; points never depended on clocks.)
 - **Locked when checked off (2.13.7):** a task (or routine step) ticked off by the owner, or approved after its proof was checked, is locked: nobody can untick it, on either phone, and an older app's "reopen" is ignored. The owner is asked first ("Once you mark it done it's locked"). A pup's own tick can still be undone (a slip of the finger). A repeating task's next copy opens as usual.
 - **No changes once done (2.13.8):** a done task can't be edited (its Edit button goes away); a pup's own tick can be undone first, a locked one never. A repeating task's next copy can be changed once it opens. Routine edits never touch steps already done. **Completed** has "Completed tasks are listed on this phone for" (1 day to Always): it only hides older ones from the list; points and history stay.
 - **Long lists scroll (2.13.8):** Completed, Missed, Recent check-ins, the people on Check-in, Messages, letters, requests, hand-ins, after-a-yellow, consequences, each agreement group, goals and Treats enjoyed show up to about two thirds of the screen, then scroll on their own with a thin bar.

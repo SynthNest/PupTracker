@@ -2785,3 +2785,20 @@ needs the room (on a large-font emulator the name had broken as "Mornin g").
 **Tests:** Node 126, JVM 149, lint 0 (UI only, no rule changes).
 **Emulator (API 33, PupTest33):** folded and unfolded by tap; folding survived an app restart; ticking both steps
 folded it with "✨ 2/2 today"; test ticks undone, fold setting cleared.
+
+## 75. v2.14.2 Clock-proof changes (2026-12-10)
+**Background:** the owner's partner forked the app at 2.5.11 into a Kotlin/Compose rewrite (made in Google AI Studio,
+not Flutter). Reviewed read-only, not built (it needs JDK 21, Gradle 9.3.1, SDK 36 and Maven libraries). Its "no relay
+needed" falls back to four public Nostr relays (third parties; the owner rejected that), and its "relay nodes as a
+mesh" idea was declined as too much effort for the gain (strangers' PCs, discovery needs a directory, most home PCs
+unreachable). No language switch either. The one idea taken: its event log orders changes with a hybrid logical
+clock, so a wrong phone clock can't make an older change win.
+**Done:** `nextStamp(prev, now) = max(now, prev + 1)` in core.js (exported). Most records already did this
+(routines, goals, letters, requests, consequences, tickets, chats, agreements and consents, review plan). Now also:
+`updateTask`, `deleteTask`, `saveReward` (edit), `deleteReward`; `touchMember` (my own name/role/pause/location
+switch: before, after a phone's clock went back, the partner ignored pause changes until the clock passed the old
+stamp, because members merge only takes a strictly newer record); a reopen is stamped `c.at + 1` (was `max(now,
+c.at)`, so an equal stamp left the order to the ids); a tick after an undo goes after that undo in the ledger.
+Wire format unchanged, so older partners merge as before.
+**Tests:** Node 129 (3 new; each fails on the old stamping), JVM 149, lint 0. No emulator run: rules only, fully
+covered by the Node tests (PHONE_TESTING 4zj describes an optional hand check).
