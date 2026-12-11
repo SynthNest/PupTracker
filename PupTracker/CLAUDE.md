@@ -62,6 +62,8 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
     interval and transport, prefs `pup_netmem`), `SlotPlan` (direct-slot intervals, back off for partners not met),
     2.18: `RelayLine` picks IPv4 or IPv6 per network (relay 'I' frame, prefs `pup_relay_also`, `RelayFamilyTest`),
     `LineDiary` (Settings → Connection diary counts, prefs `pup_diary`). Plan and verdicts: `CONNECTIVITY_PLAN.md`.
+  - Walking routes (2.19): `WalkService` (foreground GPS service, fixes in `files/walk/`), `RouteGuide` (off-route
+    buzz); route maths in core.js (`analyzeWalk`); plan `WALK_ROUTE_PLAN.md`; test walks with `F:\Tools\tmp\walkfeed.py`.
   - Widgets (2.5.11): `ClickerWidget`, `TasksWidget`, `CheckinWidget`, `WidgetTapReceiver` (not exported),
     `WidgetRunner` (headless WebView when the app is closed), `Widgets`, `WidgetPickActivity`.
   - Updates (2.5.12–13): `Updater`, `UpdateResultReceiver`.
@@ -83,7 +85,7 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect (2.18.6): Node 139+ pass, JVM 177+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+Expect (2.19.0): Node 146+ pass, JVM 181+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
 `app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
 `RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
 stopped before believing a failure. Never claim a test passed without running it.

@@ -37,7 +37,7 @@
     checkinNote: 200, checkins: 1000, noteText: 200, notes: 500, praiseMax: 50,
     agreementTitle: 70, agreementDetails: 400, agreements: 200,
     penaltyMax: 50, consequenceReason: 200, consequences: 500, openConsequences: 3,
-    requestText: 200, requests: 500, openRequests: 10, deductionsPerDay: 3, tickets: 300, ticketNote: 200, taskNote: 200, taskNotes: 600,
+    requestText: 200, requests: 500, openRequests: 10, deductionsPerDay: 3, tickets: 300, ticketNote: 200, taskNote: 200, taskNotes: 600, routePoints: 400, walks: 200, walkTrack: 600,
     photo: 60000, clicks: 20, alerts: 40, alertText: 160,
     proofPhotosMax: 5, proofNote: 200, submissions: 1000,
     routineTitle: 40, routines: 30, routineSteps: 10,
@@ -391,6 +391,7 @@
       requests: [],
       tickets: [],
       taskNotes: [],
+      walks: [],
       submissions: [],
       routines: [],
       goals: [],
@@ -673,7 +674,14 @@
     else if (!strict && notBefore && parseLocal(due) && toMillis(notBefore) > toMillis(due)) {
       errors.push({ field: "notBefore", message: "It has to open before it's due." });
     }
-    return { ok: errors.length === 0, errors, value: { title, due, points, note, repeat, proof, ...(notBefore ? { notBefore } : {}) } };
+    // A walking route (2.19.0): the path to walk, checked by GPS while walking it.
+    let route = null;
+    const rawRoute = input && input.route;
+    if (rawRoute !== undefined && rawRoute !== null) {
+      route = normalizeRoute(rawRoute);
+      if (!route) errors.push({ field: "route", message: "The route isn't valid. Record or import it again." });
+    }
+    return { ok: errors.length === 0, errors, value: { title, due, points, note, repeat, proof, ...(notBefore ? { notBefore } : {}), ...(route ? { route } : {}) } };
   }
 
   /** What a task needs handed in before it counts: { photos: how many, voice: a recording }, or null. */
@@ -739,6 +747,7 @@
     const moved = v.value.due !== task.due;
     if (moved) v.value.due = firstDueFrom(v.value, ctx.now);
     if (!v.value.notBefore) delete task.notBefore; // the lock was taken off
+    if (input && input.route === null) delete task.route; // the route was taken off (2.19.0)
     Object.assign(task, v.value, { updatedAt: nextStamp(task.updatedAt, ctx.now), updatedBy: ctx.by }, moved ? { dueSetAt: ctx.now } : {});
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-edited", ref: task.id, text: task.title });
     return { ok: true, task };
@@ -1006,7 +1015,7 @@
 
   // ------------------------------------------------------------ proof: photos / a voice recording
 
-  function needsProof(task) { return !!(task && task.proof && (task.proof.photos > 0 || task.proof.voice)); }
+  function needsProof(task) { return !!(task && ((task.proof && (task.proof.photos > 0 || task.proof.voice)) || task.route)); }
 
   function proofLabel(p) {
     if (!p) return "";
@@ -1090,21 +1099,341 @@
     const photos = Array.from(new Set((Array.isArray(i.photos) ? i.photos : []).filter((x) => typeof x === "string" && PHOTO_ID_RE.test(x))));
     if (photos.length > LIMITS.proofPhotosMax) return no(`Up to ${LIMITS.proofPhotosMax} photos.`);
     const audio = typeof i.audio === "string" && AUDIO_ID_RE.test(i.audio) ? i.audio : "";
-    const short = task.proof.photos - photos.length;
+    const short = (task.proof ? task.proof.photos : 0) - photos.length;
     if (short > 0) return no(short === 1 ? "Add one more photo." : `Add ${short} more photos.`);
-    if (task.proof.voice && !audio) return no("Record your voice message first.");
+    if (task.proof && task.proof.voice && !audio) return no("Record your voice message first.");
+    // A route task (2.19.0) is handed in with the walk: one this person walked for this task, finished or stopped.
+    let walk = null;
+    if (task.route) {
+      walk = (state.walks || []).find((w) => w.id === i.walkId && !w.deleted && w.by === ctx.by && w.taskId === taskId);
+      if (!walk) return no("Walk the route first.");
+    }
     const sub = {
       id: newId("pf"), taskId, title: task.title, at: ctx.now, by: ctx.by, photos, audio, note: cleanText(i.note, LIMITS.proofNote),
+      ...(walk ? { walkId: walk.id } : {}),
       status: "pending", reply: "", reviewedAt: 0, reviewedBy: "", updatedAt: ctx.now, updatedBy: ctx.by, deleted: false
     };
     state.submissions = trimNewest((state.submissions || []).concat([sub]), LIMITS.submissions);
     addActivity(state, { at: ctx.now, by: ctx.by, type: "proof-sent", ref: taskId, text: task.title });
-    if (!proofReviewer(state, sub)) {
+    // Counts by itself (2.19.0): a route task set to count once enough of it was walked, honestly.
+    if (!proofReviewer(state, sub) || (walk && walkCounts(task, walk))) {
       closeSubmission(sub, "approved", "", ctx);
       const c = completeTask(state, taskId, { ...ctx, proofOk: true });
       return { ok: true, submission: sub, completed: c.ok, points: c.points, next: c.next };
     }
     return { ok: true, submission: sub, completed: false };
+  }
+
+  // ------------------------------------------------------------ walking routes (2.19.0)
+  //
+  // A route is the path to walk: points as whole numbers of 1/100 000 degree ([lat, lng], about a metre), at most
+  // LIMITS.routePoints, plus its length, how far off it still counts as on it ("corridor", metres) and, optionally, the
+  // share walked at which the walk counts by itself ("auto", %; 0 = the one who set it checks). The walk is measured on
+  // the walker's phone from its GPS fixes, all here so it can be tested: the same fixes always give the same result.
+
+  const ROUTE_CORRIDORS = [25, 40, 60, 100];
+  const WALK = {
+    piece: 25,          // the route is split into pieces this long; each is ticked when passed close by
+    badAccuracy: 50,    // fixes less accurate than this (m) are ignored
+    offMs: 30000,       // off the route only counts after this long in a row…
+    offExtra: 20,       // …and this far beyond the corridor (m) at its furthest
+    endRadius: 30,      // within this of the end (m) is "at the finish"
+    finishPct: 80,      // the finish counts once this much of the route was walked (a loop starts at its end)
+    fastKmh: 15,        // faster than this over a minute isn't walking (running is fine; a bike or a car isn't)
+    gapMs: 60000        // no GPS for longer than this is a gap
+  };
+  const E5 = 100000;
+  const EARTH = 6371000;
+
+  function toE5(lat, lng) { return [Math.round(lat * E5), Math.round(lng * E5)]; }
+
+  /** Metres between two [latE5, lngE5] points (equirectangular: plenty for walks). */
+  function geoDist(a, b) {
+    const la = (a[0] + b[0]) / 2 / E5 * Math.PI / 180;
+    const x = (b[1] - a[1]) / E5 * Math.PI / 180 * Math.cos(la), y = (b[0] - a[0]) / E5 * Math.PI / 180;
+    return Math.sqrt(x * x + y * y) * EARTH;
+  }
+
+  /** A local flat map in metres around a reference point: [x east, y north]. */
+  function projector(ref) {
+    const c = Math.cos(ref[0] / E5 * Math.PI / 180), k = Math.PI / 180 / E5 * EARTH;
+    return (p) => [(p[1] - ref[1]) * k * c, (p[0] - ref[0]) * k];
+  }
+
+  /** Distance from p to the segment a–b (all [x, y] metres), and where along it (0–1) the nearest point is. */
+  function segDist(p, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx * dx + dy * dy;
+    const t = len2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2)) : 0;
+    const x = a[0] + t * dx - p[0], y = a[1] + t * dy - p[1];
+    return { d: Math.sqrt(x * x + y * y), t };
+  }
+
+  function pathLength(pts) { let m = 0; for (let i = 1; i < pts.length; i++) m += geoDist(pts[i - 1], pts[i]); return m; }
+
+  /** Fewer points for the same shape (Douglas–Peucker, within tolM metres). */
+  function simplifyPath(pts, tolM) {
+    if (pts.length <= 2) return pts.slice();
+    const proj = projector(pts[0]), xy = pts.map(proj), keep = new Uint8Array(pts.length);
+    keep[0] = keep[pts.length - 1] = 1;
+    const stack = [[0, pts.length - 1]];
+    while (stack.length) {
+      const [a, b] = stack.pop();
+      let best = -1, far = tolM;
+      for (let i = a + 1; i < b; i++) { const d = segDist(xy[i], xy[a], xy[b]).d; if (d > far) { far = d; best = i; } }
+      if (best >= 0) { keep[best] = 1; stack.push([a, best], [best, b]); }
+    }
+    return pts.filter((_, i) => keep[i]);
+  }
+
+  /** Simplified until it fits in max points. */
+  function fitPath(pts, max, tol) {
+    let t = tol || 3, out = simplifyPath(pts, t);
+    while (out.length > max && t < 500) { t *= 1.5; out = simplifyPath(pts, t); }
+    return out.length > max ? out.filter((_, i) => i % Math.ceil(out.length / max) === 0).concat([out[out.length - 1]]) : out;
+  }
+
+  /** A route from raw [lat, lng] degrees (a recording, a GPX file), or { error }. */
+  function makeRoute(latLngs, opts) {
+    const o = opts || {};
+    const pts = [];
+    for (const p of latLngs || []) {
+      if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || Math.abs(p[0]) > 90 || Math.abs(p[1]) > 180) continue;
+      const q = toE5(p[0], p[1]);
+      if (!pts.length || geoDist(pts[pts.length - 1], q) >= 1) pts.push(q);
+    }
+    if (pts.length < 2) return { error: "That route has no path to walk." };
+    const fitted = fitPath(pts, LIMITS.routePoints, 8); // 8 m: smooths GPS wobble in a recording, keeps every real turn
+    const len = Math.round(pathLength(fitted));
+    if (len < 50) return { error: "That route is shorter than 50 m." };
+    if (len > 100000) return { error: "That route is longer than 100 km." };
+    return { route: normalizeRoute({ pts: fitted, len, corridor: o.corridor || 40, auto: o.auto || 0, src: o.src || "rec" }) };
+  }
+
+  /** A route as stored, checked and tidied; null if it isn't one. Its length is worked out again, never trusted. */
+  function normalizeRoute(r) {
+    if (!isObj(r) || !Array.isArray(r.pts) || r.pts.length < 2 || r.pts.length > LIMITS.routePoints) return null;
+    const pts = [];
+    for (const p of r.pts) {
+      if (!Array.isArray(p) || p.length !== 2 || !Number.isInteger(p[0]) || !Number.isInteger(p[1]) || Math.abs(p[0]) > 90 * E5 || Math.abs(p[1]) > 180 * E5) return null;
+      pts.push([p[0], p[1]]);
+    }
+    const corridor = ROUTE_CORRIDORS.includes(r.corridor) ? r.corridor : 40;
+    const auto = Number.isInteger(r.auto) && r.auto >= 50 && r.auto <= 100 ? r.auto : 0;
+    return { pts, len: Math.round(pathLength(pts)), corridor, auto, src: r.src === "gpx" ? "gpx" : "rec" };
+  }
+
+  /** The points of a GPX file (a track, else a route), as [lat, lng] degrees; [] if there are none. Nothing is fetched. */
+  function parseGpx(text) {
+    const src = String(text || "").slice(0, 10 * 1024 * 1024);
+    const grab = (tag) => {
+      const out = [], re = new RegExp(`<${tag}\\b([^>]*)>`, "gi");
+      let m;
+      while ((m = re.exec(src)) && out.length < 200000) {
+        const lat = /\blat\s*=\s*["']([-+0-9.eE]+)["']/.exec(m[1]), lon = /\blon\s*=\s*["']([-+0-9.eE]+)["']/.exec(m[1]);
+        if (lat && lon) out.push([Number(lat[1]), Number(lon[1])]);
+      }
+      return out;
+    };
+    const trk = grab("trkpt");
+    return trk.length >= 2 ? trk : grab("rtept");
+  }
+
+  /**
+   * The GPS fixes worth using: accurate enough, in time order, and not a lone jump. A fix far from where the fixes
+   * just before and after it put the walker (further than anyone walks or runs in that time) is dropped: a phone's
+   * first fix from somewhere else, or the GPS jumping across the street and back.
+   */
+  function cleanFixes(fixes) {
+    const list = (fixes || []).filter((f) => f && Number.isFinite(f.lat) && Number.isFinite(f.lng) && Number.isFinite(f.at)
+      && Math.abs(f.lat) <= 90 && Math.abs(f.lng) <= 180 && !(f.acc > WALK.badAccuracy)).sort((a, b) => a.at - b.at);
+    const e5 = list.map((f) => toE5(f.lat, f.lng));
+    const median = (xs) => { const s = xs.slice().sort((a, b) => a - b); return s[s.length >> 1]; };
+    return list.filter((f, i) => {
+      const near = [];
+      for (let j = Math.max(0, i - 3); j <= Math.min(list.length - 1, i + 3); j++) if (j !== i && Math.abs(list[j].at - f.at) <= 60000) near.push(j);
+      if (near.length < 2) return true;
+      const mid = [median(near.map((j) => e5[j][0])), median(near.map((j) => e5[j][1]))];
+      const span = Math.max(...near.map((j) => Math.abs(list[j].at - f.at))) / 1000;
+      return geoDist(e5[i], mid) <= Math.max(60, 8 * span);
+    });
+  }
+
+  /** How far a list of fixes went: along the path smoothed by about the GPS's own wobble, so jitter doesn't add metres. */
+  function trackLength(fixes) {
+    const good = cleanFixes(fixes);
+    if (good.length < 2) return 0;
+    const accs = good.map((f) => (Number.isFinite(f.acc) && f.acc > 0 ? f.acc : 20)).sort((a, b) => a - b), wobble = accs[accs.length >> 1];
+    return Math.round(pathLength(simplifyPath(good.map((f) => toE5(f.lat, f.lng)), Math.max(5, Math.min(20, wobble * 1.5)))));
+  }
+
+  /**
+   * Everything about a walk along a route, from its GPS fixes ({ lat, lng, acc metres, at ms, mock }), in order.
+   * Pure: the live screen and the result use the same numbers. Returns the summary plus, for drawing, which route
+   * pieces were walked and the walked track with its off-route stretches.
+   */
+  function analyzeWalk(route, fixes, opts) {
+    const r = normalizeRoute(route);
+    const out = { dist: 0, ms: 0, pct: 0, off: 0, offMs: 0, maxOff: 0, fast: false, mock: false, gapMs: 0, finished: false,
+      pieces: [], ticked: [], track: [], offNow: false, toRoute: 0, bearing: 0, here: null, lastAt: 0, firstAt: 0 };
+    if (!r) return out;
+    const proj = projector(r.pts[0]), rxy = r.pts.map(proj);
+    // The route's pieces: a point every WALK.piece metres along it.
+    // How far along the route each of its corners is (metres).
+    const cum = [0];
+    for (let i = 1; i < rxy.length; i++) cum.push(cum[i - 1] + Math.hypot(rxy[i][0] - rxy[i - 1][0], rxy[i][1] - rxy[i - 1][1]));
+    const total = cum[cum.length - 1];
+    const pieces = [], pieceS = [];
+    for (let at = 0; at < total; at += WALK.piece) pieceS.push(at);
+    if (!pieceS.length || total - pieceS[pieceS.length - 1] > 1) pieceS.push(total);
+    for (const at of pieceS) {
+      let i = 1;
+      while (i < cum.length - 1 && cum[i] < at) i++;
+      const segLen = cum[i] - cum[i - 1], t = segLen ? (at - cum[i - 1]) / segLen : 0;
+      pieces.push([rxy[i - 1][0] + t * (rxy[i][0] - rxy[i - 1][0]), rxy[i - 1][1] + t * (rxy[i][1] - rxy[i - 1][1])]);
+    }
+    /**
+     * Where along the route a position is: of the stretches about as near as the nearest one (within 10 m), the one
+     * that carries on forward from where the walker was (so going out and back, or round a loop, follows the route).
+     */
+    const along = (p, prevS) => {
+      const near = [];
+      let best = Infinity;
+      for (let i = 1; i < rxy.length; i++) {
+        const sd = segDist(p, rxy[i - 1], rxy[i]);
+        near.push({ d: sd.d, s: cum[i - 1] + sd.t * (cum[i] - cum[i - 1]) });
+        best = Math.min(best, sd.d);
+      }
+      const ok = near.filter((c) => c.d <= best + 10);
+      if (prevS === null) return ok.reduce((m, c) => (c.s < m.s ? c : m)).s; // starting: the beginning of the route
+      // Walkers go forward: the first such stretch from here on, else the one nearest to where they were.
+      const ahead = ok.filter((c) => c.s >= prevS - 3);
+      if (ahead.length) return ahead.reduce((m, c) => (c.s < m.s ? c : m)).s;
+      return ok.reduce((m, c) => (Math.abs(c.s - prevS) < Math.abs(m.s - prevS) ? c : m)).s;
+    };
+    const ticked = new Uint8Array(pieces.length);
+    let tickedCount = 0;
+    const end = rxy[rxy.length - 1];
+    const nearest = (p) => { let best = { d: Infinity, i: 0, t: 0 }; for (let i = 1; i < rxy.length; i++) { const s = segDist(p, rxy[i - 1], rxy[i]); if (s.d < best.d) best = { d: s.d, i, t: s.t }; } return best; };
+    const good = [];
+    let prev = null, offStart = 0, offMax = 0, prevS = null, prevSAt = 0;
+    const keep = new Set(cleanFixes(fixes));
+    const list = (fixes || []).filter((f) => f && Number.isFinite(f.lat) && Number.isFinite(f.lng) && Number.isFinite(f.at)).sort((a, b) => a.at - b.at);
+    if (list.length) { out.firstAt = list[0].at; out.lastAt = list[list.length - 1].at; out.ms = out.lastAt - out.firstAt; }
+    const closeOff = (until) => {
+      if (offStart && until - offStart >= WALK.offMs && offMax >= r.corridor + WALK.offExtra) { out.off++; out.offMs += until - offStart; out.maxOff = Math.max(out.maxOff, Math.round(offMax)); }
+      offStart = 0; offMax = 0;
+    };
+    for (const f of list) {
+      if (f.mock) out.mock = true;
+      if (prev && f.at - prev.at > WALK.gapMs) out.gapMs += f.at - prev.at;
+      prev = f;
+      const acc = Number.isFinite(f.acc) && f.acc > 0 ? f.acc : 20;
+      if (acc > WALK.badAccuracy || !keep.has(f)) continue; // vague, or a lone jump
+      const p = proj(toE5(f.lat, f.lng));
+      good.push({ p, at: f.at, acc });
+      const n = nearest(p), slack = Math.min(acc, 30);
+      const isOff = n.d > r.corridor + slack;
+      if (isOff) { if (!offStart) offStart = f.at; offMax = Math.max(offMax, n.d); }
+      else if (offStart) closeOff(f.at);
+      out.track.push({ p, off: isOff });
+      if (!isOff) {
+        // The route walked: the pieces at this point along it, and those passed since the last position, if that was
+        // on the route a little way back (not after a shortcut).
+        const sNow = along(p, prevS);
+        const joined = prevS !== null && Math.abs(sNow - prevS) <= 80 && f.at - prevSAt <= 20000;
+        const from = joined ? Math.min(sNow, prevS) : sNow, to = joined ? Math.max(sNow, prevS) : sNow;
+        for (let k = 0; k < pieces.length; k++) {
+          if (!ticked[k] && pieceS[k] >= from - WALK.piece / 2 && pieceS[k] <= to + WALK.piece / 2) { ticked[k] = 1; tickedCount++; }
+        }
+        prevS = sNow; prevSAt = f.at;
+      }
+      // The finish: near the end once most of the route was walked (a loop starts at its end).
+      if (!out.finished && tickedCount / pieces.length * 100 >= WALK.finishPct && Math.hypot(p[0] - end[0], p[1] - end[1]) <= WALK.endRadius + slack) out.finished = true;
+      out.offNow = isOff; out.toRoute = Math.round(n.d);
+      const a = rxy[n.i - 1], b = rxy[n.i], q = [a[0] + n.t * (b[0] - a[0]), a[1] + n.t * (b[1] - a[1])];
+      out.bearing = Math.round((Math.atan2(q[0] - p[0], q[1] - p[1]) * 180 / Math.PI + 360) % 360);
+      out.here = p;
+    }
+    if (offStart) {
+      // Still off at the last fix: counts if it already lasted long enough.
+      const last = list.length ? list[list.length - 1].at : offStart;
+      closeOff(last);
+      out.offNow = true;
+    }
+    // Too fast for walking: over any minute.
+    for (let i = 0, j = 0, run = 0; j < good.length; j++) {
+      if (j > 0) run += Math.hypot(good[j].p[0] - good[j - 1].p[0], good[j].p[1] - good[j - 1].p[1]);
+      while (good[j].at - good[i].at > 60000) { run -= Math.hypot(good[i + 1].p[0] - good[i].p[0], good[i + 1].p[1] - good[i].p[1]); i++; }
+      const span = good[j].at - good[i].at;
+      if (span >= 45000 && run / (span / 1000) * 3.6 > WALK.fastKmh) out.fast = true;
+    }
+    out.dist = trackLength(fixes);
+    out.pct = Math.round(tickedCount / pieces.length * 100);
+    out.pieces = pieces; out.ticked = Array.from(ticked); out.rxy = rxy;
+    return out;
+  }
+
+  /** Words for a direction in degrees (0 = north). */
+  function compass(deg) { return ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"][Math.round(((deg % 360) + 360) % 360 / 45) % 8]; }
+
+  /**
+   * Whether a walk is enough for its task to count by itself: the task's "auto" share, honestly walked, and nothing
+   * else to hand in (photos or a recording are always looked at by the other person first).
+   */
+  function walkCounts(task, walk) {
+    const auto = task && task.route && task.route.auto;
+    if (task && task.proof && (task.proof.photos > 0 || task.proof.voice)) return false;
+    return !!(auto && walk && walk.finished && walk.pct >= auto && !walk.mock && !walk.fast);
+  }
+
+  /**
+   * Save a walk for a route task on the walker's phone: the summary always, the path they walked only if they chose to
+   * share it (opts.share). Returns { ok, walk }. Nothing is handed in yet: that's submitProof with the walk's id.
+   */
+  function saveWalk(state, taskId, fixes, opts, ctx) {
+    const task = findTask(state, taskId);
+    if (!task || !task.route) return { ok: false, errors: [{ field: "_", message: "That route task is gone." }] };
+    if (!canHandIn(state, task, ctx.by)) return { ok: false, errors: [{ field: "_", message: "This walk is for someone else." }] };
+    const o = opts || {};
+    const a = analyzeWalk(task.route, fixes);
+    const walk = {
+      id: newId("wk"), taskId, title: task.title, by: ctx.by, at: a.firstAt || ctx.now, end: a.lastAt || ctx.now,
+      dist: Math.min(a.dist, 1000000), ms: Math.min(a.ms, 86400000), pct: a.pct, off: Math.min(a.off, 1000), offMs: Math.min(a.offMs, 86400000),
+      maxOff: Math.min(a.maxOff, 100000), fast: a.fast, mock: a.mock, gapMs: Math.min(a.gapMs, 86400000), finished: a.finished,
+      stop: ["done", "unsafe", "cancel"].includes(o.stop) ? o.stop : "done", corridor: task.route.corridor,
+      updatedAt: ctx.now, updatedBy: ctx.by, deleted: false
+    };
+    if (o.share) {
+      const raw = cleanFixes(fixes).map((f) => toE5(f.lat, f.lng));
+      if (raw.length >= 2) walk.track = fitPath(raw, LIMITS.walkTrack, 3);
+    }
+    state.walks = trimNewest((state.walks || []).concat([walk]), LIMITS.walks);
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "walk", ref: taskId, text: `${task.title}: ${(walk.dist / 1000).toFixed(1)} km, ${walk.pct}%` });
+    return { ok: true, walk };
+  }
+
+  function walkById(state, id) { return (state.walks || []).find((w) => w.id === id && !w.deleted) || null; }
+
+  function validateWalkRecord(w, path, errors) {
+    if (!isObj(w)) return fail(errors, path, "must be an object");
+    validateMeta(w, path, errors, ["at", "end", "updatedAt"]);
+    for (const k of ["taskId", "by"]) if (typeof w[k] !== "string" || !ID_RE.test(w[k])) fail(errors, `${path}.${k}`, "invalid");
+    if (typeof w.title !== "string" || w.title.length > LIMITS.title) fail(errors, `${path}.title`, "invalid");
+    for (const [k, max] of [["dist", 1000000], ["ms", 86400000], ["pct", 100], ["off", 1000], ["offMs", 86400000], ["maxOff", 100000], ["gapMs", 86400000], ["corridor", 100]]) {
+      if (!Number.isInteger(w[k]) || w[k] < 0 || w[k] > max) fail(errors, `${path}.${k}`, "invalid");
+    }
+    for (const k of ["fast", "mock", "finished"]) if (typeof w[k] !== "boolean") fail(errors, `${path}.${k}`, "must be true/false");
+    if (!["done", "unsafe", "cancel"].includes(w.stop)) fail(errors, `${path}.stop`, "unsupported value");
+    if (w.track !== undefined && (!Array.isArray(w.track) || w.track.length > LIMITS.walkTrack
+      || !w.track.every((p) => Array.isArray(p) && p.length === 2 && Number.isInteger(p[0]) && Number.isInteger(p[1]) && Math.abs(p[0]) <= 90 * E5 && Math.abs(p[1]) <= 180 * E5))) fail(errors, `${path}.track`, "invalid");
+  }
+
+  function cleanWalk(w) {
+    const out = { id: w.id, taskId: w.taskId, title: cleanText(w.title, LIMITS.title), by: w.by, at: w.at, end: w.end, dist: w.dist, ms: w.ms, pct: w.pct,
+      off: w.off, offMs: w.offMs, maxOff: w.maxOff, fast: w.fast, mock: w.mock, gapMs: w.gapMs, finished: w.finished, stop: w.stop, corridor: w.corridor,
+      updatedAt: w.updatedAt, updatedBy: String(w.updatedBy || w.by), deleted: w.deleted };
+    if (Array.isArray(w.track)) out.track = w.track.map((p) => [p[0], p[1]]);
+    return out;
   }
 
   /** The owner (or other person) approves a hand-in, which completes the task and gives the points, or sends it back. */
@@ -2367,7 +2696,7 @@
     }
     for (const x of state.submissions || []) {
       if (x.deleted) continue;
-      if (x.by === me && x.status === "pending" && proofReviewer(state, x) === toId) add("pf:" + x.id, x.at, "proof", `📸 ${name} handed in a task`, `${x.title} — tap to check it`);
+      if (x.by === me && x.status === "pending" && proofReviewer(state, x) === toId) add("pf:" + x.id, x.at, "proof", `${x.walkId ? "🚶" : "📸"} ${name} handed in ${x.walkId ? "a walk" : "a task"}`, `${x.title} — tap to check it`);
       if (x.by === toId && x.reviewedBy === me && (x.status === "approved" || x.status === "returned")) {
         add(`pa:${x.id}:${x.status}`, x.reviewedAt, "proof-answer", x.status === "approved" ? `✅ ${name} approved your proof` : `↩️ ${name} sent a task back`, x.title + (x.reply ? `: ${x.reply}` : ""));
       }
@@ -3682,6 +4011,7 @@
     if (!PROOF_STATUS.includes(x.status)) fail(errors, `${path}.status`, "unsupported value");
     if (!Array.isArray(x.photos) || x.photos.length > LIMITS.proofPhotosMax || !x.photos.every((p) => typeof p === "string" && PHOTO_ID_RE.test(p))) fail(errors, `${path}.photos`, "invalid");
     if (typeof x.audio !== "string" || (x.audio && !AUDIO_ID_RE.test(x.audio))) fail(errors, `${path}.audio`, "invalid");
+    if (x.walkId !== undefined && (typeof x.walkId !== "string" || !ID_RE.test(x.walkId))) fail(errors, `${path}.walkId`, "invalid");
     for (const [k, max] of [["title", LIMITS.title], ["note", LIMITS.proofNote], ["reply", LIMITS.proofNote]]) {
       if (typeof x[k] !== "string" || x[k].length > max) fail(errors, `${path}.${k}`, "invalid");
     }
@@ -3691,7 +4021,8 @@
     return {
       id: x.id, taskId: x.taskId, title: cleanText(x.title, LIMITS.title), at: x.at, by: x.by, photos: x.photos.slice(), audio: x.audio,
       note: cleanText(x.note, LIMITS.proofNote), status: x.status, reply: cleanText(x.reply, LIMITS.proofNote),
-      reviewedAt: x.reviewedAt, reviewedBy: x.reviewedBy, updatedAt: x.updatedAt, updatedBy: String(x.updatedBy || x.by), deleted: x.deleted
+      reviewedAt: x.reviewedAt, reviewedBy: x.reviewedBy, updatedAt: x.updatedAt, updatedBy: String(x.updatedBy || x.by), deleted: x.deleted,
+      ...(x.walkId ? { walkId: x.walkId } : {})
     };
   }
 
@@ -3976,7 +4307,7 @@
     if (!isObj(d)) return { ok: false, errors: ["data: must be an object"] };
     for (const k of ["tasks", "ledger", "rewards"]) if (!Array.isArray(d[k])) fail(errors, k, "must be a list");
     // activity, checkins, notes and agreements are optional so older backups and partners still work.
-    for (const k of ["activity", "checkins", "notes", "agreements", "consequences", "requests", "submissions", "routines", "goals", "letters", "reactions", "chatStates", "chats", "tickets", "taskNotes"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
+    for (const k of ["activity", "checkins", "notes", "agreements", "consequences", "requests", "submissions", "routines", "goals", "letters", "reactions", "chatStates", "chats", "tickets", "taskNotes", "walks"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
     if (errors.length) return { ok: false, errors };
     const checkins = d.checkins || [], notes = d.notes || [], agreements = d.agreements || [], consequences = d.consequences || [], requests = d.requests || [];
     const submissions = d.submissions || [];
@@ -3989,6 +4320,8 @@
     if (tickets.length > LIMITS.tickets * 2) fail(errors, "tickets", "too many entries");
     const taskNotes = d.taskNotes || [];
     if (taskNotes.length > LIMITS.taskNotes * 2) fail(errors, "taskNotes", "too many entries");
+    const walks = d.walks || [];
+    if (walks.length > LIMITS.walks * 2) fail(errors, "walks", "too many entries");
     const reactions = d.reactions || [], chatStates = d.chatStates || [], chats = d.chats || [];
     if (reactions.length > LIMITS.reactions * 2) fail(errors, "reactions", "too many entries");
     if (chatStates.length > LIMITS.chatStates * 2) fail(errors, "chatStates", "too many entries");
@@ -4007,13 +4340,14 @@
     requests.forEach((q, i) => validateRequestRecord(q, `requests[${i}]`, errors));
     tickets.forEach((t, i) => validateTicketRecord(t, `tickets[${i}]`, errors));
     taskNotes.forEach((n, i) => validateTaskNoteRecord(n, `taskNotes[${i}]`, errors));
+    walks.forEach((w, i) => validateWalkRecord(w, `walks[${i}]`, errors));
     checkUnique(requests, "requests", errors);
     submissions.forEach((x, i) => validateSubmissionRecord(x, `submissions[${i}]`, errors));
     checkUnique(submissions, "submissions", errors);
     routines.forEach((r, i) => validateRoutineRecord(r, `routines[${i}]`, errors));
     goals.forEach((g, i) => validateGoalRecord(g, `goals[${i}]`, errors));
     letters.forEach((l, i) => validateLetterRecord(l, `letters[${i}]`, errors));
-    checkUnique(routines, "routines", errors); checkUnique(goals, "goals", errors); checkUnique(letters, "letters", errors); checkUnique(tickets, "tickets", errors); checkUnique(taskNotes, "taskNotes", errors);
+    checkUnique(routines, "routines", errors); checkUnique(goals, "goals", errors); checkUnique(letters, "letters", errors); checkUnique(tickets, "tickets", errors); checkUnique(taskNotes, "taskNotes", errors); checkUnique(walks, "walks", errors);
     reactions.forEach((r, i) => validateReactionRecord(r, `reactions[${i}]`, errors));
     chatStates.forEach((r, i) => validateChatStateRecord(r, `chatStates[${i}]`, errors));
     chats.forEach((g, i) => validateGroupRecord(g, `chats[${i}]`, errors));
@@ -4045,6 +4379,7 @@
         requests: trimNewest(requests.map(cleanRequest), LIMITS.requests),
         tickets: trimNewest(tickets.map(cleanTicket), LIMITS.tickets),
         taskNotes: trimNewest(taskNotes.map(cleanTaskNote), LIMITS.taskNotes),
+        walks: trimNewest(walks.map(cleanWalk), LIMITS.walks),
         submissions: trimNewest(submissions.map(cleanSubmission), LIMITS.submissions),
         routines: routines.map(cleanRoutine),
         goals: goals.map(cleanGoal),
@@ -4115,7 +4450,7 @@
         profile: state.profile, settings: state.settings,
         tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity,
         checkins: state.checkins, notes: state.notes, agreements: state.agreements, consequences: state.consequences,
-        requests: state.requests, submissions: state.submissions || [], tickets: state.tickets || [], taskNotes: state.taskNotes || [],
+        requests: state.requests, submissions: state.submissions || [], tickets: state.tickets || [], taskNotes: state.taskNotes || [], walks: state.walks || [],
         routines: state.routines || [], goals: state.goals || [], letters: state.letters || [], reviewPlan: state.reviewPlan || defaultReviewPlan(),
         reactions: state.reactions || [], chatStates: state.chatStates || [], chats: state.chats || []
       }
@@ -4131,6 +4466,7 @@
     state.requests = data.requests || [];
     state.tickets = data.tickets || [];
     state.taskNotes = data.taskNotes || [];
+    state.walks = data.walks || [];
     state.submissions = data.submissions || [];
     state.routines = data.routines || [];
     state.goals = data.goals || [];
@@ -4352,7 +4688,8 @@
         consequences: state.consequences || [], requests: state.requests || [], submissions: state.submissions || [],
         routines: state.routines || [], goals: state.goals || [], letters: state.letters || [], reviewPlan: state.reviewPlan || defaultReviewPlan(),
         reactions: state.reactions || [], chatStates: state.chatStates || [], chats: state.chats || [], tickets: state.tickets || [],
-        taskNotes: state.taskNotes || []
+        taskNotes: state.taskNotes || [],
+        walks: state.walks || []
       }
     };
   }
@@ -4385,7 +4722,11 @@
         continue;
       }
       const sib = local.tasks.find((x) => x.seriesId === t.seriesId && !x.routineId);
-      if (sib) out.push({ ...t, points: Math.min(t.points, sib.points), proof: sib.proof ? { ...sib.proof } : null, title: sib.title });
+      if (sib) {
+        const copy = { ...t, points: Math.min(t.points, sib.points), proof: sib.proof ? { ...sib.proof } : null, title: sib.title };
+        if (sib.route) copy.route = normalizeRoute(sib.route); else delete copy.route; // 2.19.0: the route is the owner's
+        out.push(copy);
+      }
     }
     return out;
   }
@@ -4405,6 +4746,7 @@
     const pup = side.pup, all = new Map(local.ledger.concat(list).map((e) => [e.id, e]));
     const routines = new Map((local.routines || []).concat(remote.routines || []).map((x) => [x.id.slice(3), x]));
     const taskById = new Map((tasks || local.tasks).map((t) => [t.id, t]));
+    const walks = (local.walks || []).concat(remote.walks || []).filter((w) => w && !w.deleted && w.by === pup);
     const ok = (e) => {
       if (e.by !== pup || e.at < side.since) return true;
       if (e.type === "forgive") return false;
@@ -4413,6 +4755,8 @@
       if (e.type === "complete") {
         const t = taskById.get(e.taskId);
         const nb = t && t.notBefore ? toMillis(t.notBefore) : 0;
+        // A route task (2.19.0) counts from the pup's own phone only with a walk that's enough by the task's rule.
+        if (t && t.route && !walks.some((w) => w.taskId === t.id && walkCounts(t, w))) return false;
         return !!t && !(Number.isFinite(nb) && e.at < nb);
       }
       if (e.type !== "adjust" || !(e.points > 0)) return true;
@@ -4507,8 +4851,11 @@
     const me = local.deviceId, partner = local.partner ? local.partner.deviceId : "";
     const theirTaskNotes = (remote.taskNotes || []).filter((n) => partner && n.by === partner && n.by !== me);
     const taskNotes = trimNewest(mergeById(local.taskNotes || [], theirTaskNotes, (l, r) => (l.by === me ? l : r.by !== l.by ? l : newer(l, r))), LIMITS.taskNotes);
+    // Walks (2.19.0): each is its walker's alone; only the partner's own come in, and ours never change from outside.
+    const theirWalks = (remote.walks || []).filter((w) => partner && w.by === partner && w.by !== me);
+    const walks = trimNewest(mergeById(local.walks || [], theirWalks, (l, r) => (l.by === me ? l : r.by !== l.by ? l : newer(l, r))), LIMITS.walks);
     const reviewPlan = newer(local.reviewPlan || defaultReviewPlan(), remote.reviewPlan || defaultReviewPlan());
-    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests, submissions, routines, goals, letters, tickets, taskNotes, reviewPlan, ...mergeChatData(local, remote) };
+    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests, submissions, routines, goals, letters, tickets, taskNotes, walks, reviewPlan, ...mergeChatData(local, remote) };
   }
 
   /** Validate a partner's sync payload before merging. */
@@ -4550,6 +4897,7 @@
     // An older partner doesn't send tickets: keep ours.
     if (merged.tickets) state.tickets = merged.tickets.map((t) => ({ ...t }));
     if (merged.taskNotes) state.taskNotes = merged.taskNotes.map((n) => ({ ...n }));
+    if (merged.walks) state.walks = merged.walks.map((w) => ({ ...w }));
     state.submissions = (merged.submissions || []).map((x) => ({ ...x, photos: x.photos.slice() }));
     state.routines = (merged.routines || []).map((r) => ({ ...r, days: r.days.slice(), steps: r.steps.map((x) => ({ ...x, proof: x.proof ? { ...x.proof } : null })) }));
     state.goals = (merged.goals || []).map((g) => ({ ...g, stages: g.stages.map((x) => ({ ...x })) }));
@@ -4597,6 +4945,7 @@
     canHandIn, canSkipProof, submitProof, reviewProof, withdrawProof, proofToReview, proofKeepIds, proofMediaIds, settleHandIns,
     COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,
     canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel, pendingTaskRequest, openCopyOf, TASK_CHANGES,
+    ROUTE_CORRIDORS, WALK, makeRoute, normalizeRoute, parseGpx, analyzeWalk, cleanFixes, trackLength, walkCounts, saveWalk, walkById, geoDist, projector, simplifyPath, fitPath, compass, toE5,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
     defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, seriesOpensAt, routineStartFrom, alignToRepeat, dueSetAt, setOutLate,
     createState, defaultSettings, defaultProfile, touchMember,

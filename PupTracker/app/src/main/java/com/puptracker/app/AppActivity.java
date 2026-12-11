@@ -51,6 +51,7 @@ public class AppActivity extends Activity {
     private static final int REQ_NOTIFICATIONS = 41;
     private static final int REQ_SAVE = 51;
     private static final int REQ_OPEN = 52;
+    private static final int REQ_GPX = 56;
     private static final int REQ_PHOTO = 53;
     private static final int REQ_PROOF_CAMERA = 54;
     private static final int REQ_PROOF_PICK = 55;
@@ -58,6 +59,9 @@ public class AppActivity extends Activity {
     private static final int REQ_LOCATION = 43;
     private static final int MAX_RECORDING_MS = 3 * 60 * 1000;
     private static final int MAX_FILE_BYTES = 10 * 1024 * 1024;
+    /** The only links openDirections opens: Google Maps walking directions between coordinates (2.19.0). */
+    static final java.util.regex.Pattern DIRECTIONS = java.util.regex.Pattern.compile(
+            "^https://www\\.google\\.com/maps/dir/\\?api=1(&(origin|destination|waypoints)=[-0-9.%C|]{1,2000}){2,3}&travelmode=walking$");
     private static final Pattern FILE_NAME = Pattern.compile("^[A-Za-z0-9._-]{1,80}\\.json$");
 
     private static volatile WeakReference<AppActivity> current = new WeakReference<>(null);
@@ -193,6 +197,7 @@ public class AppActivity extends Activity {
      */
     private void takeShare(Intent intent) {
         if (intent == null) return;
+        if (takeGpx(intent)) return;
         if (Intent.ACTION_VIEW.equals(intent.getAction())) {
             Uri u = intent.getData();
             if (u == null || !"puptracker".equals(u.getScheme()) || !"join".equals(u.getHost())) return;
@@ -207,6 +212,42 @@ public class AppActivity extends Activity {
         String text = t.toString();
         sharedText = text.length() > 8000 ? text.substring(0, 8000) : text;
         intent.removeExtra(Intent.EXTRA_TEXT); // handled once, not again after a rotation
+    }
+
+    private volatile String sharedGpx; // a GPX file shared or opened with the app (2.19.0), read on a worker thread
+
+    /** "Share → Pup Tracker" / "Open with" for a GPX route: read it (at most 10 MB) for the page, which only parses it. */
+    private boolean takeGpx(Intent intent) {
+        String type = intent.getType();
+        boolean gpx = type != null && (type.equals("application/gpx+xml") || type.equals("application/gpx"));
+        if (!gpx) return false;
+        Uri u = Intent.ACTION_SEND.equals(intent.getAction()) ? (Uri) intent.getParcelableExtra(Intent.EXTRA_STREAM) : intent.getData();
+        intent.removeExtra(Intent.EXTRA_STREAM);
+        intent.setData(null); // handled once, not again after a rotation
+        if (u == null) return true;
+        final Uri uri = u;
+        new Thread(() -> {
+            String text = readText(uri);
+            if (text == null) return;
+            sharedGpx = text;
+            runOnUiThread(() -> { if (pageReady()) sendEvent("gpxShared", new JSONObject()); });
+        }, "gpx-read").start();
+        return true;
+    }
+
+    /** A small text file the person chose (at most MAX_FILE_BYTES), or null. */
+    private String readText(Uri uri) {
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) return null;
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] chunk = new byte[16384];
+            int n;
+            while ((n = in.read(chunk)) > 0) {
+                buf.write(chunk, 0, n);
+                if (buf.size() > MAX_FILE_BYTES) return null;
+            }
+            return buf.toString("UTF-8");
+        } catch (Exception e) { return null; }
     }
 
     @Override protected void onResume() {
@@ -355,6 +396,17 @@ public class AppActivity extends Activity {
                     } catch (JSONException ignored) { }
                     sendEvent("proofPhoto", r);
                 }, "proof-photo").start();
+            } else if (requestCode == REQ_GPX) {
+                if (resultCode != RESULT_OK || uri == null) { d.put("ok", false); sendEvent("gpxOpened", d); return; }
+                new Thread(() -> {
+                    String text = readText(uri);
+                    JSONObject r = new JSONObject();
+                    try {
+                        r.put("ok", text != null);
+                        if (text != null) r.put("content", text); else r.put("error", "That file couldn't be read (or it's larger than 10 MB).");
+                    } catch (JSONException ignored) { }
+                    runOnUiThread(() -> sendEvent("gpxOpened", r));
+                }, "gpx-read").start();
             } else if (requestCode == REQ_OPEN) {
                 if (resultCode != RESULT_OK || uri == null) { d.put("ok", false); sendEvent("fileOpened", d); return; }
                 try (InputStream in = getContentResolver().openInputStream(uri)) {
@@ -837,6 +889,56 @@ public class AppActivity extends Activity {
                 Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()));
                 try { startActivity(i); } catch (ActivityNotFoundException ignored) { }
             });
+        }
+
+        // --- walking routes (2.19.0)
+
+        /** Start a walk or a route recording: "ok", "permission", "gps-off", "busy" or "bad" (see WalkService.start). */
+        @JavascriptInterface public String walkStart(String json) {
+            if (!trusted() || json == null || json.length() > 64_000) return "bad";
+            return WalkService.start(AppActivity.this, json);
+        }
+
+        @JavascriptInterface public void walkStop() { if (trusted()) WalkService.stop(AppActivity.this); }
+
+        @JavascriptInterface public String walkState() { return trusted() ? WalkService.state(AppActivity.this) : "{}"; }
+
+        @JavascriptInterface public String walkFixes(int from) { return trusted() ? WalkService.fixes(AppActivity.this, Math.max(0, from)) : "[]"; }
+
+        @JavascriptInterface public void walkClear() { if (trusted()) WalkService.clear(AppActivity.this); }
+
+        /** Pick a GPX file (no storage permission needed); the result arrives as "gpxOpened". */
+        @JavascriptInterface public void openGpx() {
+            if (!trusted()) return;
+            runOnUiThread(() -> {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                        .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/gpx+xml", "application/gpx", "application/xml", "text/xml", "application/octet-stream"});
+                try { startActivityForResult(i, REQ_GPX); } catch (ActivityNotFoundException ignored) { }
+            });
+        }
+
+        /** A GPX file shared with the app, once (or ""). */
+        @JavascriptInterface public String takeSharedGpx() {
+            if (!trusted()) return "";
+            String t = sharedGpx;
+            sharedGpx = null;
+            return t == null ? "" : t;
+        }
+
+        /**
+         * Walking directions in the phone's maps app (Google Maps if there, else any): only a Google Maps directions
+         * link the app built itself (coordinates, travelmode=walking). The app sends nothing; the maps app does.
+         */
+        @JavascriptInterface public boolean openDirections(String url) {
+            if (!trusted() || url == null || url.length() > 4000 || !DIRECTIONS.matcher(url).matches()) return false;
+            Uri uri = Uri.parse(url);
+            runOnUiThread(() -> {
+                try { startActivity(new Intent(Intent.ACTION_VIEW, uri).setPackage("com.google.android.apps.maps")); }
+                catch (ActivityNotFoundException e) {
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); } catch (ActivityNotFoundException ignored) { }
+                }
+            });
+            return true;
         }
 
         @JavascriptInterface public void openFile() {

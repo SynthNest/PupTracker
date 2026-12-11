@@ -215,6 +215,7 @@
     <section id="tracker" class="view" role="region" aria-labelledby="tab-tracker" hidden>
       <div class="section-head"><div><p class="eyebrow">ONLY WITH CONSENT</p><h2>📍 Tracker</h2></div></div>
       <div id="tracker-list"></div>
+      <div id="walk-history"></div>
       <div class="panel note"><h3>How it works</h3>
         <p>Nothing is shared until you both make a location-sharing agreement <em>and</em> each of you switches on sharing
           your own location here. You can switch yours off any time, and that's always okay.</p>
@@ -543,6 +544,26 @@
         <label class="check proof-voice" for="task-proof-voice"><input type="checkbox" id="task-proof-voice"> 🎙️ A voice recording</label>
         <p class="muted tiny" id="task-proof-hint"></p>
       </fieldset>
+      <fieldset class="proof-field route-field" id="route-field">
+        <legend>🗺️ Walking route</legend>
+        <p class="muted tiny" id="route-hint">Optional. Walk the route once to record it, or import a GPX file. The walk is then checked by GPS on the walker's phone.</p>
+        <div class="route-preview" id="route-preview" hidden></div>
+        <p class="route-info" id="route-info" hidden></p>
+        <div class="button-row" id="route-buttons">
+          <button type="button" class="secondary small" id="route-record">🔴 Record by walking it</button>
+          <button type="button" class="secondary small" id="route-gpx">📂 Import GPX</button>
+          <button type="button" class="secondary small" id="route-remove" hidden>Remove route</button>
+        </div>
+        <div id="route-options" hidden>
+          <label for="route-corridor">How close to the route still counts</label>
+          <select id="route-corridor"><option value="25">25 m (strict)</option><option value="40">40 m</option><option value="60">60 m</option><option value="100">100 m (relaxed)</option></select>
+          <label for="route-auto">When it counts</label>
+          <select id="route-auto"><option value="0">The walk is checked first</option><option value="75">By itself at 75% walked</option><option value="85">By itself at 85% walked</option><option value="95">By itself at 95% walked</option></select>
+          <p class="muted tiny" id="route-auto-hint"></p>
+        </div>
+        <p class="muted tiny" id="route-nonative" hidden>Recording and importing routes need the Pup Tracker app on Android.</p>
+        <p class="field-error" id="err-route" role="alert"></p>
+      </fieldset>
       <label for="task-note">Optional note</label>
       <textarea id="task-note" maxlength="180" placeholder="Helpful details or encouragement"></textarea>
       <div class="dialog-actions"><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="save-task">Add task</button></div>
@@ -637,11 +658,24 @@
   </dialog>
 
   <!-- Hand in proof for a task -->
+  <!-- Walking routes (2.19.0): before, during and after a walk, and recording a new route -->
+  <dialog id="walk-dialog" class="walk-dialog" aria-labelledby="walk-title">
+    <div class="dialog-head"><div><p class="eyebrow" id="walk-eyebrow">WALK</p><h2 id="walk-title">Walk</h2></div><button type="button" class="icon-button" id="walk-close" aria-label="Close">✕</button></div>
+    <div class="walk-map" id="walk-map"></div>
+    <p class="walk-status" id="walk-status" role="status" aria-live="polite"></p>
+    <div class="walk-stats" id="walk-stats"></div>
+    <div id="walk-body"></div>
+  </dialog>
+
   <dialog id="handin-dialog" aria-labelledby="handin-title">
     <form method="dialog" id="handin-form" novalidate>
       <div class="dialog-head"><div><p class="eyebrow">HAND IN</p><h2 id="handin-title">Task</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
       <p class="muted" id="handin-needs"></p>
       <p class="returned-note" id="handin-returned" hidden></p>
+      <div id="handin-walk-block" hidden>
+        <h3 class="mini-head">Your walk</h3>
+        <div id="handin-walk"></div>
+      </div>
       <div id="handin-photo-block">
         <h3 class="mini-head">Photos <span id="handin-photo-count" class="muted tiny"></span></h3>
         <div class="proof-photos" id="handin-photos"></div>
@@ -666,6 +700,7 @@
       <div class="dialog-head"><div><p class="eyebrow">CHECK THE PROOF</p><h2 id="review-title">Task</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
       <p class="muted" id="review-meta"></p>
       <p class="proof-note" id="review-note" hidden></p>
+      <div id="review-walk"></div>
       <div class="proof-photos big" id="review-photos"></div>
       <div id="review-audio" class="voice-box"></div>
       <p class="muted tiny" id="review-status" role="status"></p>

@@ -17,6 +17,7 @@
          the app is closed, with a visible "Live notifications are on" notification. Clicks may vibrate. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
     <!-- Internet sync with Live notifications: stay awake for a few seconds at each meeting slot. -->
@@ -65,6 +66,20 @@
                 <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <data android:mimeType="text/plain"/>
+            </intent-filter>
+            <!-- "Share → Pup Tracker" for a GPX route file (2.19.0): the app reads its points, nothing is fetched. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="application/gpx+xml"/>
+                <data android:mimeType="application/gpx"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:scheme="content"/>
+                <data android:mimeType="application/gpx+xml"/>
+                <data android:mimeType="application/gpx"/>
             </intent-filter>
             <!-- A tapped invite link (2.5.3): puptracker://join?i=PUPI1.… The app shows it and asks before joining. -->
             <intent-filter>
@@ -139,6 +154,8 @@
         <provider android:name=".CaptureProvider" android:authorities="${applicationId}.capture"
             android:exported="false" android:grantUriPermissions="true"/>
         <service android:name=".LiveService" android:exported="false" android:foregroundServiceType="connectedDevice"/>
+        <!-- Walking routes (2.19.0): GPS while a walk or a route recording runs, started by the person. -->
+        <service android:name=".WalkService" android:exported="false" android:foregroundServiceType="location"/>
         <service android:name=".MailCheckJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <receiver android:name=".ReminderReceiver" android:exported="false"/>
         <receiver android:name=".PunchWakeReceiver" android:exported="false"/>

@@ -364,6 +364,21 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zx. Walking routes (2.19.0, both phones need it)
+- [ ] Owner: Add task → 🗺️ Walking route → **Record by walking it** → Start recording. Walk a short loop outside (the
+      notification says "Recording a route"), tap the notification → **Stop and use it**: the task form comes back with
+      the route drawn and its length. Add the task.
+- [ ] Or **Import GPX** with a file from a hiking app: the route shows "from a GPX file".
+- [ ] Pup: 🚶 on the task → the route, start (green) and finish. **Start walk**: "On the route ✓". Lock the phone and
+      walk ~70 m away from the route for a minute: the phone buzzes 3 times and the notification says "Off the route".
+      Back on the route: one short buzz.
+- [ ] **Finish** → the result (distance, time, %, detours) → **Hand it in** with a message. The owner's **Check** shows
+      the walk (the path only if the pup ticked "Let … see the path I walk") → Approve → points on both phones.
+- [ ] A task set to count by itself at 85%: walking all of it gives "That counts 🎉" and the points at once.
+- [ ] **Stop: I'm not safe** → saved, marked 🛑, Check in offered. **🗺️ Google Maps** opens walking directions.
+- [ ] Tracker → 🚶 Walks lists them. With an older app on the other phone, a route task shows as a normal proof task
+      there, and ticking it from the old app doesn't earn points on the owner's phone.
+
 ## 4zw. Asking about a task (2.18.6, both phones need it)
 - [ ] As the pup, 🙋 on a task → Pause it, Back on a day → Send: the task shows "🙋 Asked to pause it until …". On the
       owner's phone the request says "⏸️ Pause “…” until …" with **Pause it**; approving moves the task to that day

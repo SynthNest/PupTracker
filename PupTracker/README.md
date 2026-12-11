@@ -213,6 +213,28 @@ server and no third-party service**.
   - A routine can be set to rest for a while (the streak waits), changed (today's untouched steps follow), or removed (points already earned stay).
   - **Made after its time (2.13.3):** a routine made (or changed) after that day's time starts the next time it's on, so
     nothing shows up late. Changing the time to one that's already over moves today's steps no earlier.
+- **Walking routes (2.19):** a task can be a walk along a set route, checked by GPS on the walker's phone.
+  - Whoever sets tasks adds the route in the task form: **Record by walking it** (the phone follows the GPS, also with
+    the screen off, and makes the route from it) or **Import GPX** (from any walking or hiking app; a GPX file can also
+    be shared to Pup Tracker). They choose how close still counts (25–100 m) and whether the walk is checked first or
+    counts by itself at 75, 85 or 95% walked.
+  - The walker taps 🚶 on the task, sees the route drawn (start, finish, how far, about how long) and taps **Start
+    walk**. Android shows a "using location" notice while it runs; nothing is recorded before or after.
+  - While walking: the route with the part already walked, the path so far, where you are, "On the route ✓" or "Off
+    the route: about 70 m. It's to the north-east ↗", distance, time and %. The phone buzzes when you've really left
+    the route (more than ~30 seconds and ~60 m away, so crossing a street doesn't count) and again when you're back,
+    also with the screen off.
+  - **Stop: I'm not safe** stops at once, saves the walk marked that way, and offers a check-in. Pausing (or a red
+    check-in) stops a walk too. **Cancel** throws it away.
+  - The result: distance, time, how much of the route, whether the finish was reached, every detour (how long, how
+    far), and warnings for faster than walking (a bike or a car), a fake-location app, or long GPS gaps.
+  - It's handed in like photo proof (with a message) and checked by the other person, or counts at once when the task
+    says so and the walk was honest. The other phone checks that rule too, so an edited phone can't claim a walk.
+  - **Privacy:** the other person sees the summary. The exact path only if the walker ticks "Let … see the path I walk"
+    for that walk. Routes are drawn by the app itself as lines, with no map pictures, so nothing is fetched from
+    anywhere. **Open in Google Maps** (asked first) hands the route's points to the maps app for walking directions;
+    Google Maps may pick slightly different streets between them, and the app's own check is what counts.
+  - Tracker → **🚶 Walks** lists the latest walks with their maps.
 - **Training goals** (Progress → Training goals; set by the owner): something to work towards in stages, in order, each worth some points.
   - The owner marks the next stage done when the pup gets there (on your own or as equals, anyone can). The points go to the pup. **Undo last** takes them off again.
   - Editing keeps the stages already done; the stages still to do can be renamed, reordered, added or removed.
