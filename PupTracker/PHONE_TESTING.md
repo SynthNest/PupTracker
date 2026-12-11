@@ -364,6 +364,14 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zq. IPv4 or IPv6 (2.18.0, relay 2.9.6)
+- [ ] Once the relay PC says "Relay 2.9.6": its log has "Phones are told this relay also answers on IPv4 and IPv6".
+- [ ] On mobile data, Settings → Stay in sync when apart → Connection diary: "On mobile data. Relay: connected over
+      IPv6 (or IPv4), pings every … min. IPv4/IPv6 on this network: …". Over a day or two the pings should climb;
+      a screenshot after a night with Live on, plus Settings → Battery → Pup Tracker, shows whether it helped.
+- [ ] Letters, pause and check-ins still arrive within seconds both ways, on Wi-Fi and on mobile data.
+- [ ] A partner still on 2.17.x keeps syncing normally through the new relay.
+
 ## 4zp. Welcome tour (2.17.1)
 - [ ] A new install (or a phone where the app was never opened): the tour starts by itself, Back/Next/Skip work, the
       spotlight sits on each tab, "Pair now" opens Settings at pairing. Only then Android asks about notifications.

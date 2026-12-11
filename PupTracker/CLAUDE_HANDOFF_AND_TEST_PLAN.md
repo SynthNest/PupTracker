@@ -2963,3 +2963,44 @@ first start: tour started by itself, steps 1–7 screenshotted (spotlight on the
 with the pair card at the top and `pup_tour=done`; after `pm clear --user 10` with the final build: tour first, no
 permission dialog; Skip → the permission dialog. Celebration preview: 16 bits at the screen centre. The test user was
 removed afterwards. Tests: Node 134, JVM 163, lint 0.
+
+## 83. v2.18.0 + relay 2.9.6: IPv4 or IPv6, learned per network (2026-12-10)
+**Asked:** the owner's EXPERIMENTAL_SYNC_IDEAS.md (relay-driven keepalive, IPv4/IPv6 path memory, diary-predicted
+wake-ups, a UDP side channel, partner-assisted delivery, HTTP/2-QUIC framing). Verdicts (told to the owner): relay-driven
+pings can't help (letters already arrive at once while the line is up; when it's down the relay can't reach the phone),
+diary prediction has no time data and would be a privacy step back, UDP mappings die sooner than TCP on mobile, a
+partner's phone is behind the same kind of NAT, heavier web framing only if a carrier kills the current line. Built #2.
+**Why it helps:** the owner's relay address is a literal IPv4, so phones only ever used IPv4; many mobile networks are
+IPv6 inside and push IPv4 through a NAT64/CGNAT translator that forgets quiet connections sooner. Fewer pings for the
+same reliability = fewer radio wake-ups.
+**Relay (PupRelay 2.9.6):** new line frame 'I' right after 'H': (len 4|16, address, port(2)) each, one per kind.
+`alsoAt(list)` drops non-internet addresses unless `announceLocal` (tests, and `--also-at` on the command line, which
+takes literal "ipv4:port,[ipv6]:port"). RelayApp.announce() (called from update()) tells the public IPv4 (router's or
+typed) and the lasting IPv6 it already finds (`findAddresses`, SuffixOrigin not Random). Old apps skip unknown frames
+(RelayLine reads the body first; default case), verified on an emulator with 2.17.1.
+**App:** `RelayLine`: `family` (4/6), `memoryKey(f)` (IPv4 = the line name, as before, so 2.15 lessons carry over;
+IPv6 = name + "|6"), `choose()`, `ordered()`, `useFamily()` (a switch loads that kind's learned pings), `kindFailed()`.
+Choice: no known network → as listed (typed first); a kind marked unreachable goes last; nothing learned → IPv6 first;
+one unknown → try it only if the known one's ceiling < 25; else higher ceiling, then higher ping, tie → the one in use.
+After each relay ping, if the other kind would be chosen, the line renews quietly (like the ping-step renewal). While the
+other kind is left to try, a kind gets `otherKindTimeoutMs` (4 s). A kind that can't connect, or connects but fails before
+the relay's 'H' (refusal by key, not-a-relay, closed), is marked unreachable (`NetMemory.noteUnreachable`, 12 h,
+saved as an 8th field; 7-field lines still load) so the line can't get stuck on a wrong IPv6 address. `noteReachable`
+on 'H'. `LanSync`: `heardAlsoAt` keeps internet addresses (debug: any but loopback) per relay hash in prefs
+`pup_relay_also`; `lineTargets(relay)` = relayTargets + those (with the relay key remembered for them); only lines use
+them (pairing, mailbox posts, updates unchanged). Diary JSON: `family`, `other`, `otherPing`, `otherCeiling`,
+`otherDown`, `network` (mobile/wifi); app.js shows "On mobile data. Relay: connected over IPv6, pings every 18 min. IPv4
+on this network: …".
+**Tests:** `RelayFamilyTest` (11, real relay; "IPv6"/"IPv4" are ::1/127.0.0.1 through middle boxes that can swallow
+traffic): the frame is told and parsed, a real relay only tells internet addresses, an old handler is fine, no network →
+typed first, new network → IPv6, refused IPv6 → IPv4 at once and skipped after, IPv6 that isn't the relay doesn't
+strand the line, per-kind learning and switching back (8/4/2 steps), switch at a ping without a "down", IPv4 at 25 never
+tries IPv6, unreachable marks (expiry, save/load, old format). JVM 174, Node 134, lint 0.
+**Emulators (API 33, A = Pup, B = Nebula):** the emulators have IPv6 to the PC (fec0::2). Private test relay on 48401
+with `--also-at [fec0::2]:48401`: both phones stored the address, their lines reopened over IPv6 (relay log "opened from
+0:0:0:…"), diary "On Wi-Fi/mobile data. Relay: connected over IPv6…", pause synced both ways. Relay restarted with
+`--also-at [2001:db8::1]:48401` (unreachable): after an app restart both fell back to IPv4 (~9 s incl. app start), diary
+"IPv6 on this network: couldn't connect lately", the next restart connected in 1.3 s (IPv6 skipped), pause synced both
+ways. B downgraded to the 2.17.1 release: its line stayed open and exchanged letters with A through the 2.9.6 relay.
+Put back: B on the debug build, both relays back to the real relay, A paused, test relay stopped, C: cleaned.
+**Not verified:** real carrier IPv6 on the owner's Samsung (whether IPv6 really lasts longer there): PHONE_TESTING 4zq.

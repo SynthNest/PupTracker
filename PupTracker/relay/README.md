@@ -182,6 +182,11 @@ During setup (before **Set it up for me** finished) an update is downloaded but 
 A relay run as `java PupRelay.java` (like `start-relay.ps1`) doesn't update itself: it checks about every 8 hours and
 says in its log when a newer relay is out (`--no-update-check` turns that off).
 
+Since relay 2.9.6 the relay tells each phone's line where else it answers (its public IPv4 and lasting IPv6), so phones
+can use whichever lasts longer on their network. PupRelay.exe finds both by itself (the window's addresses). A relay run
+as `java PupRelay.java` tells nothing unless given `--also-at 203.0.113.5:48400,[2001:db8::5]:48400` (literal
+addresses with the port that reaches the relay from outside).
+
 Signing tool: `java relay\setup\UpdateSigner.java keygen|public|sign KEYFILE [FILE]` (keygen refuses to replace a key).
 
 ## Secure web connections (2.8)

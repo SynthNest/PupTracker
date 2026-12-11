@@ -19,12 +19,17 @@ import java.util.Map;
  * CEILING_KEEP_MS, then the longer step is tried again once (it may have been the relay computer that was off).
  * Until a network is known ({@link #useNetwork}), nothing is remembered or answered, which is how the app was before.
  *
+ * <p>2.18.0: a relay reached over both IPv4 and IPv6 is two entries (see RelayLine.memoryKey), each with its own pings;
+ * a kind of address that couldn't be reached on a network is marked for UNREACHABLE_KEEP_MS, so the line doesn't wait
+ * for it on every connection there.
+ *
  * <p>Plain Java, unit tested on the JVM.
  */
 public final class NetMemory {
     static final int MAX_NETS = 12, MAX_RELAYS = 8;
     static final long CEILING_KEEP_MS = 2L * 24 * 3600_000;
     static final long FORGET_MS = 90L * 24 * 3600_000;
+    static final long UNREACHABLE_KEEP_MS = 12L * 3600_000;
 
     /** Gets the whole memory as text whenever it changed (to keep it across restarts). */
     public interface Saver { void save(String data); }
@@ -33,6 +38,7 @@ public final class NetMemory {
         int ping, ceiling = RelayLine.MAX_PING_MINUTES;
         long ceilingAt;
         String way = "";
+        long unreachableAt; // 2.18.0: couldn't be reached on this network then (0: fine)
     }
 
     private static final class Net {
@@ -50,7 +56,7 @@ public final class NetMemory {
         if (saved == null) return;
         for (String line : saved.split("\n")) {
             String[] f = line.split("\t", -1);
-            if (f.length != 7 || f[0].isEmpty() || f[2].isEmpty()) continue;
+            if ((f.length != 7 && f.length != 8) || f[0].isEmpty() || f[2].isEmpty()) continue; // 8 since 2.18.0
             try {
                 Net n = nets.get(f[0]);
                 if (n == null) { n = new Net(); nets.put(f[0], n); }
@@ -61,6 +67,7 @@ public final class NetMemory {
                 r.ceiling = clampPing(Integer.parseInt(f[4]));
                 r.ceilingAt = Long.parseLong(f[5]);
                 r.way = f[6];
+                if (f.length == 8) r.unreachableAt = Long.parseLong(f[7]);
                 if (n.relays.size() < MAX_RELAYS) n.relays.put(f[2], r);
             } catch (NumberFormatException ignored) { /* a damaged line is forgotten */ }
         }
@@ -123,6 +130,27 @@ public final class NetMemory {
         save();
     }
 
+    /** Whether this (relay, kind of address) couldn't be reached on this network lately (2.18.0). */
+    public synchronized boolean unreachable(String relay, long now) {
+        Relay r = relay(relay, false);
+        return r != null && r.unreachableAt > 0 && now - r.unreachableAt < UNREACHABLE_KEEP_MS && now >= r.unreachableAt;
+    }
+
+    public synchronized void noteUnreachable(String relay, long now) {
+        Relay r = relay(relay, true);
+        if (r == null) return;
+        r.unreachableAt = now;
+        save();
+    }
+
+    /** It was reached: forget that it once wasn't. */
+    public synchronized void noteReachable(String relay) {
+        Relay r = relay(relay, false);
+        if (r == null || r.unreachableAt == 0) return;
+        r.unreachableAt = 0;
+        save();
+    }
+
     /** Everything, as one line per relay per network. */
     public synchronized String saved() {
         StringBuilder b = new StringBuilder();
@@ -130,7 +158,8 @@ public final class NetMemory {
             for (Map.Entry<String, Relay> e : n.getValue().relays.entrySet()) {
                 Relay r = e.getValue();
                 b.append(n.getKey()).append('\t').append(n.getValue().used).append('\t').append(e.getKey()).append('\t')
-                        .append(r.ping).append('\t').append(r.ceiling).append('\t').append(r.ceilingAt).append('\t').append(r.way).append('\n');
+                        .append(r.ping).append('\t').append(r.ceiling).append('\t').append(r.ceilingAt).append('\t').append(r.way)
+                        .append('\t').append(r.unreachableAt).append('\n');
             }
         }
         return b.toString();

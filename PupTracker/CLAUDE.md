@@ -60,6 +60,7 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
     secure web traffic, 2.8), `UdpLink`,
     `RemotePair`, `RemoteLink`, `SyncCrypto`, `SyncProtocol`, `Mailbox`; 2.15: `NetMemory` (per-network ping
     interval and transport, prefs `pup_netmem`), `SlotPlan` (direct-slot intervals, back off for partners not met),
+    2.18: `RelayLine` picks IPv4 or IPv6 per network (relay 'I' frame, prefs `pup_relay_also`, `RelayFamilyTest`),
     `LineDiary` (Settings → Connection diary counts, prefs `pup_diary`). Plan and verdicts: `CONNECTIVITY_PLAN.md`.
   - Widgets (2.5.11): `ClickerWidget`, `TasksWidget`, `CheckinWidget`, `WidgetTapReceiver` (not exported),
     `WidgetRunner` (headless WebView when the app is closed), `Widgets`, `WidgetPickActivity`.
@@ -82,7 +83,7 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect (2.17.0): Node 134+ pass, JVM 163+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+Expect (2.18.0): Node 134+ pass, JVM 174+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
 `app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
 `RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
 stopped before believing a failure. Never claim a test passed without running it.
