@@ -138,6 +138,16 @@
     return `${prefix || "x"}-${Date.now().toString(36)}${randomHex(8)}`;
   }
 
+  /**
+   * The time to stamp on a change to a record last stamped `prev` (2.14.2): never earlier than what it replaces, so a
+   * change always wins over the version it was made from, even when this phone's clock is slow, or the other phone's
+   * was set ahead. (Sync keeps the newest stamp; both phones still end up the same.)
+   */
+  function nextStamp(prev, now) {
+    const p = Number(prev);
+    return Math.max(now, Number.isFinite(p) ? p + 1 : 0);
+  }
+
   // ------------------------------------------------------------ date/time
 
   function daysInMonth(y, m) { return new Date(Date.UTC(y, m, 0)).getUTCDate(); }
@@ -400,7 +410,8 @@
     // Sharing my location needs the agreement too: when it ends (or its wording changes), my switch goes off, and it
     // only comes on again when I switch it on myself (2.11).
     if (state.settings.shareLocation && !locationAgreement(state, now)) state.settings.shareLocation = false;
-    state.members[state.deviceId] = { ...memberFromProfile(state.profile, state.settings, now), locShare: state.settings.shareLocation === true };
+    const prev = state.members[state.deviceId];
+    state.members[state.deviceId] = { ...memberFromProfile(state.profile, state.settings, nextStamp(prev && prev.updatedAt, now)), locShare: state.settings.shareLocation === true };
   }
 
   // ------------------------------------------------------------ location sharing (2.11)
@@ -716,7 +727,7 @@
     if (!startChanged && task.repeat && task.repeat.start && !(input.repeat && input.repeat.start)) v.value.repeat.start = task.repeat.start;
     const moved = v.value.due !== task.due;
     if (moved) v.value.due = firstDueFrom(v.value, ctx.now);
-    Object.assign(task, v.value, { updatedAt: ctx.now, updatedBy: ctx.by }, moved ? { dueSetAt: ctx.now } : {});
+    Object.assign(task, v.value, { updatedAt: nextStamp(task.updatedAt, ctx.now), updatedBy: ctx.by }, moved ? { dueSetAt: ctx.now } : {});
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-edited", ref: task.id, text: task.title });
     return { ok: true, task };
   }
@@ -737,7 +748,7 @@
     if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const task = findTask(state, id);
     if (!task) return { ok: false };
-    task.deleted = true; task.updatedAt = ctx.now; task.updatedBy = ctx.by;
+    task.deleted = true; task.updatedAt = nextStamp(task.updatedAt, ctx.now); task.updatedBy = ctx.by;
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-deleted", ref: task.id, text: task.title });
     return { ok: true, task };
   }
@@ -758,7 +769,9 @@
     const pend = pendingSubmission(state, id);
     if (pend && !ctx.proofOk) closeSubmission(pend, "approved", "", ctx);
     // The points go to the pup the task is for, even when the owner ticks it on their behalf.
-    state.ledger.push({ id: newId("l"), type: "complete", taskId: id, title: task.title, points: task.points, at: ctx.now, by: ctx.by, for: task.assignee || ctx.earner || earnerFor(state, ctx.by), due: task.due });
+    // After an undo, the new tick goes after it in the ledger even if this phone's clock is behind the undo's (2.14.2).
+    const lastUndo = state.ledger.reduce((m, e) => (e.type === "reopen" && e.taskId === id && e.at > m ? e.at : m), -Infinity);
+    state.ledger.push({ id: newId("l"), type: "complete", taskId: id, title: task.title, points: task.points, at: lastUndo > -Infinity ? nextStamp(lastUndo, ctx.now) : ctx.now, by: ctx.by, for: task.assignee || ctx.earner || earnerFor(state, ctx.by), due: task.due });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-completed", ref: id, text: task.title });
     const next = addNextOccurrence(state, task, ctx);
     return { ok: true, next, points: task.points };
@@ -1408,7 +1421,7 @@
     const task = state.tasks.find((t) => t.id === id);
     if (!c || !task) return { ok: false, reason: "not-done" };
     if (lockedDone(c)) return { ok: false, reason: "locked" };
-    state.ledger.push({ id: newId("l"), type: "reopen", taskId: id, title: task.title, points: -c.points, at: Math.max(ctx.now, c.at), by: ctx.by, for: forOf(c) });
+    state.ledger.push({ id: newId("l"), type: "reopen", taskId: id, title: task.title, points: -c.points, at: nextStamp(c.at, ctx.now), by: ctx.by, for: forOf(c) });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-reopened", ref: id, text: task.title });
     return { ok: true, points: c.points };
   }
@@ -1456,7 +1469,7 @@
       reward = { id: newId("r"), deleted: false };
       state.rewards.push(reward);
     }
-    Object.assign(reward, v.value, { updatedAt: ctx.now, updatedBy: ctx.by });
+    Object.assign(reward, v.value, { updatedAt: nextStamp(reward.updatedAt, ctx.now), updatedBy: ctx.by });
     addActivity(state, { at: ctx.now, by: ctx.by, type: id ? "reward-edited" : "reward-added", ref: reward.id, text: reward.title });
     return { ok: true, reward };
   }
@@ -1465,7 +1478,7 @@
     if (!canManage(state, ctx.by)) return { ok: false };
     const r = state.rewards.find((x) => x.id === id && !x.deleted);
     if (!r) return { ok: false };
-    r.deleted = true; r.updatedAt = ctx.now; r.updatedBy = ctx.by;
+    r.deleted = true; r.updatedAt = nextStamp(r.updatedAt, ctx.now); r.updatedBy = ctx.by;
     addActivity(state, { at: ctx.now, by: ctx.by, type: "reward-deleted", ref: id, text: r.title });
     return { ok: true };
   }
@@ -4375,7 +4388,7 @@
     validateAgreementInput, saveAgreement, respondAgreement, deleteAgreement, agreementStatus, canEditAgreement, consentMembers,
     dailyCounts, streaks, summary, badges, taskSide, todayCounts, attention,
     validateData, migrateV1, parseBackup, serializeBackup, applyData, loadState, serializeState,
-    BOOK_FORMAT, BOOK_BACKUP_FORMAT, MAX_PARTNERS, relKey, newBook, bookStates, serializeBook, loadBook, addRel, removeRel, shareProfile, serializeBookBackup,
+    nextStamp, BOOK_FORMAT, BOOK_BACKUP_FORMAT, MAX_PARTNERS, relKey, newBook, bookStates, serializeBook, loadBook, addRel, removeRel, shareProfile, serializeBookBackup,
     syncPayload, mergeShared, validateSyncPayload, applyMerge, applyNativeActions,
     yellowBoard, decideYellow, canDecideYellow, yellowStatus, locationAgreement, sharesLocation, setShareLocation, NEWER_KINDS,
     STREAK_BONUS, validateRoutineInput, saveRoutine, deleteRoutine, findRoutine, syncRoutineTasks, routineStreak, processRoutines, routineBoard, routinePerson, daysOff,

@@ -2727,3 +2727,67 @@ test("saved rewards: gifts cost nothing; as equals a redeem can be saved; older 
   // Saved in a backup and loaded again.
   assert.equal(C.loadState(C.serializeState(a), null, ctx(at(W + "11:09"))).state.tickets.length, 1);
 });
+
+// ------------------------------------------------------------------ clock-proof changes (2.14.2)
+
+test("2.14.2: a change always wins over the version it replaced, even with a slow or fast clock", () => {
+  assert.equal(C.nextStamp(100, 50), 101, "slow clock: just after what it replaces");
+  assert.equal(C.nextStamp(100, 500), 500, "normal: the phone's own time");
+  assert.equal(C.nextStamp(undefined, 7), 7);
+
+  // Equal partners. A's clock is an hour ahead; B edits the same task after seeing A's edit.
+  const { a, b } = linked();
+  const t = C.addTask(a, task("Walk"), as("d-a", "2026-03-01T10:00")).task;
+  syncBoth(a, b, at("2026-03-01T10:01"));
+  assert.ok(C.updateTask(a, t.id, { ...task("Walk (A, clock ahead)") }, as("d-a", "2026-03-01T11:05")).ok);
+  syncBoth(a, b, at("2026-03-01T10:06"));
+  assert.ok(C.updateTask(b, t.id, { ...task("Walk (B, later)") }, as("d-b", "2026-03-01T10:07")).ok);
+  syncBoth(a, b, at("2026-03-01T10:08"));
+  for (const s of [a, b]) assert.equal(s.tasks.find((x) => x.id === t.id).title, "Walk (B, later)", "B's later edit wins on both phones");
+
+  // Deleting with a slow clock still deletes on both phones.
+  assert.ok(C.deleteTask(b, t.id, as("d-b", "2026-03-01T09:00")).ok);
+  syncBoth(a, b, at("2026-03-01T10:09"));
+  for (const s of [a, b]) assert.equal(s.tasks.find((x) => x.id === t.id).deleted, true);
+
+  // Rewards: an edit and a removal made with a slow clock.
+  const r = C.saveReward(a, null, { title: "Movie night", emoji: "🎬", cost: 20, description: "" }, as("d-a", "2026-03-01T11:10")).reward;
+  syncBoth(a, b, at("2026-03-01T10:10"));
+  assert.ok(C.saveReward(b, r.id, { title: "Movie night out", emoji: "🎬", cost: 25, description: "" }, as("d-b", "2026-03-01T10:11")).ok);
+  syncBoth(a, b, at("2026-03-01T10:12"));
+  for (const s of [a, b]) assert.equal(s.rewards.find((x) => x.id === r.id).cost, 25);
+  assert.ok(C.deleteReward(b, r.id, as("d-b", "2026-03-01T10:13")).ok);
+  syncBoth(a, b, at("2026-03-01T10:14"));
+  for (const s of [a, b]) assert.equal(s.rewards.find((x) => x.id === r.id).deleted, true);
+});
+
+test("2.14.2: pausing still reaches the partner after this phone's clock went back", () => {
+  const { a, b } = linked();
+  // B's clock was set a day ahead when it last synced, then put right: A holds B's profile stamped in the "future".
+  const oneWay = (from, to, fromNow, toNow) => {
+    const p = C.validateSyncPayload(JSON.parse(JSON.stringify(C.syncPayload(from, fromNow))));
+    assert.ok(p.ok);
+    C.applyMerge(to, C.mergeShared(to, p.data), toNow);
+  };
+  oneWay(b, a, at("2026-03-02T10:00"), at("2026-03-01T10:00"));
+  assert.equal(a.members["d-b"].updatedAt, at("2026-03-02T10:00"));
+  b.settings.paused = true; C.touchMember(b, at("2026-03-01T10:05"));
+  syncBoth(a, b, at("2026-03-01T10:06"));
+  assert.equal(a.members["d-b"].paused, true, "the partner sees the pause at once");
+  b.settings.paused = false; C.touchMember(b, at("2026-03-01T10:07"));
+  syncBoth(a, b, at("2026-03-01T10:08"));
+  assert.equal(a.members["d-b"].paused, false);
+});
+
+test("2.14.2: tick, undo, tick again with a slow clock leaves the task done once", () => {
+  const s = emptyState();
+  const t = addT(s, {});
+  assert.ok(C.completeTask(s, t.id, ctx("2026-03-01T10:00")).ok);
+  assert.ok(C.reopenTask(s, t.id, ctx("2026-03-01T10:00")).ok, "undone in the same millisecond");
+  assert.ok(C.completeTask(s, t.id, ctx("2026-03-01T09:30")).ok, "ticked again with the clock half an hour behind");
+  const f = C.foldLedger(s.ledger);
+  assert.ok(f.done.has(t.id), "done after the second tick");
+  assert.equal(f.balance, 10, "points counted once");
+  const [c1, r1, c2] = s.ledger.filter((e) => e.taskId === t.id);
+  assert.ok(c1.at < r1.at && r1.at < c2.at, "ledger order follows what happened");
+});
