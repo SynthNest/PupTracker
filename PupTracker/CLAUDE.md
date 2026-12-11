@@ -160,6 +160,10 @@ exe the way people start it too: double-click / no options (2.9.0 crashed only t
   disagree about who is who: compare `deviceId` and `partner.deviceId` in `localStorage.pup_state_v2` on both.
   `C.validateSyncPayload` in Node on the sender's `files/live-snapshot-*.json` (pulled with `adb exec-out run-as … cat`)
   tells you whether the data itself is the problem.
+- A true first start without wiping a paired test phone: `adb shell pm create-user t`, `am start-user <id>`,
+  `pm install-existing --user <id> com.puptracker.app`, `am switch-user <id>`, `am start --user <id> -n
+  com.puptracker.app/.AppActivity` (js.sh still works); `pm clear --user <id>` to start over; afterwards
+  `am switch-user 0` and `pm remove-user <id>`.
 - Injecting test data into localStorage: copy a real record and change it. A record missing fields (e.g. a task
   without `seriesId`) makes loading fail; the app then keeps the data aside and starts fresh with a **new device id**,
   which silently breaks the pairing (happened in 2.14 testing). Remove your test records afterwards.

@@ -364,6 +364,12 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zp. Welcome tour (2.17.1)
+- [ ] A new install (or a phone where the app was never opened): the tour starts by itself, Back/Next/Skip work, the
+      spotlight sits on each tab, "Pair now" opens Settings at pairing. Only then Android asks about notifications.
+- [ ] Settings → 🐾 Show the tour plays it again. An update from an older version doesn't start it.
+- [ ] Profile → Look → Celebrations: picking one bursts in the middle of the screen (no "Try it" button any more).
+
 ## 4zo. Look and motion (2.17.0)
 - [ ] Profile → ✨ Look: each background recolours every screen (try Soft light: status bar icons turn dark; Tasks,
       Rewards, Check-in, Agreements, Settings, a dialog and the chat all readable).

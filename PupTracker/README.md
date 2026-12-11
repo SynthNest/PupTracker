@@ -88,6 +88,9 @@ server and no third-party service**.
   so the newest change wins on both phones even if one phone's clock is slow or was set ahead. This covers editing or
   removing tasks and rewards, your name/role/pause, and ticking a task again after undoing it. (Most other things
   already worked this way; points never depended on clocks.)
+- **Welcome tour (2.17.1):** a new install starts with a short tour: a spotlight on the home card and each section
+  (Tasks, Rewards, Check-in, Agreements, More), then "Pair now" or "Set up my profile". Skip any time; Settings →
+  🐾 Show the tour plays it again. Android's notification question waits until the tour is over.
 - **Look (2.17.0):** Profile → ✨ Look, for this phone only: six backgrounds (Midnight, Deep ocean, Forest, Rose, Pure
   black, Soft light), eight accent colours or your own, card style (soft, glass, flat, outlined), corners, text size,
   celebrations (paws, hearts, stars, sparkles, none), animations on/off, a colour for each partner, and the app icon

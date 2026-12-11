@@ -739,5 +739,23 @@ body[data-motion="off"] *,body[data-motion="off"] *::before,body[data-motion="of
 .look-icon-face{display:grid;place-items:center;width:46px;height:46px;border-radius:30%;font-size:24px;background:#3a2550;box-shadow:0 4px 10px #0005}
 .look-icon-face.heart{background:#4a2040}.look-icon-face.bone{background:#2e3550}.look-icon-face.collar{background:#2b1c36}.look-icon-face.discreet{background:#e8e8ee}
 #look-reset{justify-self:start;margin-top:6px}
-#look-try{justify-self:start}
 @media(max-width:360px){.look-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* ---------------------------------------------------------------- welcome tour (2.17.1) */
+#tour{position:fixed;inset:0;z-index:80}
+#tour[hidden]{display:none}
+.tour-spot{position:fixed;border-radius:calc(16px * var(--round));box-shadow:0 0 0 9999px rgba(5,3,9,.72),0 0 0 3px var(--accent),0 0 24px var(--accent);transition:left .4s cubic-bezier(.2,.8,.2,1),top .4s cubic-bezier(.2,.8,.2,1),width .4s cubic-bezier(.2,.8,.2,1),height .4s cubic-bezier(.2,.8,.2,1);pointer-events:none}
+.tour-spot.none{left:50%!important;top:50%!important;width:0!important;height:0!important;box-shadow:0 0 0 9999px rgba(5,3,9,.72)}
+.tour-bubble{position:fixed;left:14px;right:14px;max-width:460px;margin:0 auto;background:var(--dialog);color:var(--ink);border:1px solid var(--active-line);border-radius:calc(20px * var(--round));padding:18px 18px 14px;box-shadow:0 20px 60px #0009}
+.tour-bubble.middle{top:50%;transform:translateY(-50%)}
+.tour-bubble.in{animation:fxSheet .32s cubic-bezier(.2,.9,.25,1.08)}
+.tour-bubble.middle.in{animation:tourMid .32s cubic-bezier(.2,.9,.25,1.08)}
+@keyframes tourMid{from{opacity:0;transform:translateY(calc(-50% + 30px)) scale(.97)}}
+.tour-bubble h3{margin:0 0 6px;font-size:19px}
+.tour-bubble p:not(.eyebrow){margin:0;color:var(--muted);line-height:1.5}
+.tour-dots{display:flex;gap:6px;justify-content:center;margin:14px 0 6px}
+.tour-dots i{width:7px;height:7px;border-radius:99px;background:var(--line);transition:width .3s,background .3s}
+.tour-dots i.on{width:22px;background:var(--accent)}
+.tour-actions{display:flex;align-items:center;gap:8px}
+.tour-actions .spacer{flex:1}
+.tour-go{margin-top:12px}
