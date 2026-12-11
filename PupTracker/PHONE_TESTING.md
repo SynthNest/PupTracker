@@ -364,6 +364,10 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zl. Relay window and a hand-made port forward (relay 2.9.5)
+- [ ] After PupRelay.exe shows "Relay 2.9.5", and a phone on mobile data is connected: step 2 "Your router" says
+      "✓ Phones reach the relay from the internet" in green instead of the orange "Couldn't find automatic setup".
+
 ## 4zk. Connection diary and battery (2.15.0)
 - [ ] Settings → Stay in sync when apart → **📊 Connection diary**: a table with Today and the last days. Under it,
       "Relay: connected, pings every N min".

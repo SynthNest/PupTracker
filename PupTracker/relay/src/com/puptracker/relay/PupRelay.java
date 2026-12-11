@@ -664,6 +664,22 @@ public final class PupRelay {
     }
     public int lines() { synchronized (lock) { return lines.size(); } }
 
+    /**
+     * When a phone's line last came in from an internet IPv4 address (0: not since the relay started). Such a phone
+     * reached this computer through the router's port forward, so the forward works, made by hand or not. Kept in
+     * memory only, for the setup window (2.9.5).
+     */
+    public volatile long lastLineFromInternetV4;
+
+    /** An IPv4 address on the internet: not this home's, not loopback, link-local, carrier-internal or multicast. */
+    public static boolean isInternetV4(InetAddress a) {
+        if (!(a instanceof java.net.Inet4Address)) return false;
+        byte[] b = a.getAddress();
+        int x = b[0] & 255, y = b[1] & 255;
+        if (a.isSiteLocalAddress() || a.isLoopbackAddress() || a.isLinkLocalAddress() || a.isAnyLocalAddress() || a.isMulticastAddress()) return false;
+        return x != 0 && !(x == 100 && y >= 64 && y < 128) && x < 240;
+    }
+
     private void handleLine(Socket s, InputStream in) throws IOException {
         byte[] rest = new byte[LINE_MAGIC.length - 4 + 1];
         int got = 0;
@@ -671,6 +687,7 @@ public final class PupRelay {
         for (int i = 4; i < LINE_MAGIC.length; i++) if (rest[i - 4] != LINE_MAGIC[i]) return;
         int minutes = Math.max(1, Math.min(30, rest[rest.length - 1] & 0xff));
         Line line = new Line(s, addrKey(s.getInetAddress()), minutes * pingMinuteMs);
+        if (isInternetV4(s.getInetAddress())) lastLineFromInternetV4 = System.currentTimeMillis();
         synchronized (lock) {
             int fromHere = 0;
             for (Line l : lines) if (l.addr.equals(line.addr)) fromHere++;
@@ -1171,7 +1188,7 @@ public final class PupRelay {
     // relay → phone: 'O' | length(2) | JSON | HMAC(key, "PUPADMOK1" | challenge | command | JSON)
     //                or 'X' reason (ADMIN_WRONG, ADMIN_CANT, ADMIN_UNKNOWN)
 
-    public static final String VERSION = "2.9.4";
+    public static final String VERSION = "2.9.5";
     public static final byte[] ADMIN_MAGIC = "PUPADMN1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_KEY_LABEL = "PUPADMINKEY1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_ASK_LABEL = "PUPADMIN1".getBytes(StandardCharsets.US_ASCII);

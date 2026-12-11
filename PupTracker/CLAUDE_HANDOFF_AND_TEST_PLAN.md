@@ -2846,3 +2846,19 @@ mobile reconnected at once each time (relay log: old line dropped, new one opene
 was recorded, and sync still worked after the move. Not seen on emulators: the pings climbing and a restart starting
 at the learned step (takes 24+ min of pings; JVM tests cover it), background wake counts, P4 (needs 6 h apart).
 Note: in this run emulator-5554 was Nebula and 5556 Pup (start order decides); tell them apart by `deviceId`.
+
+## 77. v2.15.1 / relay 2.9.5: the setup window sees a hand-made port forward (2026-12-10)
+**Why:** the owner's PupRelay window said "Couldn't find automatic setup on your router (it may be switched off)" in
+orange although the hand-made Xfinity forward works (2 phones were connected from internet IPv4 addresses, and the
+public address answered). Router UPnP is off, so the automatic step can't succeed; the message only meant that.
+**Done:** `PupRelay.lastLineFromInternetV4` (memory only) is set in `handleLine` when a phone's line comes from an
+internet IPv4 address (`isInternetV4`: not private, loopback, link-local, 100.64/10, 0/8, multicast or 240+). Such a
+line came through the router's forward. `RelayApp.reachedFromOutside()` keeps it in the settings (`outsideAt`, written
+at most hourly) and believes it for 7 days; the router row then shows "✓ Phones reach the relay from the internet (port
+48400 is forwarded on the router)" in green. `updateStatus` (every 3 s) re-renders when that changes. The app itself
+didn't change; 2.15.1 only carries the relay update out (relays update from GitHub releases).
+Also told the owner: use the public IPv4 (not the PC's 10.0.0.x) in "Your home's public IPv4 address", and only the
+IPv4 address in the app (both would mean two lines to one relay: double pings).
+**Tests:** JVM 163 (new `RouterSetupTest.onlyInternetIpv4AddressesCountAsComingFromOutside`), Node 129, lint 0. The
+relay and setup sources compile with javac 17. The window itself wasn't opened here (the real relay owns 48400); the
+owner sees it once PupRelay.exe updates itself to 2.9.5.
