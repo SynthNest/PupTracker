@@ -2159,12 +2159,38 @@
   }
 
   /**
-   * A pup may click themselves for the price agreed with the owner (a "selfclick" agreement).
-   * On your own, or as equals without such an agreement, it is free.
+   * The relationships besides this one where this phone's person is the pup (2.18.5). Their owner's self-click rule
+   * follows them: as equals ("we both lead") or on their own, self-clicks would otherwise be free, so a pup could pair
+   * with someone as a switch just to click themselves for nothing.
    */
-  function canSelfClick(state, now) {
+  function pupElsewhere(state, others) {
+    const here = state.partner ? state.partner.deviceId : "";
+    return (others || []).filter((o) => {
+      if (!o || o === state || !o.partner || o.partner.deviceId === here || o.deviceId !== state.deviceId) return false;
+      const r = roles(o);
+      return r.mode === "owner-pup" && r.pup === o.deviceId;
+    });
+  }
+
+  /**
+   * A pup may click themselves for the price agreed with the owner (a "selfclick" agreement).
+   * On your own, or as equals without such an agreement, it is free, unless this person is someone's pup in another
+   * relationship (`others`: this phone's other relationships): then they click themselves there, at the price agreed
+   * with that owner (2.18.5).
+   */
+  function canSelfClick(state, now, others) {
     const r = roles(state);
     if (r.mode === "owner-pup" && r.owner === state.deviceId) return { ok: false, cost: 0, reason: "Owners click their pup instead." };
+    if (r.mode !== "owner-pup") {
+      const held = pupElsewhere(state, others);
+      if (held.length) {
+        const priced = held.find((o) => selfClickAgreement(o, now));
+        const o = priced || held[0], name = memberNameOf(o, o.partner.deviceId);
+        return { ok: false, cost: 0, heldBy: o.partner.deviceId, reason: priced
+          ? `As ${name}'s pup, you click yourself with ${name}, at the price you both agreed.`
+          : `As ${name}'s pup, self-clicks wait until you and ${name} agree a price.` };
+      }
+    }
     const a = selfClickAgreement(state, now);
     if (!a && r.mode === "owner-pup") return { ok: false, cost: 0, reason: "Agree a self-click price with your owner in Agreements first." };
     const cost = a ? a.points : 0;
@@ -2173,8 +2199,8 @@
     return { ok: true, cost, agreement: a };
   }
 
-  function selfClick(state, ctx) {
-    const can = canSelfClick(state, ctx.now);
+  function selfClick(state, ctx, others) {
+    const can = canSelfClick(state, ctx.now, others);
     if (!can.ok) return { ok: false, errors: [{ field: "_", message: can.reason }] };
     if (can.cost > 0) {
       const who = earnerFor(state, ctx.by);

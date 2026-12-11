@@ -30,6 +30,8 @@ server and no third-party service**.
   - The pup's phone plays the clicker, buzzes and shows who clicked. With Live notifications on, this works even while the app is closed or the phone is locked.
   - A click is just a click (2.8.1): it isn't listed with the kind notes or in Recent activity. A note sent with "click too", or with bonus points, is still a kind note.
   - The pup can **click themselves** for a price both agreed in Agreements ("Self-click price", 0–50 points per click). On your own, self-clicks are free.
+  - Someone who is a pup in one relationship can't click themselves for free elsewhere (2.18.5): as equals ("we both
+    lead") or on their own, "Click myself" is off and says to click themselves with their owner, at the agreed price.
   - Nobody can be clicked while they're paused.
   - Where clicks aren't free (the pup, or anyone with a self-click price), Settings → Sounds → **Test** plays the clicker
     only as a self-click at the agreed price, and the "task done" sound is the chime instead of the clicker (2.5.11).

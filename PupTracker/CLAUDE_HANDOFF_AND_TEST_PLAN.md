@@ -3075,3 +3075,26 @@ silent; a new phone gets in, the oldest silent one is closed, the keyed one stay
 RemoteLinkTest.simultaneousOpenMeetsInTheMiddle), Node 136, lint 0. The attack script rerun against 2.9.7: all held;
 the owner's code works from a fresh address after 23 wrong answers from 4 others; key guesses stop at 200 per address
 per hour (and 60 connections a minute per address slow them first). App 2.18.4 only carries the relay (no app change).
+
+## 88. v2.18.5 A pup's self-click price follows them into switch relationships (2026-12-11)
+**Asked:** if someone is the sub in a clicker-price agreement with one partner, that agreement must apply in switch
+mode with another partner too, or a pup could pair with someone as a switch just to get free clicks.
+**Rule (core.js):** `pupElsewhere(state, others)`: this phone's other relationships (same deviceId, other partner) in
+owner/pup mode where this person is the pup. `canSelfClick(state, now, others)` / `selfClick(state, ctx, others)`: in an
+equal or solo relationship, if `pupElsewhere` finds one, self-clicks are off (`heldBy` = that owner) with the reason
+"As X's pup, you click yourself with X, at the price you both agreed" (or "…wait until you and X agree a price" when
+none is agreed), even if the equal relationship has its own (cheaper) self-click agreement. In owner/pup relationships
+nothing changes (each owner's own rule). Being an owner elsewhere doesn't limit anyone. `others` is optional, so old
+callers behave as before. Nothing crosses relationships: the reason shows only on the pup's own phone, and nothing is
+charged or recorded in the switch relationship. The sound test / "done" sound already looked at every relationship
+(`paidClickRel`, 2.5.11). Widgets only click partners, never the person themselves.
+**UI (app.js):** clickerHtml and selfClick pass `allRels()`.
+**Limits (told the owner):** a switch partner clicking the pup is someone else giving a click, so it still plays; a pup
+could still use a second phone with a separate install, which no app can see.
+**Tests:** 1 new core test (no price yet → off; an equal relationship's own 1-pt price doesn't open a back door; with
+the owner's 4-pt agreement the pup clicks with the owner and pays there, nothing in the switch relationship; an owner
+elsewhere doesn't limit; solo is limited too). It fails against the 2.18.4 core.js. Node 137, JVM 177, lint 0.
+**Verified in a browser** (assets served on 5317, a made-up book: Nox = Alex's pup with a 4-pt price and 10 pts, and
+equals with Sky): Sky's view shows "Click myself" greyed with the reason (tapping it only shows the reason); Alex's view
+"Click myself · 4 pts" worked, Alex points 10 → 6, nothing charged with Sky. Browser storage cleared afterwards. Not
+run on the emulators (they're paired only with each other as equals).
