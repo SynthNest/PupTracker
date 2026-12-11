@@ -367,6 +367,13 @@
             </div>
           </div>
         </div>
+        <button class="secondary" id="diary-toggle" aria-expanded="false" aria-controls="diary-box">📊 Connection diary</button>
+        <div class="join-box" id="diary-box" hidden>
+          <p class="muted tiny">What staying in sync did on this phone, counted per day for the last week: handy for judging battery use. Fewer wake-ups and pings mean less battery. Only counts are kept: nothing about what was sent or where you were.</p>
+          <div id="diary-table"></div>
+          <p class="muted tiny" id="diary-lines" role="status"></p>
+          <div class="row wrap"><button class="secondary small" id="diary-refresh">Refresh</button><button type="button" class="link-button" id="diary-clear">Start counting over</button></div>
+        </div>
       </div>
       <div class="panel card">
         <h3>Take a break</h3>

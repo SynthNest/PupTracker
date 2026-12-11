@@ -2802,3 +2802,47 @@ c.at)`, so an equal stamp left the order to the ids); a tick after an undo goes 
 Wire format unchanged, so older partners merge as before.
 **Tests:** Node 129 (3 new; each fails on the old stamping), JVM 149, lint 0. No emulator run: rules only, fully
 covered by the Node tests (PHONE_TESTING 4zj describes an optional hand check).
+
+## 76. v2.15.0 Less battery for staying in sync, connection diary; relay 2.9.4 (2026-12-10)
+**Background:** the owner's ideas list (STUN on the relay, UDP relay, per-network discovery, health profiles, delta
+sync, metadata privacy, relay-assisted direct connections) was checked against the code. Verdicts and reasons are in
+`CONNECTIVITY_PLAN.md` (pushed first, commit 9e4080e). Built: P1-P6. Not built (owner's call later): own-relay address
+answer (STUN-like; CLAUDE.md names STUN), IPv6 inbound check, throwaway keys for direct sessions, padding, delta sync.
+Rejected: UDP relay (quiet UDP mappings die in 30 s-2 min, so more keepalives = more battery), Wi-Fi + mobile at once
+(keeps the mobile radio up), a transport rewrite (risk to Wi-Fi sync).
+**P1 per-network memory:** `sync/NetMemory` (plain Java): per network (hash of `LanSync.networkKey()`: "mobile|MCC+MNC",
+or wifi/eth/vpn + DNS servers + IPv4 subnet + gateway; no SSID, which needs location) and per relay (hash of the line
+name / `host:port`): ping interval, ceiling + when it was set (believed 2 days, then the longer step is tried again),
+transport way. 12 networks, 8 relays each, forgotten after 90 days unused; saved in prefs `pup_netmem` (`v1`).
+`RelayLine.setMemory` → `useLearned()` (also in `resetPing`), `remember()` after a climb or `diedInSilence`.
+`RelayTransport.memory`: `preferred()` falls back to the memory after `reset()`; `worked`/`failed` note the way
+(not with the debug `test-web-relay` file). `networkChanged` calls `netMemory.useNetwork(networkKey())` before
+`moveLines`; new lines get `setMemory` (network looked up first if unknown).
+**P2:** `kickLines(true)` (new addresses, same network) no longer resets the pings.
+**P3:** `RelayLine.refusal(why)` (private relay / wrong relay key / relay is full) jumps to the last backoff step (5
+min); every wait gets ±20% (`jittered`). Punch windows still kick down lines as before (foreground every 30 s).
+**P4:** `sync/SlotPlan`: background slots 2 min (used in the last 30 min, or a change waiting less than an hour), else
+6 min, 30 min when the partners letters don't reach weren't synced for 6 h (`lastSync`/`pairedAt`), 60 min after 2
+days. Slots stay on epoch multiples, and each interval divides the longer ones, so a slow phone's slots are always a
+fast (or old) phone's slots too. `nextSlot` keeps its watchdog / 15-min line-check branch unchanged (also in front).
+**P5 relay 2.9.4:** `Line.writeLoop` sets `lastPing` after every frame it sends, so the pinger skips a ping after
+traffic. Phones unaffected (their watchdog uses `lastHeard`, which is never older than the relay's `lastPing`).
+**P6 diary:** `sync/LineDiary` (plain Java): counts per local day, 7 days, prefs `pup_diary`. Hooks in LanSync:
+`onPing` PINGS, `onState(true)` CONNECTS (incl. reconnects to climb), `RelayLine.Handler.onDiedInSilence` SILENT,
+`wakeHoldFor` WAKES, `runWindowOnce` past the covered check SLOTS, `checkMail` CHECKS, `postLetter` OUT + bytes per
+line posted, `takeLetter` IN + bytes. Bridge `connectionDiary()` (JSON: days, today, lines' ping/ceiling/ok, no relay
+names since an address may carry its key), `clearConnectionDiary()`. UI: Settings → Stay in sync when apart →
+📊 Connection diary (`renderDiary`, table `.diary`).
+**Bug found on the emulators and fixed before release:** a relay whose way was known but no pings yet was saved with
+ping 0, and loading clamped that to 2 minutes, so after a restart the line asked for pings every 2 min (more battery).
+Loading now keeps 0 as "nothing learned" (`aRelayWithOnlyItsWayKnownHasNoPingsAfterARestart`); after reinstalling,
+both emulators started at 8 again.
+**Tests:** JVM 162 (new: NetMemoryTest 9, SlotPlanTest 2, LineDiaryTest 1, RelayLineTest.lettersOnTheLineStandInForPings,
+which fails with the old relay), Node 129, lint 0 errors.
+**Emulators (API 33, debug build, test relay 2.9.4 on 48401 with the test key):** lines connected, SYNC/REPLY letters
+both ways; Pup's unpause and pause reached Nebula in seconds; the diary counted connections, letters and bytes (the
+two phones' byte counts mirror each other); `pup_netmem` holds hashes only; switching one emulator mobile → Wi-Fi →
+mobile reconnected at once each time (relay log: old line dropped, new one opened within a second), a second network
+was recorded, and sync still worked after the move. Not seen on emulators: the pings climbing and a restart starting
+at the learned step (takes 24+ min of pings; JVM tests cover it), background wake counts, P4 (needs 6 h apart).
+Note: in this run emulator-5554 was Nebula and 5556 Pup (start order decides); tell them apart by `deviceId`.

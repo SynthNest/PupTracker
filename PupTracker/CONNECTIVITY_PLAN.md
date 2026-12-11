@@ -1,5 +1,8 @@
 # Connectivity, privacy and battery: plan (2026-12-10, after app 2.14.2)
 
+**Status:** P1-P6 shipped in app 2.15.0 and relay 2.9.4 (details: `CLAUDE_HANDOFF_AND_TEST_PLAN.md` section 76). The
+"Later" items wait for the owner's say-so.
+
 This answers the owner's ideas list "PupTracker Private Connectivity Recommendations" (not in the repo). Each idea was
 checked against the code as it is now (app 2.14.2, relay 2.9.3) and against the two earlier investigations
 (`BACKGROUND_SYNC_INVESTIGATION.md`, `PUSH_ARCHITECTURE_INVESTIGATION.md`). The standing rules still hold: no third

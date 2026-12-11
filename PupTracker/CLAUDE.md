@@ -51,7 +51,9 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
     answers location questions only for partners this person shares with; GPS only while someone looks).
   - `sync/`: `LanSync` (pairing, Wi-Fi sync, internet punch, relay lines, mailbox), `RelayLink`/`RelayLine`, `RelayAdmin` (owner remote control), `RelayKey` (private relays, 2.7), `RelayTransport` + `WsSocket` (relay as
     secure web traffic, 2.8), `UdpLink`,
-    `RemotePair`, `RemoteLink`, `SyncCrypto`, `SyncProtocol`, `Mailbox`.
+    `RemotePair`, `RemoteLink`, `SyncCrypto`, `SyncProtocol`, `Mailbox`; 2.15: `NetMemory` (per-network ping
+    interval and transport, prefs `pup_netmem`), `SlotPlan` (direct-slot intervals, back off for partners not met),
+    `LineDiary` (Settings → Connection diary counts, prefs `pup_diary`). Plan and verdicts: `CONNECTIVITY_PLAN.md`.
   - Widgets (2.5.11): `ClickerWidget`, `TasksWidget`, `CheckinWidget`, `WidgetTapReceiver` (not exported),
     `WidgetRunner` (headless WebView when the app is closed), `Widgets`, `WidgetPickActivity`.
   - Updates (2.5.12–13): `Updater`, `UpdateResultReceiver`.
@@ -73,7 +75,7 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect (2.14.0): Node 126+ pass, JVM 149+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+Expect (2.15.0): Node 129+ pass, JVM 162+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
 `app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
 `RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
 stopped before believing a failure. Never claim a test passed without running it.
@@ -139,6 +141,8 @@ exe the way people start it too: double-click / no options (2.9.0 crashed only t
   `--key <file> --log <file> --no-update-check`; the phones' relay address is then `10.0.2.2:48401#<first line of the
   key file>`. In JS: set `#remote-relay`, click `#remote-relay-save`. Stop it afterwards (the java process whose
   command line has `--port 48401`).
+- Which emulator is "Pup" and which "Nebula" depends on start order (emulator-5554 isn't always A): check
+  `JSON.parse(localStorage.pup_state_v2).deviceId` before trusting `j.sh A|B`.
 - Two-phone checks (A = `PORT=9335`, B = `PORT=9336`): a change syncs through the relay in seconds; `#sync-now` forces
   it and `#sync-msg` says how it went. To test notifications with the app closed: Live on (`#live-toggle`), A unpaused
   (`#pause-toggle`), `adb shell input keyevent KEYCODE_HOME`; then `adb shell dumpsys notification --noredact | grep

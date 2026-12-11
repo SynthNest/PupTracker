@@ -844,6 +844,10 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public String getSyncStatus() { return trusted() ? lanSync.status() : "{}"; }
 
+        /** Connection diary (2.15.0): counts per day, for judging battery use. */
+        @JavascriptInterface public String connectionDiary() { return trusted() ? lanSync.diaryJson() : "{}"; }
+        @JavascriptInterface public void clearConnectionDiary() { if (trusted()) lanSync.clearDiary(); }
+
         @JavascriptInterface public String startPairing(String infoJson) {
             return trusted() ? lanSync.startPairing(infoJson) : "{\"error\":\"blocked\"}";
         }

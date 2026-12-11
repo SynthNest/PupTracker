@@ -590,6 +590,30 @@ public class RelayLineTest {
         assertTrue(l.isConnected());
     }
 
+    @Test public void lettersOnTheLineStandInForPings() throws Exception {
+        relay.pingMinuteMs = 100; // pings every 800 ms here
+        relay.pingCheckMs = 20;
+        Heard ha = new Heard(), hb = new Heard();
+        RelayLine a = line(idA, idB, ha);
+        RelayLine b = line(idB, idA, hb);
+        a.growAfter = 0;
+        b.growAfter = 0;
+        assertEquals(hexInbox(idA) + "+", hb.presence.poll(5, TimeUnit.SECONDS));
+        hb.pings.set(0);
+        ha.pings.set(0);
+        // A letter every 200 ms for 3 s: B's phone (and A's, which gets the relay's answers) needs no ping meanwhile (2.9.4).
+        long until = System.currentTimeMillis() + 3000;
+        for (int i = 2; System.currentTimeMillis() < until; i++) {
+            a.post(inboxOf(idB), passB(), false, Mailbox.SLOT_NOW, letter(Mailbox.SLOT_NOW, Mailbox.TEST, i, ""), 5000);
+            Thread.sleep(200);
+        }
+        assertEquals(0, hb.pings.get());
+        assertEquals(0, ha.pings.get());
+        // Quiet again: the pings come back.
+        waitFor(() -> hb.pings.get() >= 1);
+        assertTrue(b.isConnected());
+    }
+
     @Test public void aLetterThatWasntTakenComesAgainWhenAskedFor() throws Exception {
         registerB();
         Heard ha = new Heard(), hb = new Heard();
