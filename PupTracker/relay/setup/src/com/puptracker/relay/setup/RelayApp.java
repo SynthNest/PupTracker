@@ -837,6 +837,9 @@ public final class RelayApp {
         String note = cfg.getProperty("routerNote", "");
         if (forwarded) {
             say(routerState, OK, "✓ Forwards port " + port + " to this computer" + (v6Opened ? ", IPv6 opened too" : ""));
+        } else if (reachedFromOutside()) {
+            // No automatic setup, but phones get in from the internet: the port was forwarded by hand, and it works (2.9.5).
+            say(routerState, OK, "✓ Phones reach the relay from the internet (port " + port + " is forwarded on the router)");
         } else if (note.startsWith("conflict:")) {
             say(routerState, BAD, "✗ Port " + port + " on the router already goes to another device (" + note.substring(9)
                     + "). Remove that forward in the router's settings, then Try again.");
@@ -905,8 +908,25 @@ public final class RelayApp {
         accessState.setText(html(text, on ? OK : DIM));
     }
 
+    /** How long a phone coming in from the internet counts as proof that the router forwards the port. */
+    static final long OUTSIDE_PROOF_MS = 7L * 24 * 3600_000;
+    private boolean shownReached;
+
+    /**
+     * Whether a phone's line came in from the internet in the last week (remembered across restarts in the settings,
+     * written at most once an hour).
+     */
+    boolean reachedFromOutside() {
+        PupRelay r = relay;
+        long seen = r == null ? 0 : r.lastLineFromInternetV4, kept = 0;
+        try { kept = Long.parseLong(cfg.getProperty("outsideAt", "0")); } catch (NumberFormatException ignored) { }
+        if (seen > kept + 3600_000) { cfg.setProperty("outsideAt", String.valueOf(seen)); save(); kept = seen; }
+        return System.currentTimeMillis() - Math.max(seen, kept) < OUTSIDE_PROOF_MS;
+    }
+
     void updateStatus() {
         updateAccess();
+        if (reachedFromOutside() != shownReached) { shownReached = !shownReached; update(); return; }
         PupRelay r = relay;
         if (!relayProblem.isEmpty()) say(status, BAD, "● Not running. " + relayProblem);
         else if (r == null) say(status, DIM, setupDone() ? "● Starting…" : "● Not set up yet");

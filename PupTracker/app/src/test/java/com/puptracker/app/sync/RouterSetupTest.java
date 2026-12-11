@@ -44,6 +44,13 @@ public class RouterSetupTest {
                 Collections.singletonList(lo), 2000);
     }
 
+    /** Phones that come in from these prove the router forwards the port (the setup window's ✓, relay 2.9.5). */
+    @Test public void onlyInternetIpv4AddressesCountAsComingFromOutside() throws Exception {
+        for (String a : new String[]{"203.0.113.7", "8.8.8.8", "73.1.2.3"}) assertTrue(a, PupRelay.isInternetV4(InetAddress.getByName(a)));
+        for (String a : new String[]{"10.1.2.3", "192.168.1.5", "172.16.0.1", "127.0.0.1", "169.254.1.1", "100.64.0.1", "100.127.255.1",
+                "0.1.2.3", "224.0.0.1", "240.0.0.1", "::1", "2001:db8::1"}) assertFalse(a, PupRelay.isInternetV4(InetAddress.getByName(a)));
+    }
+
     @Test public void findsTheRouterLearnsTheAddressAndForwardsThePort() throws IOException {
         RouterSetup r = find();
         assertNotNull(r);
