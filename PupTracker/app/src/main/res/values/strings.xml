@@ -16,6 +16,14 @@
     <string name="channel_quiet_description">Your partner\'s updates during your quiet hours, without sound</string>
     <string name="channel_live">Live notifications are on</string>
     <string name="channel_live_description">Shown while this phone listens for your partner</string>
+    <string name="channel_walk">Walks</string>
+    <string name="channel_walk_description">Shown while a walk or a route recording is running</string>
+    <string name="walk_title">Walk in progress</string>
+    <string name="walk_recording_title">Recording a route</string>
+    <string name="walk_on_text">Walking · %1$d min. Tap to see the route.</string>
+    <string name="walk_recording_text">Recording · %1$d min. Tap to stop and save it.</string>
+    <string name="walk_off_route">Off the route: about %1$d m. The route is to the %2$s.</string>
+    <string name="walk_gps_off">Location is off: switch it on to keep going.</string>
     <string name="pair_check_title">Finish pairing in Pup Tracker</string>
     <string name="pair_check_text">Your partner\'s phone connected. Open the app and compare the number with them.</string>
     <string name="live_on_title">Live notifications are on</string>

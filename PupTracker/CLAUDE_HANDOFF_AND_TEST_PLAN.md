@@ -3126,3 +3126,58 @@ Mon Dec 14 with a reason → chip on the task; as Alex: "Pause it" → confirm �
 00:00, "Opens Mon"; "Approve and edit" opened the editor on "Evening walk"; Requests → task picker → Take it off →
 Alex confirmed → deleted; a routine step offered only "change". Storage cleared. Not run on the emulators (they're
 paired as equals, where both can edit tasks directly and the 🙋 button doesn't show).
+
+## 90. v2.19.0 Walking routes checked by GPS (2026-12-11)
+**Asked:** let whoever sets tasks give a walking route, show it to the walker (and open it in Google Maps), and know
+whether they left the path. Plan first (`WALK_ROUTE_PLAN.md`); the owner then left the choices to Claude and asked for
+very thorough testing.
+**Decisions:** routes come from recording by walking (WalkService in "record" mode) or a GPX file (file picker, or
+shared/opened into the app). A Google Maps share link is NOT read: it holds only start/stops, and getting the streets
+needs Google's servers (a third party). "Open in Google Maps" is only an intent: a `google.com/maps/dir/?api=1` walking
+link with up to 9 evenly spaced waypoints (AppActivity `DIRECTIONS` regex; Maps app first, else any app). No map
+tiles: routes are drawn as SVG by the app. The partner sees the walk summary; the path only if the walker ticks "Let …
+see the path I walk" (default off). No live alerts to the partner. Per task: "checked first" or counts by itself at
+75/85/95%; never by itself if the task also asks for photos or a recording.
+**Rules (core.js, "walking routes"):** E5 integer coordinates, a local flat projection. `makeRoute` (8 m
+simplification, 50 m–100 km, ≤400 points, corridor 25/40/60/100), `normalizeRoute`, `parseGpx` (trkpt, else rtept),
+`cleanFixes` (drops lone GPS jumps and a stale first fix from far away), `trackLength`, `analyzeWalk` (progress is
+measured ALONG the route: 25 m pieces, each fix placed at its position along the route preferring forward, the
+stretch since the last fix ticked when close and recent, so a shortcut or detour doesn't count the skipped part and
+out-and-back routes work; off the route = more than corridor + slack (min(acc,30)), a detour counts at ≥30 s and
+≥corridor+20 m; finish = ≥80% and within 30 m of the end; too fast >15 km/h over ≥45 s; GPS gaps >60 s; the mock
+flag), `walkCounts`, `saveWalk` (record `wk-…` with summary, stop done/unsafe/cancel, `track` only when shared, ≤600
+points). New synced list `walks` (writer-only merge, limits, validation, backup, old partner keeps its list). A route
+task needs proof (`needsProof`); `submitProof` takes `walkId` (the walker's own walk for that task) and closes it at
+once when the task counts walks by itself and this one qualifies. `trustedFromPartner`: a pup's completion of a route
+task is accepted only with a walk that counts; `trustedTasksFromPartner` copies `route` from the sibling.
+**Android:** `WalkService` (foreground service type location, GPS every 2 s, fixes to `files/walk/fixes.jsonl`, stops
+itself after 4 h, START_NOT_STICKY, notification "Walking · N min" / "Off the route: about N m. The route is to the
+south.") and `RouteGuide` (distance/direction to the route; `Watch` buzzes 3× when really off, once when back; the
+vibration uses navigation-guidance audio attributes). Manifest: FOREGROUND_SERVICE_LOCATION, the service, SEND/VIEW
+filters for GPX. Bridge: walkStart/Stop/State/Fixes/Clear, openGpx, takeSharedGpx, openDirections.
+**UI:** task form "🗺️ Walking route" (record / import GPX / remove, how close, counts by itself); walk dialog (ready,
+live with "On the route ✓"/"Off the route … ↗", record, ended, result, saved); a pause or red stops a walk and saves it
+("⏸️ Stopped by a pause"); "🛑 Stop: I'm not safe" saves it marked and offers a check-in; hand-in and review show the
+walk map and facts; Tracker → 🚶 Walks. The task form waits to close until recording really started (Android may ask
+for location first).
+**Tests:** Node 146 (routes, GPX, honest/shortcut/wobble/detour/jump/stale fix/sprint walks, out-and-back, partial
+progress, skipped stretch, speed, mock, gaps, loops, hand-in/review, private/shared path, counts by itself, forged
+ticks, with photos never by itself, forged/broken walks, old partner, backup, repeats). JVM 181 (RouteGuideTest 4
+new). Lint 0 errors, 24 warnings.
+**Verified on emulators** (A/B API 33 through a private test relay on 48401; walks fed with `adb emu geo fix` by
+`F:\Tools\tmp\walkfeed.py`): recording a 700 m loop on A with the screen off (703 m), recovery after the app was
+reinstalled mid-recording, Stop and use it → task synced to B; B walked it sharing the path with a 120 m detour:
+buzzes off/back with the screen off (dumpsys vibrator), notification "Off the route: about 102 m …", 931 m 100% off
+once; hand-in with message, A's review drew the shared path, approved with a message, both messages on both phones;
+GPX import through the real file picker (500 m, counts by itself at 85%) → B walked it → "That counts 🎉" +15 on both
+ledgers; "Stop: I'm not safe" (saved unsafe 29%, GPS off, Check in offered, synced to A); pausing B mid-walk stopped
+and saved it; the Google Maps button opened Maps' MapsActivity with the VIEW link (offline, so no directions shown).
+API 35 (PupTest35): location permission revoked → the app explained, Android's dialog appeared, "While using the app"
+→ recording started as a foreground service of type location (types=0x8); 247 m recorded with the screen off and
+brought back into the form. Found and fixed during testing: the first fix from the emulator's default location,
+single GPS jumps reading as "too fast", recorded routes too long from GPS noise, "0 m so far", the empty map after a
+stopped recording, the owner's shared-path drawing, progress running ahead (95 m showed 29%: now measured along the
+route), the task form closing before the permission was given.
+**Not verified:** a real Samsung outdoors (GPS quality, the buzz, battery use for an hour's walk); the "Hand in" from
+an old partner app (covered in Node). Both phones need 2.19.0; an older partner app shows a route task as a proof task
+and its ticks on it earn nothing on the owner's phone.

@@ -407,7 +407,7 @@ function pair() {
 function syncBoth(a, b, now) {
   const pa = C.validateSyncPayload(JSON.parse(JSON.stringify(C.syncPayload(a, now))));
   const pb = C.validateSyncPayload(JSON.parse(JSON.stringify(C.syncPayload(b, now))));
-  assert.ok(pa.ok && pb.ok);
+  assert.ok(pa.ok && pb.ok, JSON.stringify((pa.errors || []).concat(pb.errors || []).slice(0, 3)));
   C.applyMerge(a, C.mergeShared(a, pb.data), now);
   C.applyMerge(b, C.mergeShared(b, pa.data), now);
 }
@@ -3052,4 +3052,286 @@ test("requests about one task survive an older owner app, a backup, and refuse b
   assert.equal(back.data.requests.find((x) => x.id === q.id).change, "pause");
   back.data.requests.find((x) => x.id === q.id).change = "explode";
   assert.equal(C.parseBackup(JSON.stringify(back), P("2026-03-01T10:07")).ok, false);
+});
+
+// ------------------------------------------------------------------ walking routes (2.19.0)
+// Made-up places (a field in the Alps), nowhere near anyone's home.
+const W0 = [46.5, 8.0];
+const mPerLat = 111195, mPerLng = 111195 * Math.cos(46.5 * Math.PI / 180);
+const off = (dx, dy) => [W0[0] + dy / mPerLat, W0[1] + dx / mPerLng]; // metres east / north of W0 → [lat, lng]
+let seed = 1;
+const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+/** Fixes walking along a list of [x, y] metre waypoints at `speed` m/s, one every `every` s, with GPS noise. */
+function walkFixes(way, o) {
+  const opt = { speed: 1.4, every: 3, noise: 4, acc: 8, start: at("2026-03-01T10:00"), ...(o || {}) };
+  seed = opt.seed || 7;
+  const fixes = [];
+  let t = opt.start;
+  for (let i = 1; i < way.length; i++) {
+    const [ax, ay] = way[i - 1], [bx, by] = way[i], len = Math.hypot(bx - ax, by - ay), steps = Math.max(1, Math.round(len / (opt.speed * opt.every)));
+    for (let k = i === 1 ? 0 : 1; k <= steps; k++) {
+      const f = k / steps, x = ax + f * (bx - ax) + (rnd() - 0.5) * 2 * opt.noise, y = ay + f * (by - ay) + (rnd() - 0.5) * 2 * opt.noise;
+      const [lat, lng] = off(x, y);
+      fixes.push({ lat, lng, acc: opt.acc, at: t, mock: !!opt.mock });
+      t += opt.every * 1000;
+    }
+  }
+  return fixes;
+}
+const L_WAY = [[0, 0], [600, 0], [600, 400]]; // 600 m east, then 400 m north: 1 km
+const L_ROUTE = () => C.makeRoute(L_WAY.map(([x, y]) => off(x, y)), { corridor: 40 }).route;
+
+test("routes: made from points, simplified, length worked out again, bad ones refused", () => {
+  const r = L_ROUTE();
+  assert.ok(r, "a route");
+  assert.equal(r.pts.length, 3);
+  assert.ok(Math.abs(r.len - 1000) < 10, `length ${r.len}`);
+  assert.equal(r.corridor, 40); assert.equal(r.auto, 0); assert.equal(r.src, "rec");
+  // A straight line of 500 points becomes 2; a wiggly circle of 2000 fits in 400.
+  const line = Array.from({ length: 500 }, (_, i) => off(i * 2, 0));
+  assert.equal(C.makeRoute(line).route.pts.length, 2);
+  const circle = Array.from({ length: 2000 }, (_, i) => off(300 * Math.cos(i / 2000 * 2 * Math.PI), 300 * Math.sin(i / 2000 * 2 * Math.PI)));
+  const c = C.makeRoute(circle).route;
+  assert.ok(c.pts.length >= 10 && c.pts.length <= C.LIMITS.routePoints, `${c.pts.length} points`);
+  assert.ok(Math.abs(c.len - 2 * Math.PI * 300) < 30, `circle length ${c.len}`);
+  const zigzag = Array.from({ length: 3000 }, (_, i) => off(i * 3, 100 * Math.sin(i / 30))); // a winding path too detailed for 400 points
+  const z = C.makeRoute(zigzag).route;
+  assert.ok(z.pts.length <= C.LIMITS.routePoints && z.pts.length >= 50, `${z.pts.length} points`);
+  assert.ok(Math.abs(z.len - C.makeRoute(zigzag.slice(0, 3000)).route.len) < 1 && z.len > 9000, `winding length ${z.len}`);
+  assert.match(C.makeRoute([off(0, 0), off(30, 0)]).error, /shorter than 50/);
+  assert.match(C.makeRoute([off(0, 0)]).error, /no path/);
+  assert.match(C.makeRoute([[0, 0], [1.5, 0]]).error, /longer than 100 km/);
+  assert.match(C.makeRoute([[95, 0], [96, 1]]).error, /no path/, "impossible coordinates are dropped");
+  // normalizeRoute: a forged length is replaced; bad points refuse the whole route; corridor and auto are kept in range.
+  assert.equal(C.normalizeRoute({ ...r, len: 5 }).len, r.len);
+  assert.equal(C.normalizeRoute({ ...r, pts: [[1.5, 2], [3, 4]] }), null);
+  assert.equal(C.normalizeRoute({ ...r, pts: [r.pts[0]] }), null);
+  assert.equal(C.normalizeRoute({ ...r, pts: [[91 * 100000, 0], [0, 0]] }), null);
+  assert.equal(C.normalizeRoute({ ...r, corridor: 33 }).corridor, 40);
+  assert.equal(C.normalizeRoute({ ...r, auto: 40 }).auto, 0);
+  assert.equal(C.normalizeRoute({ ...r, auto: 85 }).auto, 85);
+  assert.equal(C.normalizeRoute({ ...r, src: "evil" }).src, "rec");
+});
+
+test("routes: GPX files are read on the phone (tracks, else route points), junk gives nothing", () => {
+  const gpx = `<?xml version="1.0"?><gpx version="1.1" creator="x"><trk><name>Walk</name><trkseg>
+    <trkpt lat="46.5" lon="8.0"><ele>500</ele></trkpt><trkpt lon='8.01' lat='46.5'/><trkpt lat="46.505" lon="8.01"></trkpt>
+  </trkseg></trk></gpx>`;
+  assert.deepEqual(C.parseGpx(gpx), [[46.5, 8.0], [46.5, 8.01], [46.505, 8.01]]);
+  assert.deepEqual(C.parseGpx(`<gpx><rte><rtept lat="1" lon="2"/><rtept lat="1.001" lon="2"/></rte></gpx>`), [[1, 2], [1.001, 2]]);
+  assert.deepEqual(C.parseGpx("not a gpx at all"), []);
+  assert.deepEqual(C.parseGpx(`<trkpt lat="x" lon="y"/>`), []);
+  const route = C.makeRoute(C.parseGpx(gpx), { src: "gpx" }).route;
+  assert.equal(route.src, "gpx"); assert.ok(route.len > 1200 && route.len < 1400, `${route.len}`);
+});
+
+test("walks: the honest walk, a shortcut, small wobbles, a real detour, a GPS jump", () => {
+  const r = L_ROUTE();
+  // Walked as set, with GPS noise: nearly all of it, finished, never off, about 1 km.
+  const good = C.analyzeWalk(r, walkFixes(L_WAY));
+  assert.ok(good.pct >= 95, `pct ${good.pct}`); assert.equal(good.finished, true); assert.equal(good.off, 0);
+  assert.ok(Math.abs(good.dist - 1000) < 120, `dist ${good.dist}`); assert.equal(good.fast, false); assert.equal(good.mock, false);
+  assert.ok(Math.abs(good.ms - 1000 / 1.4 * 1000) < 30000, `ms ${good.ms}`);
+  assert.deepEqual(C.analyzeWalk(r, walkFixes(L_WAY)), good, "the same fixes give the same answer");
+  // A shortcut across the corner: off the route for a long stretch, much of it not walked, so no finish.
+  const cut = C.analyzeWalk(r, walkFixes([[0, 0], [200, 0], [600, 400]]));
+  assert.ok(cut.off >= 1, "the shortcut counts as off the route"); assert.ok(cut.pct < 70, `pct ${cut.pct}`);
+  assert.equal(cut.finished, false); assert.ok(cut.maxOff > 100, `maxOff ${cut.maxOff}`);
+  // Crossing the street and back (25 m out): inside the corridor, nothing counts.
+  const wobble = C.analyzeWalk(r, walkFixes([[0, 0], [300, 0], [310, 25], [330, 25], [340, 0], [600, 0], [600, 400]]));
+  assert.equal(wobble.off, 0); assert.equal(wobble.finished, true);
+  // A real detour: 120 m off for about two minutes, then back.
+  const detour = C.analyzeWalk(r, walkFixes([[0, 0], [300, 0], [300, -120], [380, -120], [380, 0], [600, 0], [600, 400]]));
+  assert.equal(detour.off, 1); assert.ok(detour.offMs >= 60000 && detour.offMs <= 240000, `offMs ${detour.offMs}`);
+  assert.ok(detour.maxOff >= 100 && detour.maxOff <= 140, `maxOff ${detour.maxOff}`); assert.equal(detour.finished, true);
+  // A GPS jump: one wild fix 200 m away is not a detour.
+  const fx = walkFixes(L_WAY);
+  const j = Math.floor(fx.length / 3);
+  const [jl, jg] = off(200, 200);
+  fx[j] = { ...fx[j], lat: jl, lng: jg };
+  const jumped = C.analyzeWalk(r, fx);
+  assert.equal(jumped.off, 0);
+  assert.equal(jumped.fast, false, "a GPS jump isn't speeding");
+  assert.ok(Math.abs(jumped.dist - good.dist) < 30, `dist ${jumped.dist} vs ${good.dist}`);
+  // The phone's first fix from somewhere else entirely (another continent), then the real walk.
+  const stale = [{ lat: 37.42, lng: -122.08, acc: 10, at: fx[0].at - 4000 }].concat(walkFixes(L_WAY));
+  const fromStale = C.analyzeWalk(r, stale);
+  assert.equal(fromStale.fast, false); assert.ok(Math.abs(fromStale.dist - good.dist) < 30, `dist ${fromStale.dist}`);
+  assert.equal(C.cleanFixes(stale).length, stale.length - 1);
+  const rec = C.makeRoute(C.cleanFixes(stale).map((f) => [f.lat, f.lng])).route;
+  assert.ok(Math.abs(rec.len - 1000) < 60, `recorded route ${rec.len}`);
+  // A real sprint isn't a jump: nothing dropped.
+  assert.equal(C.cleanFixes(walkFixes(L_WAY, { speed: 6, every: 2 })).length, walkFixes(L_WAY, { speed: 6, every: 2 }).length);
+  // Bad fixes (accuracy worse than 50 m) are ignored, however far away.
+  const vague = walkFixes(L_WAY);
+  for (let k = 10; k < 60; k++) { const [a, b] = off(900, 900); vague[k] = { ...vague[k], lat: a, lng: b, acc: 120 }; }
+  const v = C.analyzeWalk(r, vague);
+  assert.equal(v.off, 0); assert.equal(v.finished, true);
+});
+
+test("walks: speed, fake GPS, gaps, loops and the live 'which way back'", () => {
+  const r = L_ROUTE();
+  assert.equal(C.analyzeWalk(r, walkFixes(L_WAY, { speed: 3 })).fast, false, "running is fine");
+  assert.equal(C.analyzeWalk(r, walkFixes(L_WAY, { speed: 9, every: 2 })).fast, true, "a bike isn't walking");
+  assert.equal(C.analyzeWalk(r, walkFixes(L_WAY, { speed: 15, every: 1 })).fast, true, "nor is a car");
+  assert.equal(C.analyzeWalk(r, walkFixes(L_WAY, { mock: true })).mock, true);
+  // A gap: three minutes without GPS.
+  const g = walkFixes(L_WAY);
+  const later = g.map((f, i) => (i > 100 ? { ...f, at: f.at + 180000 } : f));
+  assert.ok(C.analyzeWalk(r, later).gapMs >= 180000);
+  // A loop starts at its end: being there at the start isn't finishing.
+  const loopWay = [[0, 0], [300, 0], [300, 300], [0, 300], [0, 0]];
+  const loop = C.makeRoute(loopWay.map(([x, y]) => off(x, y))).route;
+  const back = C.analyzeWalk(loop, walkFixes([[0, 0], [100, 0], [0, 0]]));
+  assert.equal(back.finished, false); assert.ok(back.pct < 25, `pct ${back.pct}`);
+  const round = C.analyzeWalk(loop, walkFixes(loopWay));
+  assert.equal(round.finished, true); assert.ok(round.pct >= 95);
+  // Live: off to the south of the first leg, the way back is north.
+  const now = C.analyzeWalk(r, walkFixes([[0, 0], [200, 0], [200, -150]]));
+  assert.equal(now.offNow, true); assert.ok(now.toRoute > 120, `toRoute ${now.toRoute}`);
+  assert.equal(C.compass(now.bearing), "north");
+  assert.equal(C.compass(90), "east"); assert.equal(C.compass(359), "north"); assert.equal(C.compass(225), "south-west");
+  // Progress follows the route: 100 m into 1 km is about 10%, not more.
+  const part = C.analyzeWalk(r, walkFixes([[0, 0], [100, 0]]));
+  assert.ok(part.pct >= 8 && part.pct <= 16, `pct ${part.pct}`);
+  // Out and back along the same street: both ways count, in order.
+  const obWay = [[0, 0], [400, 0], [0, 0]];
+  const ob = C.makeRoute(obWay.map(([x, y]) => off(x, y))).route;
+  const half = C.analyzeWalk(ob, walkFixes([[0, 0], [400, 0]]));
+  assert.ok(half.pct >= 45 && half.pct <= 58, `out only: ${half.pct}`); assert.equal(half.finished, false);
+  const both = C.analyzeWalk(ob, walkFixes(obWay));
+  assert.ok(both.pct >= 95, `out and back: ${both.pct}`); assert.equal(both.finished, true);
+  // A detour that skips 200 m of the route: that part isn't walked.
+  const skip = C.analyzeWalk(r, walkFixes([[0, 0], [200, 0], [200, -120], [400, -120], [400, 0], [600, 0], [600, 400]]));
+  assert.equal(skip.off, 1); assert.ok(skip.pct >= 70 && skip.pct <= 88, `skipped: ${skip.pct}`);
+  // Nothing to go on.
+  assert.equal(C.analyzeWalk(r, []).pct, 0);
+  assert.equal(C.analyzeWalk(null, walkFixes(L_WAY)).pct, 0);
+});
+
+function routeTask(owner, extra) {
+  return C.addTask(owner, { title: "Evening walk", due: "2026-03-01T20:00", points: 20, repeat: { freq: "none" }, route: L_ROUTE(), ...(extra || {}) }, O("2026-03-01T09:05"));
+}
+
+test("route tasks: walked, handed in with the walk, checked by the owner; the path only if shared", () => {
+  const { owner, pup } = ownerPup();
+  const t = routeTask(owner).task;
+  assert.ok(t.route && C.needsProof(t));
+  syncBoth(owner, pup, at("2026-03-01T09:06"));
+  assert.deepEqual(pup.tasks.find((x) => x.id === t.id).route, t.route, "the route reaches the pup");
+  assert.equal(C.completeTask(pup, t.id, P("2026-03-01T10:00")).reason, "proof", "no ticking it off without walking");
+  assert.match(C.submitProof(pup, t.id, {}, P("2026-03-01T10:00")).errors[0].message, /Walk the route first/);
+  assert.equal(C.saveWalk(owner, t.id, walkFixes(L_WAY), {}, O("2026-03-01T10:30")).ok, false, "the walk is the pup's");
+  const w = C.saveWalk(pup, t.id, walkFixes(L_WAY), { share: false }, P("2026-03-01T10:30")).walk;
+  assert.ok(w.pct >= 95 && w.finished && !w.track, "summary only");
+  const sub = C.submitProof(pup, t.id, { walkId: w.id, note: "Lovely evening" }, P("2026-03-01T10:31"));
+  assert.ok(sub.ok, JSON.stringify(sub.errors)); assert.equal(sub.completed, false, "the owner checks it"); assert.equal(sub.submission.walkId, w.id);
+  syncBoth(owner, pup, at("2026-03-01T10:32"));
+  const seen = C.walkById(owner, w.id);
+  assert.ok(seen); assert.equal(seen.pct, w.pct); assert.equal(seen.track, undefined, "the path stays private");
+  const ok = C.reviewProof(owner, sub.submission.id, true, { reply: "Proud of you" }, O("2026-03-01T10:40"));
+  assert.ok(ok.ok); assert.equal(ok.points, 20);
+  syncBoth(owner, pup, at("2026-03-01T10:41"));
+  assert.equal(C.foldLedger(pup.ledger, "d-b").balance, 20);
+  assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 20);
+  // Shared: the path goes along, simplified.
+  const t2 = routeTask(owner, { title: "Morning walk" }).task;
+  syncBoth(owner, pup, at("2026-03-01T10:42"));
+  const w2 = C.saveWalk(pup, t2.id, walkFixes(L_WAY), { share: true }, P("2026-03-01T11:00")).walk;
+  assert.ok(Array.isArray(w2.track) && w2.track.length >= 2 && w2.track.length <= C.LIMITS.walkTrack);
+  syncBoth(owner, pup, at("2026-03-01T11:01"));
+  assert.ok(C.walkById(owner, w2.id).track.length >= 2);
+});
+
+test("route tasks that count by themselves: only an honest, finished walk; the owner's phone checks", () => {
+  const { owner, pup } = ownerPup();
+  const t = routeTask(owner, { route: { ...L_ROUTE(), auto: 85 } }).task;
+  assert.equal(t.route.auto, 85);
+  syncBoth(owner, pup, at("2026-03-01T09:06"));
+  // A fake-GPS walk doesn't count by itself: it waits for the owner.
+  const fake = C.saveWalk(pup, t.id, walkFixes(L_WAY, { mock: true }), {}, P("2026-03-01T10:30")).walk;
+  const s1 = C.submitProof(pup, t.id, { walkId: fake.id }, P("2026-03-01T10:31"));
+  assert.equal(s1.completed, false);
+  C.withdrawProof(pup, s1.submission.id, P("2026-03-01T10:32"));
+  // Half the route doesn't count by itself either.
+  const half = C.saveWalk(pup, t.id, walkFixes([[0, 0], [600, 0]]), {}, P("2026-03-01T10:40")).walk;
+  assert.ok(half.pct < 85);
+  const s2 = C.submitProof(pup, t.id, { walkId: half.id }, P("2026-03-01T10:41"));
+  assert.equal(s2.completed, false);
+  C.withdrawProof(pup, s2.submission.id, P("2026-03-01T10:42"));
+  // The whole route, honestly: done at once, on both phones.
+  const real = C.saveWalk(pup, t.id, walkFixes(L_WAY), {}, P("2026-03-01T11:00")).walk;
+  const s3 = C.submitProof(pup, t.id, { walkId: real.id }, P("2026-03-01T11:01"));
+  assert.equal(s3.completed, true); assert.equal(s3.points, 20);
+  syncBoth(owner, pup, at("2026-03-01T11:02"));
+  assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 20, "the owner's phone takes it: the walk backs it");
+  // A tampered pup phone ticking a route task with no walk that counts: the owner's phone drops it.
+  const t2 = routeTask(owner, { title: "Second walk", route: { ...L_ROUTE(), auto: 85 } }).task;
+  syncBoth(owner, pup, at("2026-03-01T11:03"));
+  pup.ledger.push({ id: "l-forged1", type: "complete", taskId: t2.id, title: "Second walk", points: 20, at: at("2026-03-01T11:04"), by: "d-b", for: "d-b", due: t2.due });
+  syncBoth(owner, pup, at("2026-03-01T11:05"));
+  assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 20, "no walk, no points");
+  // With photos to hand in as well, the walk never counts by itself: the owner looks at the photos first.
+  const t5 = routeTask(owner, { title: "Walk and photo", route: { ...L_ROUTE(), auto: 85 }, proof: { photos: 1, voice: false } }).task;
+  syncBoth(owner, pup, at("2026-03-01T11:20"));
+  const w5 = C.saveWalk(pup, t5.id, walkFixes(L_WAY), {}, P("2026-03-01T11:21")).walk;
+  assert.equal(C.walkCounts(t5, w5), false);
+  assert.match(C.submitProof(pup, t5.id, { walkId: w5.id }, P("2026-03-01T11:22")).errors[0].message, /photo/);
+  pup.ledger.push({ id: "l-forged3", type: "complete", taskId: t5.id, title: t5.title, points: 20, at: at("2026-03-01T11:23"), by: "d-b", for: "d-b", due: t5.due });
+  syncBoth(owner, pup, at("2026-03-01T11:24"));
+  assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 20, "a counting walk without the photo earns nothing");
+  // And on a task that needs checking, a pup's own tick never counts, walk or not.
+  const t3 = routeTask(owner, { title: "Checked walk" }).task;
+  syncBoth(owner, pup, at("2026-03-01T11:06"));
+  C.saveWalk(pup, t3.id, walkFixes(L_WAY), {}, P("2026-03-01T11:07"));
+  pup.ledger.push({ id: "l-forged2", type: "complete", taskId: t3.id, title: "Checked walk", points: 20, at: at("2026-03-01T11:08"), by: "d-b", for: "d-b", due: t3.due });
+  syncBoth(owner, pup, at("2026-03-01T11:09"));
+  assert.equal(C.foldLedger(owner.ledger, "d-b").balance, 20);
+});
+
+test("walks sync safely: each is its walker's; forged or broken ones are refused; old partners and backups", () => {
+  const { owner, pup } = ownerPup();
+  const t = routeTask(owner, { repeat: { freq: "daily" } }).task;
+  syncBoth(owner, pup, at("2026-03-01T09:06"));
+  const w = C.saveWalk(pup, t.id, walkFixes(L_WAY), {}, P("2026-03-01T10:30")).walk;
+  syncBoth(owner, pup, at("2026-03-01T10:31"));
+  // The owner's phone can't change the pup's walk, nor make one in the pup's name.
+  const ow = owner.walks.find((x) => x.id === w.id);
+  ow.pct = 3; ow.updatedAt = at("2026-03-01T10:40");
+  owner.walks.push({ ...w, id: "wk-forged", pct: 1, updatedAt: at("2026-03-01T10:40") });
+  syncBoth(owner, pup, at("2026-03-01T10:41"));
+  assert.equal(pup.walks.find((x) => x.id === w.id).pct, w.pct);
+  assert.equal(pup.walks.some((x) => x.id === "wk-forged"), false);
+  // Broken records make the whole payload unreadable (as for every list).
+  const bad = (mut) => { const p = JSON.parse(JSON.stringify(C.syncPayload(pup, at("2026-03-01T10:42")))); mut(p.data.walks[0]); return C.validateSyncPayload(p).ok; };
+  assert.equal(bad((x) => { x.pct = 150; }), false);
+  assert.equal(bad((x) => { x.track = [[1.5, 2], [3, 4]]; }), false);
+  assert.equal(bad((x) => { x.stop = "teleported"; }), false);
+  assert.equal(bad(() => {}), true);
+  const badRoute = JSON.parse(JSON.stringify(C.syncPayload(owner, at("2026-03-01T10:42"))));
+  badRoute.data.tasks.find((x) => x.id === t.id).route.pts = [[1.5, 2], [3, 4]];
+  assert.equal(C.validateSyncPayload(badRoute).ok, false);
+  // An older partner sends no walks: ours stay.
+  const old = JSON.parse(JSON.stringify(C.syncPayload(owner, at("2026-03-01T10:43"))));
+  delete old.data.walks;
+  C.applyMerge(pup, C.mergeShared(pup, C.validateSyncPayload(old).data), at("2026-03-01T10:43"));
+  assert.equal(pup.walks.length, 1);
+  // A backup keeps walks and routes.
+  const back = C.parseBackup(JSON.stringify(C.serializeBackup(pup, 1)), P("2026-03-01T10:44"));
+  assert.ok(back.ok); assert.equal(back.data.walks.length, 1); assert.deepEqual(back.data.tasks.find((x) => x.id === t.id).route, t.route);
+  // The next copy of a repeating route task keeps the route, also when the pup's phone makes it.
+  const s = C.submitProof(pup, t.id, { walkId: w.id }, P("2026-03-01T10:45"));
+  syncBoth(owner, pup, at("2026-03-01T10:46"));
+  assert.ok(C.reviewProof(owner, s.submission.id, true, {}, O("2026-03-01T10:47")).ok);
+  syncBoth(owner, pup, at("2026-03-01T10:48"));
+  const next = pup.tasks.find((x) => x.seriesId === t.seriesId && x.id !== t.id && !x.deleted);
+  assert.ok(next && next.route && next.route.len === t.route.len);
+  // Editing without saying anything about the route keeps it; the owner can take it off.
+  const t4 = routeTask(owner, { title: "Kept" }).task;
+  assert.ok(C.updateTask(owner, t4.id, { title: "Kept still", due: t4.due, points: 5, repeat: t4.repeat }, O("2026-03-01T10:51")).ok);
+  assert.ok(owner.tasks.find((x) => x.id === t4.id).route);
+  assert.ok(C.updateTask(owner, t4.id, { title: "No route", due: t4.due, points: 5, repeat: t4.repeat, route: null }, O("2026-03-01T10:52")).ok);
+  assert.equal(owner.tasks.find((x) => x.id === t4.id).route, undefined);
+  syncBoth(owner, pup, at("2026-03-01T10:53"));
+  assert.equal(pup.tasks.find((x) => x.id === t4.id).route, undefined);
 });
