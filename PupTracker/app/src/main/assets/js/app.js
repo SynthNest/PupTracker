@@ -837,8 +837,10 @@
 
   /** Small counts on the bottom tabs: what waits for you there, with everyone (never filtered). */
   function renderNavBadges() {
-    const counts = {};
-    for (const st of allRels()) for (const x of attentionOf(st)) counts[x.tab] = (counts[x.tab] || 0) + 1;
+    const counts = {}, seen = seenAlerts();
+    // A yellow or red you've marked seen no longer counts here (it stayed for a whole day before 2.15.2); the dot by
+    // their name and their check-in card still show it.
+    for (const st of allRels()) for (const x of attentionOf(st)) if (!(x.kind === "alert" && seen.has(x.id))) counts[x.tab] = (counts[x.tab] || 0) + 1;
     counts.connect = (counts.connect || 0) + totalUnread(); // unread messages (2.9)
     for (const tab of ["tasks", "rewards", "connect", "agreements"]) {
       const b = $(`#tab-${tab}`);
@@ -2560,6 +2562,7 @@
     const seen = Array.from(seenAlerts()).concat(unseenAlerts().map((x) => x.a.id));
     storageSet("pup_alert_seen", JSON.stringify(seen.slice(-40)));
     renderPartnerAlert();
+    renderNavBadges();
   });
 
   // ------------------------------------------------------------ agreements
