@@ -95,6 +95,11 @@ public final class PupRelay {
     private final Map<String, List<Waiting>> waiting = new HashMap<>();    // by token, guarded by lock
     private final Map<String, Long> recentMatches = new HashMap<>();       // token|phone|phone → when (DUPLICATE_MS), guarded by lock
     private final Map<String, Integer> perAddress = new HashMap<>();       // guarded by lock
+    // 2.9.7: connections that haven't yet shown they're a phone (no key proven, no line or meet-up started), oldest
+    // first. When the relay is full, the oldest of these makes room, so strangers holding silent connections from many
+    // addresses can't keep real phones out.
+    private final java.util.LinkedHashMap<Socket, Boolean> unproven = new java.util.LinkedHashMap<>(); // guarded by lock
+    private final ThreadLocal<Socket> acceptedHere = new ThreadLocal<>(); // the connection this thread serves
     private final AtomicInteger open = new AtomicInteger();
     private final AtomicInteger lineIds = new AtomicInteger();
     private final AtomicLong matches = new AtomicLong();
@@ -164,19 +169,29 @@ public final class PupRelay {
             try { s = server.accept(); } catch (IOException e) { if (closed) return; continue; }
             String addr = addrKey(s.getInetAddress());
             boolean ok;
+            Socket makeRoom = null;
             synchronized (lock) {
                 int n = perAddress.getOrDefault(addr, 0);
                 long[] c = counts(addr, System.currentTimeMillis());
-                ok = open.get() < maxConnections && n < maxPerAddress && ++c[1] <= maxConnectsPerMinute;
-                if (ok) { perAddress.put(addr, n + 1); open.incrementAndGet(); }
+                boolean fromHereOk = n < maxPerAddress && ++c[1] <= maxConnectsPerMinute;
+                boolean room = open.get() < maxConnections;
+                if (fromHereOk && !room) {
+                    java.util.Iterator<Socket> oldest = unproven.keySet().iterator();
+                    if (oldest.hasNext()) { makeRoom = oldest.next(); oldest.remove(); room = true; }
+                }
+                ok = fromHereOk && room;
+                if (ok) { perAddress.put(addr, n + 1); open.incrementAndGet(); unproven.put(s, Boolean.TRUE); }
             }
+            if (makeRoom != null) { vlog("full: dropped the oldest connection that hadn't shown it's a phone"); closeQuietly(makeRoom); }
             if (!ok) { refuse(s, NO_FULL); continue; }
             Thread t = new Thread(() -> {
+                acceptedHere.set(s);
                 try { handle(s); }
                 catch (Exception e) { /* the phone went away */ }
                 finally {
                     closeQuietly(s);
                     synchronized (lock) {
+                        unproven.remove(s);
                         plainSockets.remove(s);
                         keyedSockets.remove(s);
                         open.decrementAndGet();
@@ -246,6 +261,12 @@ public final class PupRelay {
 
     private void handle(Socket s) throws IOException { handle(s, PLAIN); }
 
+    /** This thread's connection has shown it's a phone: a full relay doesn't drop it to make room (2.9.7). */
+    private void proven() {
+        Socket a = acceptedHere.get();
+        if (a != null) synchronized (lock) { unproven.remove(a); }
+    }
+
     private void handle(Socket s, int layer) throws IOException {
         s.setSoTimeout(helloTimeoutMs);
         s.setTcpNoDelay(true);
@@ -266,6 +287,7 @@ public final class PupRelay {
         if (start.equals("PUPK")) {
             if (!proveKey(s, in, addr)) return;
             keyed = true;
+            proven();
             got = 0;
             while (got < 4) { int n = in.read(hello, got, 4 - got); if (n < 0) return; got += n; }
             start = new String(hello, 0, 4, StandardCharsets.US_ASCII);
@@ -281,6 +303,7 @@ public final class PupRelay {
         if (start.equals("PUPL")) { handleLine(s, in); return; }
         while (got < HELLO_LEN) { int n = in.read(hello, got, HELLO_LEN - got); if (n < 0) return; got += n; }
         for (int i = 0; i < MAGIC.length; i++) if (hello[i] != MAGIC[i]) return;
+        proven();
         String token = hex(hello, 7, TOKEN_LEN);
         String phone = hex(hello, 7 + TOKEN_LEN, PHONE_LEN);
         OutputStream out = s.getOutputStream();
@@ -753,6 +776,7 @@ public final class PupRelay {
             }
             lines.add(line);
         }
+        proven();
         vlog("line " + line.id + " opened from " + masked(line.addr) + ", pings every " + minutes + " min");
         ensurePinger();
         String why = "relay stopping";
@@ -1096,7 +1120,10 @@ public final class PupRelay {
     static final byte[] RELAY_KEY_LABEL = "PUPRELAYKEY1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] KEY_PROOF_LABEL = "PUPKEY1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] KEY_WRAP_LABEL = "PUPKEYWRAP1".getBytes(StandardCharsets.US_ASCII);
-    public int maxWrongKeysPerAddress = 20; // per address (or IPv6 /64), per hour
+    // Per address (or IPv6 /64), per hour. 2.9.7: was 20, which a phone with an old key (it tries again every few
+    // minutes) could reach and so lock out every phone sharing its internet address. 200 still makes guessing an 80-bit
+    // key hopeless (~10^17 years per address).
+    public int maxWrongKeysPerAddress = 200;
     private volatile byte[] relayKey;       // null: no key (then nobody can prove one, and private mode can't be on)
     private volatile String relayKeyCode;   // the code it's made from, handed to the owner's phone sealed
     /** Only phones that proved the key may use the relay. */
@@ -1245,7 +1272,7 @@ public final class PupRelay {
     // relay → phone: 'O' | length(2) | JSON | HMAC(key, "PUPADMOK1" | challenge | command | JSON)
     //                or 'X' reason (ADMIN_WRONG, ADMIN_CANT, ADMIN_UNKNOWN)
 
-    public static final String VERSION = "2.9.6";
+    public static final String VERSION = "2.9.7";
     public static final byte[] ADMIN_MAGIC = "PUPADMN1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_KEY_LABEL = "PUPADMINKEY1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_ASK_LABEL = "PUPADMIN1".getBytes(StandardCharsets.US_ASCII);
@@ -1253,7 +1280,9 @@ public final class PupRelay {
     public static final String ADMIN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     public static final int ADMIN_CODE_LENGTH = 16; // 80 bits
     public static final byte ADMIN_OFF = 1, ADMIN_LOCKED = 2, ADMIN_WRONG = 3, ADMIN_CANT = 4, ADMIN_UNKNOWN = 5;
-    public int maxAdminFailsPerHour = 20;          // all addresses together
+    // All addresses together (2.9.7: was 20, which let strangers lock the owner out for the hour from 4 addresses). The
+    // 80-bit code makes guessing hopeless anyway; this only keeps the memory and the log in bounds.
+    public int maxAdminFailsPerHour = 10_000;
     public int maxAdminFailsPerAddress = 5;        // per address (or IPv6 /64), per hour
     private volatile byte[] adminKey;              // null: remote control is off
     /** What "restart" does; null when this relay can't restart itself (then the app says to do it on the computer). */

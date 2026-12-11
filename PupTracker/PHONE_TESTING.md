@@ -364,6 +364,10 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zu. Relay 2.9.7 (2.18.4)
+- [ ] Within ~8 h (or when a phone with 2.18.4 connects) the relay window says relay 2.9.7; phones still sync and the
+      remote control (Settings → Run this relay yourself?) still shows the status.
+
 ## 4zt. A message on any done task (2.18.3, both phones need it)
 - [ ] Tick an ordinary task: the "Good job" toast has "💬 Add a message"; tapping it opens the message box. Save: the
       message shows under the done task ("💬 You: …") and on the partner's phone with your name.

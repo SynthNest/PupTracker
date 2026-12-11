@@ -92,8 +92,9 @@ it seems stuck, without being at the computer.
 
 Security: the code never crosses the network. The relay sends a fresh random challenge, the phone answers with an HMAC
 of it made with the code, and the relay signs its answer the same way, so nobody in between can send commands, replay
-an old one or fake the answer. After 5 wrong codes from one address (or 20 in all) in an hour, the relay stops taking
-remote control until the hour is over, so guessing gets nowhere (the code has 80 bits). The only commands are "status"
+an old one or fake the answer. After 5 wrong codes from one address (or IPv6 /64) in an hour, the relay stops taking
+remote control from there until the hour is over (relay 2.9.7: no longer for everyone after 20 in all, which let strangers
+lock the owner out), so guessing gets nowhere (the code has 80 bits). The only commands are "status"
 and "restart"; the restart runs `start-relay.ps1` from this folder and nothing the phone sends. To change the code,
 delete `admin-code.txt` and restart the relay; phones with the old code then need the new one. A relay started without
 `--admin` (plain `java ... PupRelay.java`) has remote control off. PupRelay.exe has it on since 2.7: its window shows
@@ -122,8 +123,9 @@ address with key**; the app: **Share address with key**). Only give it to people
 
 On the wire: the phone sends `PUPKEY01`, the relay answers with a random 16-byte challenge, the phone answers with an
 HMAC of it made with the key (SHA-256 of "PUPRELAYKEY1" and the code), and the relay says yes or no. Then the usual
-protocol follows on the same connection. 20 wrong answers from one address (or IPv6 /64) in an hour stop it taking
-answers from there until the hour is over (80-bit key: guessing gets nowhere anyway). The plain page, invite links
+protocol follows on the same connection. 200 wrong answers from one address (or IPv6 /64) in an hour stop it taking
+answers from there until the hour is over (20 before relay 2.9.7: one phone with an old key could lock out everyone on
+its internet address) (80-bit key: guessing gets nowhere anyway). The plain page, invite links
 (`/open`), app updates (`/pup-update/`) and remote control stay open to everyone, so an old phone can always update and
 the owner can always switch private off again.
 
@@ -255,6 +257,13 @@ once, and 30 seconds for a new connection to say whose it is. Besides the
   only be stopped from an administrator window.)
 - The relay is plain Java with no libraries, reads everything with fixed size limits, and never runs or saves anything
   it receives except sealed letters (which it can't open).
+- Connections are limited: 400 in all, 40 and 60 new a minute per address (or IPv6 /64). Since relay 2.9.7 a full relay
+  makes room by dropping its oldest connection that hasn't yet shown it's a phone (no key proven, no line or meet-up),
+  so strangers holding silent connections from many addresses can't keep phones out.
+- What's on disk: letters are sealed by the phones; `inboxes.txt` has only random ids and hashes; the log cuts
+  addresses short. `relay-key.txt` and `admin-code.txt` are plain text (the relay has to read them by itself when it
+  starts); with them someone could use the relay, see its counts and restart it, never read a letter. Whoever can sign
+  in to the computer can read them, so keep other Windows accounts out of the data folder if there are any.
 - Windows asks to let Java through the firewall the first time. That rule lets **every** Java program on the computer
   accept connections, on any port. Better: allow only the relay's port. In PowerShell **as administrator**:
 

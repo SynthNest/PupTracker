@@ -3046,3 +3046,32 @@ A ticked a routine step and used the toast offer; B saw the message on the step.
 sync with the messages reached it ("Sent to Nebula's phone ✓", B's screen followed A's pause) and A kept its 3
 messages. Test tasks removed, the step reopened, B back on the debug build, relays put back, C: cleaned. JVM 174,
 Node 136, lint 0.
+
+## 87. v2.18.4 + relay 2.9.7: relay security exercise and hardening (2026-12-11)
+**Asked:** try to break into the relay as a security exercise; is anything on the relay that needs encrypting? Then:
+fix weak spots 1-3.
+**Exercise:** a Python script (not kept in the repo) against a test relay on 48401 set up like the real one (private,
+key, admin code, updates folder): web page and 24 path tricks on /pup-update/ (all 404), no upload method, headers not
+echoed, /open not reflecting, 200 KB request, HTTPS envelope (raw line inside TLS dropped), meet/line/WebSocket without
+the key (X 9), replayed key proof (X 10), wrong-key and admin guessing limits, line frames (M before S, 2 GB and
+negative sizes), posting without the pass (K 0, line closed), claiming an inbox by its id (gets nothing), unclaimed line
+closed after 30 s, 40 per address, silent connections dropped after the hello timeout. Nothing got in. The real relay
+only got harmless checks from this PC (page, path tricks, line/meet without key → X 9); no guesses, so no lockouts.
+On disk: mailbox .msg files measure ~8 bits/byte (sealed), inboxes.txt = ids + post-check hashes + times, the log is
+masked, the launcher re-verifies downloaded relay jars at every start. relay-key.txt/admin-code.txt are plain text and
+readable by every Windows account (F: default ACL: Authenticated Users Modify); fine for a one-account PC.
+**Weak spots fixed (PupRelay.java):** (1) `maxAdminFailsPerHour` 20 → 10 000 (only bounds memory/log): 20 wrong
+answers from 4 addresses used to lock the owner's remote control for the hour. (2) `unproven` (LinkedHashMap of accepted
+sockets, oldest first) + `acceptedHere` ThreadLocal + `proven()` (after a key proof, a valid meet-up hello, a line
+accepted): when `open >= maxConnections`, the oldest unproven connection is closed to make room instead of refusing
+the newcomer (per-address and per-minute limits unchanged); 400 slots could be held by ~10 IPv6 /64s of silent sockets.
+(3) `maxWrongKeysPerAddress` 20 → 200: a phone with an old key retries every 5 min (RelayLine BACKOFF_MS max) plus
+syncs, which could pass 20/h and lock out every phone on that address. Guessing stays hopeless (80-bit key).
+Not fixed (minor, offered): a fake X-Pup-App number makes RelayApp check GitHub every 5 min until restart.
+**Tests:** RelayAdminTest.strangersFromManyPlacesCantLockTheOwnerOut (wrong answers bound to 127.0.0.2-7, 30 in all;
+assumes the system can bind 127.0.0.x), RelayKeyTest.aPhoneWithAnOldKeyDoesntLockOutOthersOnItsInternetAddress (30
+wrong then right), RelayKeyTest.aFullRelayDropsSilentStrangersSoAPhoneGetsIn (maxConnections 4: a keyed phone + 3
+silent; a new phone gets in, the oldest silent one is closed, the keyed one stays). JVM 177 (1 skipped: the old
+RemoteLinkTest.simultaneousOpenMeetsInTheMiddle), Node 136, lint 0. The attack script rerun against 2.9.7: all held;
+the owner's code works from a fresh address after 23 wrong answers from 4 others; key guesses stop at 200 per address
+per hour (and 60 connections a minute per address slow them first). App 2.18.4 only carries the relay (no app change).

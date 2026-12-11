@@ -20,6 +20,7 @@ import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.SecureRandom;
@@ -69,6 +70,36 @@ public class RelayAdminTest {
         // Now even the right code waits (from this address), so guessing gets nowhere.
         try { RelayAdmin.ask(at, key(CODE), RelayAdmin.STATUS, 5000); fail("still taking codes"); }
         catch (RelayAdmin.Refused e) { assertEquals(RelayAdmin.LOCKED, e.reason); }
+    }
+
+    /** One wrong answer to the remote-control challenge, sent from a chosen local address; the relay's 2-byte reply. */
+    private String wrongFrom(String local) throws IOException {
+        try (Socket s = new Socket()) {
+            s.bind(new InetSocketAddress(InetAddress.getByName(local), 0));
+            s.connect(at, 5000);
+            s.setSoTimeout(5000);
+            s.getOutputStream().write("PUPADMN1".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            java.io.DataInputStream in = new java.io.DataInputStream(s.getInputStream());
+            int first = in.read();
+            if (first != 'H') return (char) first + "" + in.read();
+            in.readFully(new byte[33]);
+            byte[] ask = new byte[33];
+            new java.security.SecureRandom().nextBytes(ask);
+            ask[0] = 's';
+            s.getOutputStream().write(ask);
+            return (char) in.read() + "" + in.read();
+        }
+    }
+
+    @Test public void strangersFromManyPlacesCantLockTheOwnerOut() throws IOException { // 2.9.7
+        for (int a = 2; a <= 7; a++) { // 6 places × 5 wrong tries = 30, more than the old limit for everyone (20)
+            String local = "127.0.0." + a;
+            try { for (int i = 0; i < relay.maxAdminFailsPerAddress; i++) assertEquals("X" + RelayAdmin.WRONG, wrongFrom(local)); }
+            catch (java.net.BindException e) { org.junit.Assume.assumeNoException("this system has no " + local, e); }
+            assertEquals("X" + RelayAdmin.LOCKED, wrongFrom(local)); // each place is stopped
+        }
+        String status = RelayAdmin.ask(at, key(CODE), RelayAdmin.STATUS, 5000); // the owner, from elsewhere, still gets in
+        assertTrue(status.contains("\"version\""));
     }
 
     @Test public void restartOnlyWhenTheRelayCanAndOnlyWithTheCode() throws Exception {

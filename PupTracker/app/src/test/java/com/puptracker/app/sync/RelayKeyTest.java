@@ -100,6 +100,40 @@ public class RelayKeyTest {
         try { RelayLink.check(at, 5000); fail("still taking guesses"); } catch (RelayKey.Refused e) { assertEquals(RelayKey.WRONG_KEY, e.reason); }
     }
 
+    @Test public void aPhoneWithAnOldKeyDoesntLockOutOthersOnItsInternetAddress() throws IOException { // 2.9.7
+        relay.setPrivate(true);
+        RelayKey.remember(at, key("BBBB-BBBB-BBBB-BBBB"));
+        for (int i = 0; i < 30; i++) { // an old key, tried every few minutes for over an hour: more than the old limit (20)
+            try { RelayLink.check(at, 5000); fail(); } catch (RelayKey.Refused e) { assertEquals(RelayKey.WRONG_KEY, e.reason); }
+        }
+        RelayKey.remember(at, key(KEY)); // a housemate with the right key still gets in
+        assertTrue(RelayLink.check(at, 5000) >= 0);
+        assertTrue("guessing must stay limited", relay.maxWrongKeysPerAddress <= 1000);
+    }
+
+    @Test public void aFullRelayDropsSilentStrangersSoAPhoneGetsIn() throws Exception { // 2.9.7
+        relay.setPrivate(true);
+        relay.maxConnections = 4;
+        RelayKey.remember(at, key(KEY));
+        Socket phone = new Socket(); // a phone that proved the key: never dropped to make room
+        phone.connect(at, 5000);
+        RelayKey.prove(phone, at, 5000);
+        List<Socket> silent = new ArrayList<>();
+        try {
+            for (int i = 0; i < 3; i++) { Socket x = new Socket(); x.connect(at, 5000); silent.add(x); Thread.sleep(50); }
+            Thread.sleep(200); // the relay is full now: 1 phone + 3 strangers that never say anything
+            assertTrue("a phone gets in", RelayLink.check(at, 5000) >= 0);
+            silent.get(0).setSoTimeout(3000);
+            assertEquals("the oldest stranger made room", -1, silent.get(0).getInputStream().read());
+            phone.setSoTimeout(300);
+            try { assertTrue(phone.getInputStream().read() >= 0); fail("the phone's connection should still be open and quiet"); }
+            catch (java.net.SocketTimeoutException stillOpen) { /* good */ }
+        } finally {
+            for (Socket x : silent) x.close();
+            phone.close();
+        }
+    }
+
     @Test public void twoPhonesWithTheKeyMeetAtAPrivateRelayAndOneWithoutIsToldWhy() throws Exception {
         relay.setPrivate(true);
         RelayLink.Outcome o = new RelayLink.Outcome();
