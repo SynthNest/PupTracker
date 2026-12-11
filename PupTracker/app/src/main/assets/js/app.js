@@ -995,11 +995,14 @@
       ? `<input class="task-check locked" type="checkbox" id="chk-${esc(t.id)}" data-id="${esc(t.id)}" checked disabled title="Done and locked" aria-label="Done and locked: ${esc(t.title)}">`
       : `<input class="task-check" type="checkbox" id="chk-${esc(t.id)}" data-id="${esc(t.id)}" ${done ? "checked" : ""} aria-label="${done ? "Mark not done" : "Mark complete"}: ${esc(t.title)}">`;
     let proofMeta = locked ? `<span class="chip-proof" title="Checked off or approved by the other person, so it can't be undone">🔒 Locked</span> ` : "", proofActions = "";
+    // The messages written when it was handed in and when it was approved stay on the task (2.18.2).
+    let notes = "";
     // The next copy of a repeating task waits for its day (2.10.1).
     const opens = done ? 0 : C.opensAt(state, t);
     const notYet = opens > Date.now();
     if (done && C.needsProof(t)) {
       const sub = C.latestSubmission(state, t.id);
+      if (sub && sub.status === "approved") notes = taskNotes(sub, true);
       if (sub && sub.status === "approved" && (sub.photos.length || sub.audio)) proofActions = `<button class="task-action" data-review="${esc(sub.id)}" aria-label="See what was handed in for ${esc(t.title)}">📸</button>`;
     }
     if (!done && C.needsProof(t)) {
@@ -1008,6 +1011,7 @@
       const mayHandIn = C.canHandIn(state, t, me) && !C.canSkipProof(state, me);
       proofMeta = `<span class="chip-proof">📸 ${esc(C.proofLabel(t.proof))}</span> `;
       if (pending) {
+        notes = taskNotes(pending, false);
         const reviewer = C.proofReviewer(state, pending);
         proofMeta += `<span class="chip-wait">⏳ ${reviewer === me ? "Handed in: check it" : `Waiting for ${esc(memberName(reviewer))}`}</span> `;
         if (C.canReviewProof(state, pending, me)) proofActions = `<button class="task-action accent" data-review="${esc(pending.id)}" aria-label="Check the proof for ${esc(t.title)}">Check</button>`;
@@ -1039,6 +1043,7 @@
       <div class="task-main">
         ${titleEl}${esc(t.title)}${label ? `<span class="task-repeat">${esc(label)}</span>` : ""}${titleEl.startsWith("<label") ? "</label>" : "</span>"}
         ${chip || proofMeta || when ? `<div class="task-meta">${chip}${proofMeta}${when}</div>` : ""}
+        ${notes}
       </div>
       <span class="points">+${t.points} pts</span>
       ${(canManage() && !step) || proofActions ? `<div class="task-actions">
@@ -1047,6 +1052,14 @@
         <button class="task-action delete" data-delete="${esc(t.id)}" aria-label="Delete ${esc(t.title)}">×</button>` : ""}
       </div>` : ""}
     </article>`);
+  }
+
+  /** What was said with a hand-in (its message) and, once approved, the approver's message, as lines under a task. */
+  function taskNotes(sub, withReply) {
+    const lines = [];
+    if (sub.note) lines.push(`<p class="task-note"><b>💬 ${esc(memberName(sub.by))}:</b> “${esc(sub.note)}”</p>`);
+    if (withReply && sub.reply) lines.push(`<p class="task-note reply"><b>✅ ${esc(memberName(sub.reviewedBy))}:</b> “${esc(sub.reply)}”</p>`);
+    return lines.length ? `<div class="task-notes">${lines.join("")}</div>` : "";
   }
 
   /** After a partner's yellow check-in: their tasks to decide about, and ones the yellow excused (2.10.3). */

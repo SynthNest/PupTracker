@@ -3012,3 +3012,16 @@ so a phone that checked the evening before a release waited until the next eveni
 times a day). Each check is one small request to the relay (GitHub only when no relay has an update file). No change to
 when Android is asked or to the updater's checks. Tests: Node 134, JVM 174, lint 0. Not run on an emulator (one
 constant).
+
+## 85. v2.18.2 Messages stay on the task (2026-12-11)
+**Asked:** the message typed when handing in proof (`#handin-note`, submission `note`) and when approving
+(`#review-reply`, submission `reply`) should stay visible on the task. Both were already saved and synced in
+`submissions`; the task card only showed the reply when sent back. Now `taskRow` adds `taskNotes(sub, withReply)`:
+for a done task the latest *approved* submission's note ("💬 name: …") and reply ("✅ approver: …"); for a pending
+hand-in its note. A sent-back reply stays in its chip; a task ticked without a hand-in shows nothing (an old returned
+reply would mislead on a done task). Routine steps use taskRow, so they get it too. CSS `.task-notes/.task-note`
+(variables only). Display only: nothing new syncs, so older partner apps are unaffected (they just don't show it).
+**Verified on emulators (API 33, equal mode, test relay 48401):** A made a 1-photo task; B handed it in with a real
+emulator-camera photo and a message (its waiting card showed "💬 You: …"); A saw the message in the check dialog and
+approved with a message; the completed card showed both lines on both phones with the right names (screenshot). Test
+task removed, relays put back, test relay stopped, C: cleaned. Tests: Node 134, JVM 174, lint 0.

@@ -129,6 +129,11 @@ button:disabled{opacity:.55;cursor:default}
 .task-title{display:block;font-weight:750;overflow-wrap:anywhere;color:var(--ink);font-size:16px;cursor:pointer}
 .task.done .task-title{text-decoration:line-through;color:var(--muted)}
 .task-meta{font-size:12px;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
+/* Messages written with a hand-in and with the approval (2.18.2) */
+.task-notes{margin-top:6px;display:grid;gap:4px}
+.task-note{margin:0;font-size:13px;line-height:1.4;color:var(--ink);padding:4px 0 4px 9px;border-left:2px solid var(--line);overflow-wrap:anywhere}
+.task-note b{font-weight:600;color:var(--muted)}
+.task-note.reply{border-left-color:var(--accent)}
 .chip-soft{display:inline-block;white-space:nowrap;font-size:10px;padding:1px 6px;border-radius:99px;background:var(--soft);color:var(--ink-soft)}
 .points{font-size:12px;color:var(--gold);white-space:nowrap}
 .task-actions{display:flex;gap:6px;align-items:center}

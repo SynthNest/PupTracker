@@ -88,6 +88,9 @@ server and no third-party service**.
   so the newest change wins on both phones even if one phone's clock is slow or was set ahead. This covers editing or
   removing tasks and rewards, your name/role/pause, and ticking a task again after undoing it. (Most other things
   already worked this way; points never depended on clocks.)
+- **Messages stay on the task (2.18.2):** the message written when handing in proof, and the one written when
+  approving it, are shown under the task (and routine step) for good, with who wrote them; a hand-in waiting to be
+  checked shows its message too.
 - **IPv4 or IPv6 (2.18.0, relay 2.9.6):** the relay tells phones both of its addresses (its public IPv4 and its
   lasting IPv6). On each network the phone learns separately how far apart the relay's pings may be over each one and
   uses the one that lets them be furthest apart (fewer radio wake-ups). A new network tries IPv6 first; where IPv4
