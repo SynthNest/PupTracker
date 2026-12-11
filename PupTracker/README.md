@@ -43,7 +43,7 @@ server and no third-party service**.
   - Taps go through the app's own rules (points, proof, pauses, agreements) even while it's closed: the app runs
     briefly without a screen, saves and syncs, then stops. Through a relay computer the click reaches your partner
     within seconds. The tap receiver isn't exported, so other apps can't click or check in for you.
-- **App updates from your relay computer (2.5.12):** no store and no cloud. About once a day, when the app is opened,
+- **App updates from your relay computer (2.5.12):** no store and no cloud. When the app is opened or comes back to the screen (at most every 8 hours since 2.18.1),
   it asks the relay whether there's a newer version and says so once; Settings → **App updates** can check and install
   any time. The app only installs an update that matches the size and SHA-256 the relay lists, is newer, and is
   signed with the same key as the installed app, and Android always asks before installing. To publish a version,

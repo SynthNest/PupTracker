@@ -5209,9 +5209,10 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
   }
 
   // ------------------------------------------------------------ app updates (2.5.12)
-  // The relay computer hands out new versions. The phone checks about once a day when the app is opened, says so
-  // once per version, and Settings can check and install any time. Android asks before it installs anything.
-  const UPDATE_EVERY = 24 * 3600 * 1000;
+  // The relay computer hands out new versions. The phone checks when the app is opened or comes back to the screen,
+  // at most every 8 hours (2.18.1; once a day before, so a version out in the evening often waited until the next
+  // evening), says so once per version, and Settings can check and install any time. Android asks before installing.
+  const UPDATE_EVERY = 8 * 3600 * 1000;
   const UPDATE_ERRORS = {
     norelay: "There's no relay computer set up and GitHub is switched off, so there's nowhere to get updates from.",
     unreachable: "Couldn't reach the relay computer or GitHub. Try again later.",

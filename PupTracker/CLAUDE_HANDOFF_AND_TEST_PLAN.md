@@ -3004,3 +3004,11 @@ with `--also-at [fec0::2]:48401`: both phones stored the address, their lines re
 ways. B downgraded to the 2.17.1 release: its line stayed open and exchanged letters with A through the 2.9.6 relay.
 Put back: B on the debug build, both relays back to the real relay, A paused, test relay stopped, C: cleaned.
 **Not verified:** real carrier IPv6 on the owner's Samsung (whether IPv6 really lasts longer there): PHONE_TESTING 4zq.
+
+## 84. v2.18.1 Update checks every 8 hours (2026-12-11)
+**Asked:** a partner opened the app the morning after 2.18.0 and wasn't told about it. The app checks only when opened
+or resumed (`autoCheckUpdates`, 3-4 s after start/resume) and only if `checkedAt` was over `UPDATE_EVERY` ago: 24 h,
+so a phone that checked the evening before a release waited until the next evening. Now 8 h (the owner suggested 2-3
+times a day). Each check is one small request to the relay (GitHub only when no relay has an update file). No change to
+when Android is asked or to the updater's checks. Tests: Node 134, JVM 174, lint 0. Not run on an emulator (one
+constant).

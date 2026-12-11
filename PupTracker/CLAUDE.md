@@ -106,7 +106,7 @@ stopped before believing a failure. Never claim a test passed without running it
    (`-GitHubOnly` takes the APK and `latest.json` from the updates folder: without the same `-UpdatesDir` it says
    "Nothing published … yet"):
    builds PupRelay (exe zip + update jar), signs `relay-latest.txt` with `F:\PupTracker-keys\relay-update.key`, and
-   publishes GitHub release `v<version>` (draft → all files → latest). Phones check daily; PupRelay.exe installs a newer
+   publishes GitHub release `v<version>` (draft → all files → latest). Phones check when opened, at most every 8 h (2.18.1); PupRelay.exe installs a newer
    relay within ~8 h or when a phone with the new app asks it. Check
    `curl -sL "https://github.com/SynthNest/PupTracker/releases/latest/download/latest.json?x=$RANDOM"` (GitHub may
    serve the previous release for a minute or two; retry before worrying). Send the APK with

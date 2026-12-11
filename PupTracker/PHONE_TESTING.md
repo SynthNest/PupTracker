@@ -364,6 +364,10 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zr. Update checks every 8 hours (2.18.1)
+- [ ] After the next release: a phone that last checked more than 8 hours ago shows "Update ready" when the app is
+      opened or brought back to the screen (no restart needed).
+
 ## 4zq. IPv4 or IPv6 (2.18.0, relay 2.9.6)
 - [ ] Once the relay PC says "Relay 2.9.6": its log has "Phones are told this relay also answers on IPv4 and IPv6".
 - [ ] On mobile data, Settings → Stay in sync when apart → Connection diary: "On mobile data. Relay: connected over
