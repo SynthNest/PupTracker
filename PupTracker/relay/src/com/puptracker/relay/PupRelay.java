@@ -459,11 +459,66 @@ public final class PupRelay {
     //   'A' message id(8)           I have it: forget it
     //   'q' answer to a ping;  'p' a ping from the phone (answered with 'q')
     // relay → phone: 'H' version(1) once, 'D' inbox | id(8) | slot(1) | sealed message, 'P' inbox | present(1),
-    //   'K' status, 'p' ping (every "ping minutes", so a sleeping phone's network stays open), 'q'
+    //   'K' status, 'p' ping (every "ping minutes", so a sleeping phone's network stays open), 'q',
+    //   'I' (2.9.6) where else this relay answers, right after 'H': (length(1) = 4 or 16 | address | port(2)) each, at
+    //       most one IPv4 and one IPv6; phones may try the other one and keep whichever lasts longer on their network.
+    //       Old apps skip frames they don't know.
     // A kept message replaces the one kept before in the same inbox and slot (each holds a phone's whole shared
     // state, so only the newest matters).
 
     public static final byte[] LINE_MAGIC = "PUPLINE2".getBytes(StandardCharsets.US_ASCII);
+
+    /** The 'I' frame's body: where else phones can reach this relay (empty: nothing to tell). */
+    private volatile byte[] alsoAt = new byte[0];
+
+    /**
+     * Where else phones can reach this relay (2.9.6): its public IPv4 and lasting IPv6 address, each with the port
+     * that reaches it from outside. Nulls and addresses that aren't on the internet are left out; one per kind.
+     */
+    public PupRelay alsoAt(List<InetSocketAddress> where) {
+        java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+        boolean four = false, six = false;
+        for (InetSocketAddress a : where == null ? java.util.Collections.<InetSocketAddress>emptyList() : where) {
+            if (a == null || a.isUnresolved() || a.getPort() <= 0) continue;
+            InetAddress ip = a.getAddress();
+            boolean v6 = ip instanceof java.net.Inet6Address;
+            if (v6 ? six : four) continue;
+            if (!announceLocal && (ip.isLoopbackAddress() || ip.isLinkLocalAddress() || ip.isSiteLocalAddress() || ip.isAnyLocalAddress() || ip.isMulticastAddress())) continue;
+            byte[] raw = ip.getAddress();
+            b.write(raw.length);
+            b.write(raw, 0, raw.length);
+            b.write(a.getPort() >>> 8);
+            b.write(a.getPort() & 0xff);
+            if (v6) six = true; else four = true;
+        }
+        byte[] now = b.toByteArray();
+        if (!java.util.Arrays.equals(now, alsoAt)) {
+            alsoAt = now;
+            if (now.length > 0) log("Phones are told this relay also answers on " + (four && six ? "IPv4 and IPv6" : six ? "IPv6" : "IPv4") + ".");
+        }
+        return this;
+    }
+
+    /** Tests: tell phones about loopback addresses too. */
+    public volatile boolean announceLocal;
+
+    /** "host:port" or "[v6]:port" → an address (null when it isn't one). Literal addresses only: nothing is looked up. */
+    public static InetSocketAddress literalAddress(String s) {
+        if (s == null) return null;
+        s = s.trim();
+        int colon = s.lastIndexOf(':');
+        if (colon <= 0) return null;
+        String host = s.substring(0, colon), port = s.substring(colon + 1);
+        if (host.startsWith("[") && host.endsWith("]")) host = host.substring(1, host.length() - 1);
+        if (!host.matches("[0-9a-fA-F:.]+") || !(host.contains(":") || host.matches("\\d+\\.\\d+\\.\\d+\\.\\d+"))) return null;
+        try {
+            int p = Integer.parseInt(port);
+            if (p < 1 || p > 65535) return null;
+            return new InetSocketAddress(InetAddress.getByName(host), p);
+        } catch (NumberFormatException | IOException e) {
+            return null;
+        }
+    }
     static final byte[] POST_LABEL = "PUPPOSTH".getBytes(StandardCharsets.US_ASCII);
     static final int POST_HEAD = 32 + 32 + 2;
     public static final int MAX_MESSAGE = 9 << 20;
@@ -704,6 +759,8 @@ public final class PupRelay {
         try {
             s.setSoTimeout(claimWithinMs); // until it says whose it is
             line.send('H', new byte[]{2});
+            byte[] also = alsoAt;
+            if (also.length > 0) line.send('I', also); // 2.9.6
             java.io.DataInputStream d = new java.io.DataInputStream(in);
             boolean claimed = false;
             while (!closed) {
@@ -1188,7 +1245,7 @@ public final class PupRelay {
     // relay → phone: 'O' | length(2) | JSON | HMAC(key, "PUPADMOK1" | challenge | command | JSON)
     //                or 'X' reason (ADMIN_WRONG, ADMIN_CANT, ADMIN_UNKNOWN)
 
-    public static final String VERSION = "2.9.5";
+    public static final String VERSION = "2.9.6";
     public static final byte[] ADMIN_MAGIC = "PUPADMN1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_KEY_LABEL = "PUPADMINKEY1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_ASK_LABEL = "PUPADMIN1".getBytes(StandardCharsets.US_ASCII);
@@ -1767,6 +1824,7 @@ public final class PupRelay {
         File updates = new File("updates");
         boolean verbose = false, updateCheck = true;
         File logFile = null, adminFile = null, restartWith = null, keyFile = null;
+        List<InetSocketAddress> alsoAtArgs = new java.util.ArrayList<>();
         for (int i = 0; i < args.length; i++) {
             if ("--port".equals(args[i]) && i + 1 < args.length) port = Integer.parseInt(args[++i]);
             else if ("--data".equals(args[i]) && i + 1 < args.length) data = new File(args[++i]);
@@ -1777,9 +1835,17 @@ public final class PupRelay {
             else if ("--restart-with".equals(args[i]) && i + 1 < args.length) restartWith = new File(args[++i]);
             else if ("--key".equals(args[i]) && i + 1 < args.length) keyFile = new File(args[++i]);
             else if ("--no-update-check".equals(args[i])) updateCheck = false;
+            else if ("--also-at".equals(args[i]) && i + 1 < args.length) { // 2.9.6: "203.0.113.5:48400,[2001:db8::5]:48400"
+                for (String a : args[++i].split(",")) {
+                    InetSocketAddress at = literalAddress(a);
+                    if (at == null) { System.err.println("--also-at: \"" + a + "\" isn't an address with a port"); System.exit(2); }
+                    alsoAtArgs.add(at);
+                }
+            }
             else {
                 System.err.println("Usage: java PupRelay.java [--port " + DEFAULT_PORT + "] [--data mailbox-folder] [--updates updates-folder] [--verbose]"
-                        + " [--log relay.log] [--admin admin-code.txt] [--key relay-key.txt] [--restart-with start-relay.ps1] [--no-update-check]");
+                        + " [--log relay.log] [--admin admin-code.txt] [--key relay-key.txt] [--restart-with start-relay.ps1] [--no-update-check]"
+                        + " [--also-at public-ipv4:port,[ipv6]:port]");
                 System.exit(2);
             }
         }
@@ -1793,6 +1859,7 @@ public final class PupRelay {
         r.verbose = verbose;
         r.keepIn(data);
         r.serveUpdatesFrom(updates);
+        if (!alsoAtArgs.isEmpty()) { r.announceLocal = true; r.alsoAt(alsoAtArgs); } // as typed: a test relay may name local addresses
         if (keyFile != null) {
             r.keyFile(keyFile);
             r.log((r.privateOnly ? "Private: only phones with the relay key may use it." : "Open to any Pup Tracker phone.")

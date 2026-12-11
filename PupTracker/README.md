@@ -88,6 +88,11 @@ server and no third-party service**.
   so the newest change wins on both phones even if one phone's clock is slow or was set ahead. This covers editing or
   removing tasks and rewards, your name/role/pause, and ticking a task again after undoing it. (Most other things
   already worked this way; points never depended on clocks.)
+- **IPv4 or IPv6 (2.18.0, relay 2.9.6):** the relay tells phones both of its addresses (its public IPv4 and its
+  lasting IPv6). On each network the phone learns separately how far apart the relay's pings may be over each one and
+  uses the one that lets them be furthest apart (fewer radio wake-ups). A new network tries IPv6 first; where IPv4
+  already manages the longest pings, IPv6 isn't tried; an address that can't be reached is skipped there for 12 hours.
+  Settings → Connection diary says which one is in use and what the other one did on this network.
 - **Welcome tour (2.17.1):** a new install starts with a short tour: a spotlight on the home card and each section
   (Tasks, Rewards, Check-in, Agreements, More), then "Pair now" or "Set up my profile". Skip any time; Settings →
   🐾 Show the tour plays it again. Android's notification question waits until the tour is over.

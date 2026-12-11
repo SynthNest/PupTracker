@@ -98,3 +98,16 @@ for direct sessions), #6c (padding), #5b (delta sync, if the diary shows big let
 
 Every item is local to one phone or the relay. Reinstalling the previous APK (same key) puts any phone back; the saved
 per-network memory is ignored by older versions.
+
+## 6. The experimental ideas list (2026-12-10, built in 2.18.0)
+
+The owner's second list (EXPERIMENTAL_SYNC_IDEAS.md), checked against the code:
+
+| Idea | Verdict |
+|---|---|
+| 1. Relay-driven keepalive | No. While a line is up, letters already go down it at once; when it's down, a mobile phone can only be reached through a connection it opened itself, so a waiting letter can't make the relay knock sooner. The relay already skips its ping after sending something (2.9.4). |
+| 2. IPv4/IPv6 per network | **Built (2.18.0, relay 2.9.6).** The relay tells both its addresses; each kind learns its own pings per network; the longer-lasting one is used. See handoff §83. |
+| 3. Diary-predicted wake-ups | No. The diary keeps daily counts, not times; learning when a partner is usually around would be a privacy step back; prediction can only delay a check. |
+| 4. UDP side channel | No. Mobile networks forget quiet UDP within about 30–60 s, far sooner than TCP: keeping it alive costs more wake-ups than the line itself, and its death says little about the TCP line. |
+| 5. Partner-assisted delivery | No. The partner's phone sits behind its own carrier NAT and is only reachable through the same relay; on the same Wi-Fi the phones already talk directly; letters wait on the relay. |
+| 6. HTTP/2 or QUIC framing | Parked. The WebSocket/TLS way on 443 exists; QUIC is UDP (see 4). Only if the diary shows a carrier killing the current line quickly. |

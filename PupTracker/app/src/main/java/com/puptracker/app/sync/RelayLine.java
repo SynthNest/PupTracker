@@ -38,6 +38,8 @@ public final class RelayLine {
         default void onPing(RelayLine line) { }
         /** The line turned out to have died without a word (it asks for pings more often now) (2.15.0). */
         default void onDiedInSilence(RelayLine line) { }
+        /** The relay said where else it answers (its IPv4 and IPv6 address, 2.18.0). On the reading thread. */
+        default void onAlsoAt(RelayLine line, List<InetSocketAddress> where) { }
     }
 
     /** Where the relay is: looked up again before every connection (a name can point somewhere new). */
@@ -89,6 +91,8 @@ public final class RelayLine {
     private volatile long lastHeard;
     private volatile long framesHeard; // counts every frame: an answer within the same millisecond still counts (2.5.8)
     public int connectTimeoutMs = 8000;
+    /** How long to try one kind of address while the other kind is left to try (2.18.0). */
+    public int otherKindTimeoutMs = 4000;
     /** How long kick() waits for the relay's answer before it takes the line for dead. */
     public long kickWaitMs = 15_000;
 
@@ -133,7 +137,7 @@ public final class RelayLine {
     /** Start from what the current network taught this relay's line, if anything (2.15.0). */
     private void useLearned() {
         NetMemory m = memory;
-        int[] p = m == null ? null : m.ping(name, System.currentTimeMillis());
+        int[] p = m == null ? null : m.ping(memoryKey(family), System.currentTimeMillis());
         if (p == null) return;
         pingCeiling = p[1];
         pingNow = Math.max(MIN_PING_MINUTES, Math.min(p[0], p[1]));
@@ -142,7 +146,7 @@ public final class RelayLine {
     /** The pings changed on this network: keep it for next time. */
     private void remember() {
         NetMemory m = memory;
-        if (m != null) m.notePing(name, pingNow, pingCeiling, System.currentTimeMillis());
+        if (m != null) m.notePing(memoryKey(family), pingNow, pingCeiling, System.currentTimeMillis());
     }
 
     /**
@@ -174,6 +178,113 @@ public final class RelayLine {
         pingNow = next;
         remember();
         return true;
+    }
+
+    // ----------------------------------------------------------------- IPv4 or IPv6 (2.18.0)
+    //
+    // A relay may be reachable over IPv4 and IPv6 (it says so in an 'I' frame, or its name has both). Mobile networks
+    // often treat the two very differently: many are IPv6 inside and squeeze IPv4 through a shared translator that
+    // forgets quiet connections sooner. So each kind learns its own pings on each network (NetMemory), and the line
+    // uses the one that lets pings be furthest apart: fewer radio wake-ups for the same reliability.
+
+    /** The kind of address the line uses now: 4 or 6 (4 until the first connection). */
+    private volatile int family = 4;
+    public int family() { return family; }
+
+    static int familyOf(InetSocketAddress a) { return a.getAddress() instanceof java.net.Inet6Address ? 6 : 4; }
+
+    /** Where a kind's lessons are kept: IPv4 under the line's own name, as before 2.18.0, so nothing learned is lost. */
+    String memoryKey(int fam) { return fam == 6 ? name + "|6" : name; }
+
+    /** What this network taught about a kind: {interval, ceiling}, or null. */
+    public int[] learned(int fam) {
+        NetMemory m = memory;
+        return m == null ? null : m.ping(memoryKey(fam), System.currentTimeMillis());
+    }
+
+    /** The line goes over the other kind now: its pings start where that kind left them on this network. */
+    private void useFamily(int fam) {
+        if (fam == family) return;
+        family = fam;
+        NetMemory m = memory;
+        if (m == null || !m.knowsNetwork()) return; // nothing known per kind: carry on as before
+        pingNow = pingMinutes;
+        pingCeiling = MAX_PING_MINUTES;
+        pingsHeard = 0;
+        useLearned();
+    }
+
+    /**
+     * Which kind to try first when the relay has both. Without a known network: as listed (the typed address first). A
+     * kind that couldn't be reached here lately goes last. Otherwise the one whose pings may be furthest apart, and on a
+     * tie the one in use. A network that taught nothing yet tries IPv6 first; one where IPv4 already manages the longest
+     * pings doesn't try IPv6 at all (it can't do better).
+     */
+    int choose(int listedFirst) {
+        NetMemory m = memory;
+        if (m == null || !m.knowsNetwork()) return listedFirst;
+        long now = System.currentTimeMillis();
+        boolean un4 = m.unreachable(memoryKey(4), now), un6 = m.unreachable(memoryKey(6), now);
+        if (un4 != un6) return un4 ? 6 : 4;
+        int[] p4 = m.ping(memoryKey(4), now), p6 = m.ping(memoryKey(6), now);
+        if (p4 == null && p6 == null) return 6;
+        if (p6 == null) return p4[1] >= MAX_PING_MINUTES ? 4 : 6;
+        if (p4 == null) return p6[1] >= MAX_PING_MINUTES ? 6 : 4;
+        if (p4[1] != p6[1]) return p4[1] > p6[1] ? 4 : 6;
+        if (p4[0] != p6[0]) return p4[0] > p6[0] ? 4 : 6;
+        return family;
+    }
+
+    /** The addresses in the order to try them: the chosen kind first. */
+    List<InetSocketAddress> ordered(List<InetSocketAddress> list) {
+        boolean has4 = false, has6 = false;
+        int first = 0;
+        for (InetSocketAddress a : list) {
+            if (a.isUnresolved()) continue;
+            int f = familyOf(a);
+            if (first == 0) first = f;
+            if (f == 6) has6 = true; else has4 = true;
+        }
+        if (!has4 || !has6) return list;
+        int want = choose(first);
+        List<InetSocketAddress> out = new ArrayList<>(list.size());
+        for (InetSocketAddress a : list) if (!a.isUnresolved() && familyOf(a) == want) out.add(a);
+        for (InetSocketAddress a : list) if (!out.contains(a)) out.add(a);
+        return out;
+    }
+
+    /** Both kinds are there and the other one would be chosen now: worth reconnecting (quietly) to use it. */
+    private boolean otherKindIsBetter() {
+        List<InetSocketAddress> list;
+        try { list = targets.get(); } catch (RuntimeException e) { return false; }
+        if (list == null || list.isEmpty()) return false;
+        List<InetSocketAddress> o = ordered(list);
+        return !o.get(0).isUnresolved() && familyOf(o.get(0)) != family;
+    }
+
+    /** A kind failed here (couldn't connect, or the relay never answered on it): try the other one first for a while. */
+    private void kindFailed(int fam) {
+        NetMemory m = memory;
+        if (m != null) m.noteUnreachable(memoryKey(fam), System.currentTimeMillis());
+    }
+
+    /** What an 'I' frame says (at most one IPv4 and one IPv6 address, each with a port), or an empty list. */
+    static List<InetSocketAddress> parseAlsoAt(byte[] b) {
+        List<InetSocketAddress> out = new ArrayList<>(2);
+        boolean four = false, six = false;
+        int i = 0;
+        while (i < b.length) {
+            int n = b[i] & 0xff;
+            if ((n != 4 && n != 16) || i + 1 + n + 2 > b.length) return new ArrayList<>();
+            byte[] raw = java.util.Arrays.copyOfRange(b, i + 1, i + 1 + n);
+            int port = ((b[i + 1 + n] & 0xff) << 8) | (b[i + 2 + n] & 0xff);
+            i += 1 + n + 2;
+            if (port == 0 || (n == 16 ? six : four)) continue;
+            try { out.add(new InetSocketAddress(java.net.InetAddress.getByAddress(raw), port)); }
+            catch (java.net.UnknownHostException e) { continue; }
+            if (n == 16) six = true; else four = true;
+        }
+        return out;
     }
 
     /**
@@ -391,21 +502,32 @@ public final class RelayLine {
     private String connectAndServe() throws IOException {
         List<InetSocketAddress> list = targets.get();
         if (list == null || list.isEmpty()) return "no relay address";
+        list = ordered(list);
+        int want = list.get(0).isUnresolved() ? 0 : familyOf(list.get(0));
+        boolean both = false;
+        for (InetSocketAddress a : list) if (!a.isUnresolved() && familyOf(a) != want) both = true;
         Socket s = null;
         InetSocketAddress at = null;
         for (InetSocketAddress a : list) {
             if (a.isUnresolved()) continue;
+            // While the other kind is still left to try, don't wait the whole time for this one (2.18.0).
+            boolean otherLeft = both && familyOf(a) == want;
             try {
-                s = RelayTransport.open(a, connectTimeoutMs, true); // 2.8: plainly, or as web traffic
+                s = RelayTransport.open(a, otherLeft ? Math.min(connectTimeoutMs, otherKindTimeoutMs) : connectTimeoutMs, true); // 2.8: plainly, or as web traffic
                 at = a;
                 break;
             } catch (IOException e) { /* next address */ }
             synchronized (lock) { if (closed) return ""; }
         }
         if (s == null) return "unreachable";
+        final int fam = familyOf(at);
+        if (both && fam != want) kindFailed(want); // the chosen kind couldn't even connect here
+        // Until the relay has said hello on this kind, a failure counts against it (when there's another kind to use).
+        final boolean judge = both;
+        useFamily(fam);
         try { RelayKey.prove(s, at, 15_000); }
-        catch (RelayKey.Refused e) { RelayTransport.worked(at, s); RelayLink.close(s); return e.reason == RelayKey.PRIVATE ? "private relay" : "wrong relay key"; }
-        catch (IOException e) { RelayTransport.failed(at, s); RelayLink.close(s); throw e; }
+        catch (RelayKey.Refused e) { RelayTransport.worked(at, s); RelayLink.close(s); if (judge) kindFailed(fam); return e.reason == RelayKey.PRIVATE ? "private relay" : "wrong relay key"; }
+        catch (IOException e) { RelayTransport.failed(at, s); RelayLink.close(s); if (judge) kindFailed(fam); throw e; }
         s.setTcpNoDelay(true);
         s.setKeepAlive(true);
         s.setSoTimeout(20_000);
@@ -416,24 +538,29 @@ public final class RelayLine {
         }
         final int ping = pingNow;
         pingsHeard = 0;
-        o.write(SyncProtocol.concat(MAGIC, new byte[]{(byte) ping}));
-        o.flush();
+        try {
+            o.write(SyncProtocol.concat(MAGIC, new byte[]{(byte) ping}));
+            o.flush();
+        } catch (IOException e) { if (judge) kindFailed(fam); throw e; }
         InputStream raw = s.getInputStream();
         DataInputStream in = new DataInputStream(new java.io.BufferedInputStream(raw, 16 << 10));
         int first;
         try { first = in.read(); }
-        catch (SocketTimeoutException e) { RelayTransport.failed(at, s); return "relay needs updating"; }
-        catch (IOException e) { RelayTransport.failed(at, s); throw e; }
-        if (first < 0) { RelayTransport.failed(at, s); return "relay needs updating"; } // a 2.4 relay doesn't know lines: it waits for a meeting and closes
+        catch (SocketTimeoutException e) { RelayTransport.failed(at, s); if (judge) kindFailed(fam); return "relay needs updating"; }
+        catch (IOException e) { RelayTransport.failed(at, s); if (judge) kindFailed(fam); throw e; }
+        if (first < 0) { RelayTransport.failed(at, s); if (judge) kindFailed(fam); return "relay needs updating"; } // a 2.4 relay doesn't know lines: it waits for a meeting and closes
         RelayTransport.worked(at, s);
         if (first == PupRelayCodes.NO) {
             int why = in.read();
+            if (judge && (why == RelayKey.PRIVATE || why == RelayKey.WRONG_KEY)) kindFailed(fam); // another relay there (a full one is full on every address)
             return why == RelayKey.PRIVATE ? "private relay" : why == RelayKey.WRONG_KEY ? "wrong relay key" : "relay is full";
         }
-        if (first != 'H') return "not a Pup Tracker relay";
+        if (first != 'H') { if (judge) kindFailed(fam); return "not a Pup Tracker relay"; }
         int len = in.readInt();
-        if (len < 1 || len > 64) return "not a Pup Tracker relay";
+        if (len < 1 || len > 64) { if (judge) kindFailed(fam); return "not a Pup Tracker relay"; }
         in.readFully(new byte[len]);
+        NetMemory mem = memory;
+        if (mem != null) mem.noteReachable(memoryKey(fam));
         // Silence longer than two pings means the connection is gone (a router forgot it): reconnect.
         s.setSoTimeout((int) Math.min(Integer.MAX_VALUE, ping * 60_000L * 2 + 60_000));
         lastHeard = System.currentTimeMillis();
@@ -467,6 +594,9 @@ public final class RelayLine {
                     // Pings this far apart get through here: ask for longer ones. The relay only hears the interval in
                     // the hello, so the line reconnects, right after a ping, when nothing else is on the way.
                     if (heardPing()) { renewing = true; return ""; }
+                    // The other kind of address would do better on this network (or hasn't been tried here): switch, at
+                    // the same quiet moment (2.18.0).
+                    if (otherKindIsBetter()) { renewing = true; return ""; }
                     break;
                 case 'q': break;
                 case 'K': {
@@ -487,6 +617,11 @@ public final class RelayLine {
                     if (len2 < 41) break;
                     handler.onLetter(this, hex(body, 0, 32), java.util.Arrays.copyOfRange(body, 32, 40), body[40] & 0xff,
                             java.util.Arrays.copyOfRange(body, 41, body.length));
+                    break;
+                }
+                case 'I': {
+                    List<InetSocketAddress> also = parseAlsoAt(body);
+                    if (!also.isEmpty()) handler.onAlsoAt(this, also);
                     break;
                 }
                 default: break; // newer relays may say more

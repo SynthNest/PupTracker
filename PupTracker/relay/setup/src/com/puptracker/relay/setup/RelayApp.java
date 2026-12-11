@@ -455,6 +455,23 @@ public final class RelayApp {
         ui(this::update);
     }
 
+    /**
+     * Tell phones where else the relay answers (2.9.6): the public IPv4 (the router's, or the one typed in) and this
+     * computer's lasting IPv6 address. A phone that has one of them may try the other and keep the one its network
+     * leaves open longest.
+     */
+    void announce() {
+        PupRelay r = relay;
+        if (r == null) return;
+        List<InetSocketAddress> at = new ArrayList<>();
+        String four = RouterSetup.isPublicIpv4(v4) ? v4 : cfg.getProperty("publicV4", "");
+        try {
+            if (RouterSetup.isPublicIpv4(four)) at.add(new InetSocketAddress(InetAddress.getByName(four), port));
+            if (!v6.isEmpty() && v6.matches("[0-9a-f:]+")) at.add(new InetSocketAddress(InetAddress.getByName(v6), port));
+        } catch (IOException ignored) { /* literal addresses: can't happen */ }
+        r.alsoAt(at);
+    }
+
     /** The address to type into the app: the public IPv4 if the router has one, else this computer's IPv6. */
     String bestAddress() {
         if (RouterSetup.isPublicIpv4(v4)) return v4 + ":" + port;
@@ -818,6 +835,7 @@ public final class RelayApp {
     }
 
     void update() {
+        announce();
         if (frame == null) return;
         boolean done = setupDone();
         setupButton.setText(busy ? "Working…" : done ? "Run setup again" : "Set it up for me");

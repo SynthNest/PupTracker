@@ -4050,8 +4050,13 @@ Tap the link to download it, then open the file to install. Android asks once to
     box.innerHTML = `<table class="diary"><thead><tr><th></th><th scope="col">Today</th><th scope="col">${span}</th></tr></thead><tbody>${
       DIARY_ROWS.map(([k, label]) => `<tr><th scope="row">${esc(label)}</th><td>${esc(cell(today, k))}</td><td>${esc(cell(all, k))}</td></tr>`).join("")}</tbody></table>`;
     const ls = Array.isArray(d.lines) ? d.lines : [];
+    // 2.18.0: which kind of address the line uses, and what this network taught about the other one.
+    const kind = (f) => (Number(f) === 6 ? "IPv6" : "IPv4");
+    const net = d.network === "mobile" ? "mobile data" : d.network === "wifi" ? "Wi-Fi" : "";
+    const other = (l) => !l.other ? "" : `. ${kind(l.other)} on this network: ${l.otherDown ? "couldn't connect lately"
+      : Number(l.otherPing) ? `pings every ${Number(l.otherPing)} min last time${Number(l.otherCeiling) < 25 ? ` (at most ${Number(l.otherCeiling)})` : ""}` : "nothing learned yet"}`;
     lines.textContent = !ls.length ? (d.listening ? "No relay connection right now." : "Nothing is listening right now (the app is closed and Live notifications are off).")
-      : ls.map((l, i) => `${ls.length > 1 ? `Relay ${i + 1}: ` : "Relay: "}${l.ok ? "connected" : "not connected"}, pings every ${Number(l.ping) || 0} min${Number(l.ceiling) < 25 ? ` (at most ${Number(l.ceiling)} on this network)` : ""}`).join(". ") + ".";
+      : (net ? `On ${net}. ` : "") + ls.map((l, i) => `${ls.length > 1 ? `Relay ${i + 1}: ` : "Relay: "}${l.ok ? `connected${l.family ? ` over ${kind(l.family)}` : ""}` : "not connected"}, pings every ${Number(l.ping) || 0} min${Number(l.ceiling) < 25 ? ` (at most ${Number(l.ceiling)} on this network)` : ""}${other(l)}`).join(". ") + ".";
   }
 
   document.addEventListener("click", (e) => {

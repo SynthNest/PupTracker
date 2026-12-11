@@ -246,6 +246,68 @@ public final class LanSync {
         if (!RelayTransport.forceWeb) RelayTransport.memory = netMemory;
         final SharedPreferences dia = ctx.getSharedPreferences(DIARY, Context.MODE_PRIVATE);
         diary = new LineDiary(dia.getString("v1", ""), data -> dia.edit().putString("v1", data).apply());
+        loadAlsoAt();
+    }
+
+    // ----------------------------------------------------------------- the relay's other addresses (2.18.0)
+    /** Where else each relay said it answers (by a hash of its name): its IPv4 and IPv6 address. Guarded by itself. */
+    private final Map<String, List<InetSocketAddress>> alsoAt = new HashMap<>();
+    private static final String ALSO_AT = "pup_relay_also";
+
+    private void loadAlsoAt() {
+        String saved = ctx.getSharedPreferences(ALSO_AT, Context.MODE_PRIVATE).getString("v1", "");
+        synchronized (alsoAt) {
+            for (String line : saved.split("\n")) {
+                String[] f = line.split("\t");
+                if (f.length != 3) continue;
+                InetAddress a = RemoteLink.literal(f[1]);
+                int port;
+                try { port = Integer.parseInt(f[2]); } catch (NumberFormatException e) { continue; }
+                if (a == null || port < 1 || port > 65535) continue;
+                List<InetSocketAddress> l = alsoAt.get(f[0]);
+                if (l == null) { l = new ArrayList<>(); alsoAt.put(f[0], l); }
+                if (l.size() < 2) l.add(new InetSocketAddress(a, port));
+            }
+        }
+    }
+
+    /** A relay said where else it answers: keep what can be used (addresses on the internet; debug builds: any). */
+    private void heardAlsoAt(String relay, List<InetSocketAddress> where) {
+        List<InetSocketAddress> keep = new ArrayList<>();
+        for (InetSocketAddress a : where) {
+            InetAddress ip = a.getAddress();
+            if (ip == null || ip.isAnyLocalAddress() || ip.isMulticastAddress()) continue;
+            if (RemoteLink.isGlobal(ip) || (allowLoopback && !ip.isLoopbackAddress())) keep.add(a);
+        }
+        String id = NetMemory.hash(relay);
+        StringBuilder b = new StringBuilder();
+        synchronized (alsoAt) {
+            if (keep.equals(alsoAt.get(id)) || (keep.isEmpty() && !alsoAt.containsKey(id))) return;
+            if (keep.isEmpty()) alsoAt.remove(id); else alsoAt.put(id, keep);
+            while (alsoAt.size() > 8) alsoAt.remove(alsoAt.keySet().iterator().next());
+            for (Map.Entry<String, List<InetSocketAddress>> e : alsoAt.entrySet())
+                for (InetSocketAddress a : e.getValue()) b.append(e.getKey()).append('\t').append(a.getAddress().getHostAddress()).append('\t').append(a.getPort()).append('\n');
+        }
+        ctx.getSharedPreferences(ALSO_AT, Context.MODE_PRIVATE).edit().putString("v1", b.toString()).apply();
+        Log.i(TAG, "relay also answers on " + keep.size() + " other address(es)");
+    }
+
+    /** A line's addresses: the relay as typed (or looked up), then where else it said it answers (with its key). */
+    private List<InetSocketAddress> lineTargets(String relay) {
+        List<InetSocketAddress> out = new ArrayList<>(relayTargets(Collections.singletonList(relay)));
+        List<InetSocketAddress> more;
+        synchronized (alsoAt) { more = alsoAt.get(NetMemory.hash(relay)); more = more == null ? null : new ArrayList<>(more); }
+        if (more == null) return out;
+        String code = relayKeyFor(relay);
+        byte[] key = code == null ? null : RelayKey.key(code);
+        for (InetSocketAddress a : more) {
+            boolean known = false;
+            for (InetSocketAddress t : out) if (!t.isUnresolved() && t.getAddress().equals(a.getAddress()) && t.getPort() == a.getPort()) known = true;
+            if (known) continue;
+            RelayKey.remember(a, key);
+            out.add(a);
+        }
+        return out;
     }
 
     /** What the connection did each day (2.15.0, see LineDiary). */
@@ -272,8 +334,24 @@ public final class LanSync {
             JSONArray ls = new JSONArray();
             List<RelayLine> all;
             synchronized (this) { all = new ArrayList<>(lines.values()); }
-            for (RelayLine l : all) ls.put(new JSONObject().put("ping", l.pingMinutes()).put("ceiling", l.pingCeiling()).put("ok", l.isConnected()));
+            for (RelayLine l : all) {
+                JSONObject j = new JSONObject().put("ping", l.pingMinutes()).put("ceiling", l.pingCeiling()).put("ok", l.isConnected())
+                        .put("family", l.family());
+                // 2.18.0: what this network taught about the other kind of address, when the relay has both.
+                int other = l.family() == 6 ? 4 : 6;
+                boolean hasOther = false;
+                try { for (InetSocketAddress a : lineTargets(l.name)) if (!a.isUnresolved() && RelayLine.familyOf(a) == other) hasOther = true; }
+                catch (RuntimeException ignored) { }
+                if (hasOther) {
+                    int[] p = l.learned(other);
+                    j.put("other", other).put("otherPing", p == null ? 0 : p[0]).put("otherCeiling", p == null ? 0 : p[1])
+                            .put("otherDown", netMemory.unreachable(l.memoryKey(other), System.currentTimeMillis()));
+                }
+                ls.put(j);
+            }
             o.put("lines", ls);
+            String nk = networkKey();
+            o.put("network", nk.startsWith("mobile|") ? "mobile" : nk.startsWith("wifi") ? "wifi" : nk.isEmpty() ? "" : "other");
             o.put("listening", background || foreground);
             return o.toString();
         } catch (JSONException e) {
@@ -2720,7 +2798,7 @@ public final class LanSync {
             Interest in = e.getValue();
             RelayLine l = lines.get(relay);
             if (l == null) {
-                l = new RelayLine(relay, () -> relayTargets(Collections.singletonList(relay)), LINE_PING_MINUTES, lineHandler);
+                l = new RelayLine(relay, () -> lineTargets(relay), LINE_PING_MINUTES, lineHandler);
                 if (!netMemory.knowsNetwork()) netMemory.useNetwork(networkKey(), System.currentTimeMillis());
                 l.setMemory(netMemory); // starts with the pings this network allowed before (2.15.0)
                 lines.put(relay, l);
@@ -3081,6 +3159,8 @@ public final class LanSync {
         @Override public void onPing(RelayLine line) { note(LineDiary.Kind.PINGS); lineHeard(); }
 
         @Override public void onDiedInSilence(RelayLine line) { note(LineDiary.Kind.SILENT); }
+
+        @Override public void onAlsoAt(RelayLine line, List<InetSocketAddress> where) { heardAlsoAt(line.name, where); }
 
         @Override public void onLetter(final RelayLine line, final String inboxHex, final byte[] id, final int slot, final byte[] blob) {
             final PowerManager.WakeLock wl = awake("line", 60_000);
