@@ -364,6 +364,11 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zv. A pup's self-click price follows them (2.18.5)
+- [ ] On a phone that is the pup in one relationship (owner leads) and paired as equals with someone else: in the
+      equals relationship "Click myself" is greyed out and says "As <owner>'s pup, you click yourself with <owner>…"
+      (or "…wait until you and <owner> agree a price" without an agreement). With the owner it works at the agreed price.
+
 ## 4zu. Relay 2.9.7 (2.18.4)
 - [ ] Within ~8 h (or when a phone with 2.18.4 connects) the relay window says relay 2.9.7; phones still sync and the
       remote control (Settings → Run this relay yourself?) still shows the status.

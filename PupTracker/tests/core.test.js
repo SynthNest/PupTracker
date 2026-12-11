@@ -1148,6 +1148,57 @@ test("self-clicks cost the agreed price; the owner sets nothing alone; solo self
   assert.ok(r.ok); assert.equal(r.cost, 0); assert.equal(solo.ledger.length, 0);
 });
 
+test("a pup's self-click price follows them: no free self-clicks as a switch with someone else (2.18.5)", () => {
+  const { owner, pup } = ownerPup(); // the pup is d-b, the owner d-a
+  owner.profile.name = "Alex"; C.touchMember(owner, at("2026-03-01T09:03"));
+  syncBoth(owner, pup, at("2026-03-01T09:04"));
+  // The same person (d-b) paired as equals with a friend (d-c): both lead there.
+  const sw = C.createState({ now: at("2026-03-01T09:00"), deviceId: "d-b", empty: true });
+  const friend = C.createState({ now: at("2026-03-01T09:00"), deviceId: "d-c", empty: true });
+  sw.partner = { deviceId: "d-c", name: "C", role: "participant", pairedAt: 1 };
+  friend.partner = { deviceId: "d-b", name: "B", role: "participant", pairedAt: 1 };
+  assert.equal(C.roles(sw).mode, "equal");
+  const mine = [pup, sw];
+  // Without the other relationship it would be free…
+  assert.equal(C.canSelfClick(sw, at("2026-03-01T10:00")).ok, true);
+  assert.equal(C.canSelfClick(sw, at("2026-03-01T10:00"), [sw]).ok, true, "itself doesn't count");
+  // …but they're Alex's pup and no price is agreed yet: no self-clicks anywhere.
+  let c = C.canSelfClick(sw, at("2026-03-01T10:00"), mine);
+  assert.equal(c.ok, false); assert.match(c.reason, /Alex's pup.*agree a price/);
+  assert.equal(C.selfClick(sw, as("d-b", "2026-03-01T10:00"), mine).ok, false);
+  // Even an equal relationship's own cheaper price doesn't open a back door.
+  const cheap = C.saveAgreement(sw, null, { kind: "selfclick", title: "Self-clicks", points: 1 }, as("d-b", "2026-03-01T10:01")).agreement;
+  syncBoth(sw, friend, at("2026-03-01T10:02"));
+  C.respondAgreement(friend, cheap.id, true, as("d-c", "2026-03-01T10:02"));
+  syncBoth(sw, friend, at("2026-03-01T10:03"));
+  C.sendNote(friend, { text: "Here", points: 20 }, as("d-c", "2026-03-01T10:03"));
+  syncBoth(sw, friend, at("2026-03-01T10:04"));
+  assert.equal(C.canSelfClick(sw, at("2026-03-01T10:05")).cost, 1, "on its own the switch price would apply");
+  assert.equal(C.canSelfClick(sw, at("2026-03-01T10:05"), mine).ok, false);
+  // Once Alex and the pup agree a price, the pup clicks themselves with Alex, paying there.
+  C.sendNote(owner, { text: "Treat", points: 10 }, O("2026-03-01T10:06"));
+  const g = C.saveAgreement(owner, null, { kind: "selfclick", title: "Self-clicks", points: 4 }, O("2026-03-01T10:06")).agreement;
+  syncBoth(owner, pup, at("2026-03-01T10:07"));
+  C.respondAgreement(pup, g.id, true, P("2026-03-01T10:07"));
+  syncBoth(owner, pup, at("2026-03-01T10:08"));
+  c = C.canSelfClick(sw, at("2026-03-01T10:09"), mine);
+  assert.equal(c.ok, false); assert.equal(c.heldBy, "d-a"); assert.match(c.reason, /click yourself with Alex/);
+  assert.equal(C.canSelfClick(pup, at("2026-03-01T10:09"), mine).cost, 4, "in the owner's relationship: the agreed price");
+  assert.ok(C.selfClick(pup, P("2026-03-01T10:09"), mine).ok);
+  assert.equal(C.foldLedger(pup.ledger, "d-b").balance, 6);
+  assert.equal(sw.ledger.filter((e) => String(e.id).startsWith("l-sc")).length, 0, "nothing charged or given in the switch relationship");
+  // Being an owner elsewhere doesn't limit anyone: only being a pup does.
+  const lead = C.createState({ now: at("2026-03-01T09:00"), deviceId: "d-b", empty: true });
+  lead.partner = { deviceId: "d-e", name: "E", role: "participant", pairedAt: 1 };
+  lead.profile.role = "organizer";
+  lead.members = { "d-e": { name: "E", role: "participant", updatedAt: 1 } };
+  assert.deepEqual(C.roles(lead), { mode: "owner-pup", owner: "d-b", pup: "d-e" });
+  assert.equal(C.canSelfClick(sw, at("2026-03-01T10:10"), [sw, lead]).ok, true);
+  // On their own (no partner here) the owner's rule follows them too.
+  const solo = C.createState({ now: at("2026-03-01T09:00"), deviceId: "d-b", empty: true });
+  assert.equal(C.canSelfClick(solo, at("2026-03-01T10:10"), [solo, pup]).ok, false);
+});
+
 test("live alerts: what this phone did for the partner in the last day, once each", () => {
   const { owner, pup } = ownerPup();
   owner.profile.name = "Alex";

@@ -892,7 +892,7 @@
     const sendWhy = showSend ? (ownerAlone ? pairFirstForClicks() : C.canClick(state)) : "";
     const showSelf = !iAmOwner() && !ownerAlone;
     if (!showSend && !showSelf) return "";
-    const self = C.canSelfClick(state, Date.now());
+    const self = C.canSelfClick(state, Date.now(), allRels());
     const one = !multi(), burst = clickRel === state ? clickBurst : 0;
     return `<div class="clicker-rel" data-rel="${esc(relOf(state))}">`
       + (showSend ? `<button class="primary clicker-btn"${one ? ` id="click-send"` : ""} data-click="send"${sendWhy ? ` aria-disabled="true"` : ""}>${burst ? `🔔 ×${burst}` : `🔔 Click ${isPaired ? esc(personName(state.partner.deviceId)) : `your ${esc(pupWord().toLowerCase())}`}`}</button>` : "")
@@ -934,7 +934,7 @@
     });
   }
   function selfClick() {
-    const res = C.selfClick(state, ctx());
+    const res = C.selfClick(state, ctx(), allRels());
     if (!res.ok) { toast(res.errors[0].message); return; }
     playSound("clicker"); buzz(1);
     if (res.cost) { save(); renderAll(); }
