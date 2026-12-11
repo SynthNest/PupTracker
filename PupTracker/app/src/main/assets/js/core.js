@@ -37,7 +37,7 @@
     checkinNote: 200, checkins: 1000, noteText: 200, notes: 500, praiseMax: 50,
     agreementTitle: 70, agreementDetails: 400, agreements: 200,
     penaltyMax: 50, consequenceReason: 200, consequences: 500, openConsequences: 3,
-    requestText: 200, requests: 500, openRequests: 10, deductionsPerDay: 3, tickets: 300, ticketNote: 200,
+    requestText: 200, requests: 500, openRequests: 10, deductionsPerDay: 3, tickets: 300, ticketNote: 200, taskNote: 200, taskNotes: 600,
     photo: 60000, clicks: 20, alerts: 40, alertText: 160,
     proofPhotosMax: 5, proofNote: 200, submissions: 1000,
     routineTitle: 40, routines: 30, routineSteps: 10,
@@ -387,6 +387,7 @@
       consequences: [],
       requests: [],
       tickets: [],
+      taskNotes: [],
       submissions: [],
       routines: [],
       goals: [],
@@ -1533,6 +1534,41 @@
     }
     state.ledger.push({ id: newId("l"), type: "redeem", rewardId: id, title: r.title, points: -r.cost, at: ctx.now, by: ctx.by, for: ctx.by });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "reward-redeemed", ref: id, text: r.title });
+    return { ok: true };
+  }
+
+  // ------------------------------------------------------------ messages on done tasks (2.18.3)
+  // Once a task (or routine step) is done, each person in the relationship may leave one message on it: the one who
+  // ticked it ("all done, it was hard!"), the owner who ticked it for their pup ("good pup"). A message is its writer's
+  // alone: only they change or remove it, and a partner's phone can't write one in their name (mergeShared).
+  // Messages handed in with proof and the approver's reply stay in submissions, as before.
+
+  /** The messages on a task, oldest first. */
+  function taskMessages(state, taskId) {
+    return (state.taskNotes || []).filter((n) => n.taskId === taskId && !n.deleted && n.text).sort((a, b) => (a.at - b.at) || (a.id < b.id ? -1 : 1));
+  }
+
+  /** This person's message on a task, or null. */
+  function myTaskMessage(state, taskId, by) {
+    return (state.taskNotes || []).find((n) => n.taskId === taskId && n.by === by && !n.deleted && n.text) || null;
+  }
+
+  /** Write, change or (with empty text) remove this person's message on a done task. */
+  function setTaskMessage(state, taskId, text, ctx) {
+    const task = findTask(state, taskId);
+    if (!task) return { ok: false, reason: "gone", errors: [{ field: "_", message: "That task is gone." }] };
+    if (!foldLedger(state.ledger).done.has(taskId)) return { ok: false, reason: "not-done", errors: [{ field: "_", message: "Messages go on tasks that are done." }] };
+    const clean = cleanText(text, LIMITS.taskNote);
+    state.taskNotes = state.taskNotes || [];
+    const old = state.taskNotes.find((n) => n.taskId === taskId && n.by === ctx.by);
+    const stamp = old ? Math.max(ctx.now, old.updatedAt + 1) : ctx.now; // later than the version it replaces (2.14.2)
+    if (!clean) {
+      if (!old || old.deleted) return { ok: true, removed: false };
+      Object.assign(old, { text: "", deleted: true, updatedAt: stamp, updatedBy: ctx.by });
+      return { ok: true, removed: true };
+    }
+    if (old) Object.assign(old, { text: clean, deleted: false, updatedAt: stamp, updatedBy: ctx.by });
+    else state.taskNotes = trimNewest(state.taskNotes.concat([{ id: newId("tn"), taskId, by: ctx.by, text: clean, at: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false }]), LIMITS.taskNotes);
     return { ok: true };
   }
 
@@ -3713,6 +3749,16 @@
     };
   }
 
+  function validateTaskNoteRecord(n, path, errors) {
+    if (!isObj(n)) return fail(errors, path, "must be an object");
+    validateMeta(n, path, errors, ["at", "updatedAt"]);
+    for (const k of ["taskId", "by"]) if (typeof n[k] !== "string" || !ID_RE.test(n[k])) fail(errors, `${path}.${k}`, "invalid");
+    if (typeof n.text !== "string" || n.text.length > LIMITS.taskNote) fail(errors, `${path}.text`, "invalid");
+  }
+  function cleanTaskNote(n) {
+    return { id: n.id, taskId: n.taskId, by: n.by, text: cleanText(n.text, LIMITS.taskNote), at: n.at, updatedAt: n.updatedAt, updatedBy: String(n.updatedBy || n.by), deleted: n.deleted };
+  }
+
   function validateTicketRecord(t, path, errors) {
     if (!isObj(t)) return fail(errors, path, "must be an object");
     validateMeta(t, path, errors, ["at", "updatedAt"]);
@@ -3806,7 +3852,7 @@
     if (!isObj(d)) return { ok: false, errors: ["data: must be an object"] };
     for (const k of ["tasks", "ledger", "rewards"]) if (!Array.isArray(d[k])) fail(errors, k, "must be a list");
     // activity, checkins, notes and agreements are optional so older backups and partners still work.
-    for (const k of ["activity", "checkins", "notes", "agreements", "consequences", "requests", "submissions", "routines", "goals", "letters", "reactions", "chatStates", "chats", "tickets"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
+    for (const k of ["activity", "checkins", "notes", "agreements", "consequences", "requests", "submissions", "routines", "goals", "letters", "reactions", "chatStates", "chats", "tickets", "taskNotes"]) if (d[k] !== undefined && !Array.isArray(d[k])) fail(errors, k, "must be a list");
     if (errors.length) return { ok: false, errors };
     const checkins = d.checkins || [], notes = d.notes || [], agreements = d.agreements || [], consequences = d.consequences || [], requests = d.requests || [];
     const submissions = d.submissions || [];
@@ -3817,6 +3863,8 @@
     if (letters.length > LIMITS.letters * 2) fail(errors, "letters", "too many entries");
     const tickets = d.tickets || [];
     if (tickets.length > LIMITS.tickets * 2) fail(errors, "tickets", "too many entries");
+    const taskNotes = d.taskNotes || [];
+    if (taskNotes.length > LIMITS.taskNotes * 2) fail(errors, "taskNotes", "too many entries");
     const reactions = d.reactions || [], chatStates = d.chatStates || [], chats = d.chats || [];
     if (reactions.length > LIMITS.reactions * 2) fail(errors, "reactions", "too many entries");
     if (chatStates.length > LIMITS.chatStates * 2) fail(errors, "chatStates", "too many entries");
@@ -3834,13 +3882,14 @@
     checkUnique(consequences, "consequences", errors);
     requests.forEach((q, i) => validateRequestRecord(q, `requests[${i}]`, errors));
     tickets.forEach((t, i) => validateTicketRecord(t, `tickets[${i}]`, errors));
+    taskNotes.forEach((n, i) => validateTaskNoteRecord(n, `taskNotes[${i}]`, errors));
     checkUnique(requests, "requests", errors);
     submissions.forEach((x, i) => validateSubmissionRecord(x, `submissions[${i}]`, errors));
     checkUnique(submissions, "submissions", errors);
     routines.forEach((r, i) => validateRoutineRecord(r, `routines[${i}]`, errors));
     goals.forEach((g, i) => validateGoalRecord(g, `goals[${i}]`, errors));
     letters.forEach((l, i) => validateLetterRecord(l, `letters[${i}]`, errors));
-    checkUnique(routines, "routines", errors); checkUnique(goals, "goals", errors); checkUnique(letters, "letters", errors); checkUnique(tickets, "tickets", errors);
+    checkUnique(routines, "routines", errors); checkUnique(goals, "goals", errors); checkUnique(letters, "letters", errors); checkUnique(tickets, "tickets", errors); checkUnique(taskNotes, "taskNotes", errors);
     reactions.forEach((r, i) => validateReactionRecord(r, `reactions[${i}]`, errors));
     chatStates.forEach((r, i) => validateChatStateRecord(r, `chatStates[${i}]`, errors));
     chats.forEach((g, i) => validateGroupRecord(g, `chats[${i}]`, errors));
@@ -3871,6 +3920,7 @@
         consequences: trimNewest(consequences.map(cleanConsequence), LIMITS.consequences),
         requests: trimNewest(requests.map(cleanRequest), LIMITS.requests),
         tickets: trimNewest(tickets.map(cleanTicket), LIMITS.tickets),
+        taskNotes: trimNewest(taskNotes.map(cleanTaskNote), LIMITS.taskNotes),
         submissions: trimNewest(submissions.map(cleanSubmission), LIMITS.submissions),
         routines: routines.map(cleanRoutine),
         goals: goals.map(cleanGoal),
@@ -3941,7 +3991,7 @@
         profile: state.profile, settings: state.settings,
         tasks: state.tasks, ledger: state.ledger, rewards: state.rewards, activity: state.activity,
         checkins: state.checkins, notes: state.notes, agreements: state.agreements, consequences: state.consequences,
-        requests: state.requests, submissions: state.submissions || [], tickets: state.tickets || [],
+        requests: state.requests, submissions: state.submissions || [], tickets: state.tickets || [], taskNotes: state.taskNotes || [],
         routines: state.routines || [], goals: state.goals || [], letters: state.letters || [], reviewPlan: state.reviewPlan || defaultReviewPlan(),
         reactions: state.reactions || [], chatStates: state.chatStates || [], chats: state.chats || []
       }
@@ -3956,6 +4006,7 @@
     state.consequences = data.consequences || [];
     state.requests = data.requests || [];
     state.tickets = data.tickets || [];
+    state.taskNotes = data.taskNotes || [];
     state.submissions = data.submissions || [];
     state.routines = data.routines || [];
     state.goals = data.goals || [];
@@ -4176,7 +4227,8 @@
         agreementsMore: (state.agreements || []).filter((a) => NEWER_KINDS.includes(a.kind)),
         consequences: state.consequences || [], requests: state.requests || [], submissions: state.submissions || [],
         routines: state.routines || [], goals: state.goals || [], letters: state.letters || [], reviewPlan: state.reviewPlan || defaultReviewPlan(),
-        reactions: state.reactions || [], chatStates: state.chatStates || [], chats: state.chats || [], tickets: state.tickets || []
+        reactions: state.reactions || [], chatStates: state.chatStates || [], chats: state.chats || [], tickets: state.tickets || [],
+        taskNotes: state.taskNotes || []
       }
     };
   }
@@ -4325,8 +4377,13 @@
     const goals = mergeById(local.goals || [], remote.goals || [], newer).sort(byCreation);
     const letters = trimNewest(mergeById(local.letters || [], remote.letters || [], newer), LIMITS.letters);
     const tickets = trimNewest(mergeById(local.tickets || [], remote.tickets || [], mergeTicket), LIMITS.tickets);
+    // Messages on tasks (2.18.3): each is its writer's alone. Only the partner's own come in (none written in our
+    // name), and ours never change because of what arrives. An older partner sends none: ours stay.
+    const me = local.deviceId, partner = local.partner ? local.partner.deviceId : "";
+    const theirTaskNotes = (remote.taskNotes || []).filter((n) => partner && n.by === partner && n.by !== me);
+    const taskNotes = trimNewest(mergeById(local.taskNotes || [], theirTaskNotes, (l, r) => (l.by === me ? l : r.by !== l.by ? l : newer(l, r))), LIMITS.taskNotes);
     const reviewPlan = newer(local.reviewPlan || defaultReviewPlan(), remote.reviewPlan || defaultReviewPlan());
-    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests, submissions, routines, goals, letters, tickets, reviewPlan, ...mergeChatData(local, remote) };
+    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests, submissions, routines, goals, letters, tickets, taskNotes, reviewPlan, ...mergeChatData(local, remote) };
   }
 
   /** Validate a partner's sync payload before merging. */
@@ -4367,6 +4424,7 @@
     state.requests = (merged.requests || []).map((q) => ({ ...q }));
     // An older partner doesn't send tickets: keep ours.
     if (merged.tickets) state.tickets = merged.tickets.map((t) => ({ ...t }));
+    if (merged.taskNotes) state.taskNotes = merged.taskNotes.map((n) => ({ ...n }));
     state.submissions = (merged.submissions || []).map((x) => ({ ...x, photos: x.photos.slice() }));
     state.routines = (merged.routines || []).map((r) => ({ ...r, days: r.days.slice(), steps: r.steps.map((x) => ({ ...x, proof: x.proof ? { ...x.proof } : null })) }));
     state.goals = (merged.goals || []).map((g) => ({ ...g, stages: g.stages.map((x) => ({ ...x })) }));
@@ -4406,6 +4464,7 @@
     SCHEMA_VERSION, BACKUP_FORMAT, LEGACY_BACKUP_FORMAT, SYNC_FORMAT, LIMITS,
     REPEAT_FREQS, ROLES, SOUNDS, PRIVACY, THEMES, COLLARS, AVATARS, OWNER_AVATARS, ALL_AVATARS, AVATAR_FRAMES, AVATAR_BADGES, LEAD_TIMES, ACTIVITY_KEEP, activityCutoff, recentActivity, pruneActivity, recentCheckins, pruneCheckins, doneLocked, tickLocks, editLock,
     savedTickets, giftTicket, useTicket, returnTicket, settleTickets, useByFrom, TICKET_STATUS,
+    taskMessages, myTaskMessage, setTaskMessage,
     validPhoto, avatarLook,
     CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, SHARED_KINDS, CONSEQUENCE_STATUS, ROLE_NAMES, REQUEST_KINDS, REQUEST_STATUS,
     roles, roleOf, roleLock, settleRoles, roleChangeBlocked, forgetPartner, earnerFor, pointsPerson, canManage, forOf,

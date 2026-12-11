@@ -88,6 +88,9 @@ server and no third-party service**.
   so the newest change wins on both phones even if one phone's clock is slow or was set ahead. This covers editing or
   removing tasks and rewards, your name/role/pause, and ticking a task again after undoing it. (Most other things
   already worked this way; points never depended on clocks.)
+- **A message on any done task (2.18.3):** after ticking a task or routine step, "💬 Add a message" appears for a few
+  seconds; the 💬 button on every done task does the same later. Each person can leave one message per task (change or
+  remove it any time); it shows under the task on both phones with their name. Only its writer can change it.
 - **Messages stay on the task (2.18.2):** the message written when handing in proof, and the one written when
   approving it, are shown under the task (and routine step) for good, with who wrote them; a hand-in waiting to be
   checked shows its message too.

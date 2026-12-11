@@ -3025,3 +3025,24 @@ reply would mislead on a done task). Routine steps use taskRow, so they get it t
 emulator-camera photo and a message (its waiting card showed "💬 You: …"); A saw the message in the check dialog and
 approved with a message; the completed card showed both lines on both phones with the right names (screenshot). Test
 task removed, relays put back, test relay stopped, C: cleaned. Tests: Node 134, JVM 174, lint 0.
+
+## 86. v2.18.3 A message on any done task (2026-12-11)
+**Asked:** ticking an ordinary task (and routine steps) should also offer an optional message that stays on the task.
+**Rules (core.js):** new synced list `taskNotes` {id "tn-…", taskId, by, text ≤ 200, at, updatedAt, updatedBy,
+deleted}, LIMITS.taskNote/taskNotes (600), wired through createState, validateData (list, count, record, unique,
+clean), backup, applyData, syncPayload, mergeShared, applyMerge. `setTaskMessage(state, taskId, text, ctx)`: only on a
+done task, one per person per task (a second write changes it, empty removes it; stamped later than the version it
+replaces), `taskMessages`, `myTaskMessage`. Merge: each message is its writer's alone: only records by the partner come
+in (none in our name), ours never change from what arrives; an older partner sends none and ours stay; old apps ignore
+the unknown key. Tests: 2 new (writing/changing/removing, a forged and an altered message refused, old partner,
+backup round trip, too-long refused). Node 136.
+**UI (app.js):** `toast(msg, { label, run })` can carry a button (shown 6 s; `#toast.show.act` takes taps); after a
+successful tick the "Good job" toast offers "💬 Add a message" → `openTaskNote(id)` (dialog `#tasknote-dialog`, Save /
+Remove / Cancel). Every done task and routine step gets a 💬 task-action (not in the headless widget runner); the
+messages show under the task ("💬 name: …", your own with an accent edge) after any hand-in/approval lines.
+**Verified on emulators (API 33, equal mode, test relay 48401):** B ticked an ordinary task, a real tap on the toast's
+button opened the box, typed with the keyboard, saved; A received it, added its own with 💬; B showed both (screenshot).
+A ticked a routine step and used the toast offer; B saw the message on the step. B downgraded to the 2.18.2 release: A's
+sync with the messages reached it ("Sent to Nebula's phone ✓", B's screen followed A's pause) and A kept its 3
+messages. Test tasks removed, the step reopened, B back on the debug build, relays put back, C: cleaned. JVM 174,
+Node 136, lint 0.

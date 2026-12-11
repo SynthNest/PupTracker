@@ -2871,3 +2871,50 @@ test("2.16.0: a routine can start on a later day (say tomorrow, when today's is 
   assert.equal(C.findRoutine(owner, n.id).start, "2026-03-05");
   assert.equal(C.routineStartFrom("2030-01-01", "2026-03-05", at("2026-03-05T07:00")), "2027-03-05", "at most a year ahead");
 });
+
+// ------------------------------------------------------------------ messages on done tasks (2.18.3)
+
+test("task messages: one per person on a done task, changed or removed only by its writer", () => {
+  const { owner, pup } = ownerPup();
+  const t = C.addTask(owner, task("Water the plants"), O("2026-03-01T09:10")).task;
+  syncBoth(owner, pup, at("2026-03-01T09:11"));
+  assert.equal(C.setTaskMessage(pup, t.id, "Not yet", P("2026-03-01T09:12")).reason, "not-done", "only on a done task");
+  assert.ok(C.completeTask(pup, t.id, P("2026-03-01T09:20")).ok);
+  assert.ok(C.setTaskMessage(pup, t.id, "  All of them, even the cactus  ", P("2026-03-01T09:21")).ok);
+  assert.ok(C.setTaskMessage(pup, t.id, "All of them, even the cactus 🌵", P("2026-03-01T09:22")).ok, "a second write changes it");
+  assert.equal(pup.taskNotes.length, 1, "one per person per task");
+  syncBoth(owner, pup, at("2026-03-01T09:23"));
+  assert.ok(C.setTaskMessage(owner, t.id, "Good pup!", O("2026-03-01T09:30")).ok);
+  syncBoth(owner, pup, at("2026-03-01T09:31"));
+  for (const s of [owner, pup]) assert.deepEqual(C.taskMessages(s, t.id).map((n) => [n.by, n.text]), [["d-b", "All of them, even the cactus 🌵"], ["d-a", "Good pup!"]]);
+  assert.equal(C.myTaskMessage(owner, t.id, "d-a").text, "Good pup!");
+
+  // The owner's phone can't change the pup's message, nor write one in the pup's name.
+  const mine = owner.taskNotes.find((n) => n.by === "d-b");
+  mine.text = "I was lazy"; mine.updatedAt = at("2026-03-01T10:00"); mine.updatedBy = "d-a";
+  owner.taskNotes.push({ id: "tn-forged1", taskId: t.id, by: "d-b", text: "Please punish me", at: at("2026-03-01T10:00"), updatedAt: at("2026-03-01T10:00"), updatedBy: "d-a", deleted: false });
+  syncBoth(owner, pup, at("2026-03-01T10:01"));
+  assert.deepEqual(C.taskMessages(pup, t.id).map((n) => n.text), ["All of them, even the cactus 🌵", "Good pup!"]);
+
+  // Removing: an empty message takes it away on both phones.
+  assert.ok(C.setTaskMessage(owner, t.id, "", O("2026-03-01T10:05")).removed);
+  syncBoth(owner, pup, at("2026-03-01T10:06"));
+  assert.deepEqual(C.taskMessages(pup, t.id).map((n) => n.by), ["d-b"]);
+});
+
+test("task messages: an older partner sends none (ours stay), they survive a backup, and bad ones are refused", () => {
+  const { owner, pup } = ownerPup();
+  const t = C.addTask(owner, task("Stretch"), O("2026-03-01T09:10")).task;
+  C.completeTask(owner, t.id, O("2026-03-01T09:20"));
+  C.setTaskMessage(owner, t.id, "Watched you do it, good job", O("2026-03-01T09:21"));
+  syncBoth(owner, pup, at("2026-03-01T09:22"));
+  const old = C.syncPayload(pup, at("2026-03-01T09:23")); delete old.data.taskNotes;
+  const v = C.validateSyncPayload(JSON.parse(JSON.stringify(old)));
+  assert.ok(v.ok);
+  C.applyMerge(owner, C.mergeShared(owner, v.data), at("2026-03-01T09:24"));
+  assert.equal(C.taskMessages(owner, t.id).length, 1);
+  assert.equal(C.taskMessages(C.loadState(C.serializeState(pup), null, ctx(at("2026-03-01T09:25"))).state, t.id)[0].text, "Watched you do it, good job");
+  const bad = C.syncPayload(owner, at("2026-03-01T09:26"));
+  bad.data.taskNotes = [{ ...bad.data.taskNotes[0], text: "x".repeat(500) }];
+  assert.equal(C.validateSyncPayload(JSON.parse(JSON.stringify(bad))).ok, false, "too long");
+});

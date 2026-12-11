@@ -543,10 +543,19 @@
   // ------------------------------------------------------------ toast & dialogs
 
   let toastTimer = 0;
-  function toast(msg) {
+  /** A short message at the bottom. action ({ label, run }): with a button, shown a little longer (2.18.3). */
+  function toast(msg, action) {
     const el = $("#toast");
-    el.textContent = msg; el.classList.add("show");
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 2400);
+    el.textContent = msg;
+    el.classList.toggle("act", !!action);
+    if (action) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "toast-act"; b.textContent = action.label;
+      b.addEventListener("click", () => { el.classList.remove("show"); action.run(); });
+      el.appendChild(b);
+    }
+    el.classList.add("show");
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), action ? 6000 : 2400);
   }
 
   let lastFocus = null;
@@ -995,8 +1004,9 @@
       ? `<input class="task-check locked" type="checkbox" id="chk-${esc(t.id)}" data-id="${esc(t.id)}" checked disabled title="Done and locked" aria-label="Done and locked: ${esc(t.title)}">`
       : `<input class="task-check" type="checkbox" id="chk-${esc(t.id)}" data-id="${esc(t.id)}" ${done ? "checked" : ""} aria-label="${done ? "Mark not done" : "Mark complete"}: ${esc(t.title)}">`;
     let proofMeta = locked ? `<span class="chip-proof" title="Checked off or approved by the other person, so it can't be undone">🔒 Locked</span> ` : "", proofActions = "";
-    // The messages written when it was handed in and when it was approved stay on the task (2.18.2).
-    let notes = "";
+    // The messages written when it was handed in and when it was approved stay on the task (2.18.2), and the ones
+    // left on it once it was done (2.18.3).
+    let notes = [];
     // The next copy of a repeating task waits for its day (2.10.1).
     const opens = done ? 0 : C.opensAt(state, t);
     const notYet = opens > Date.now();
@@ -1033,6 +1043,11 @@
       lead = `<span class="task-lock" aria-hidden="true">🔒</span>`;
       proofMeta = `<span class="chip-soft">Opens ${esc(opensLabel(opens))}</span> ` + proofMeta;
     }
+    if (done) {
+      for (const n of C.taskMessages(state, t.id)) notes.push(`<p class="task-note${n.by === me ? " mine" : ""}"><b>💬 ${esc(memberName(n.by))}:</b> “${esc(n.text)}”</p>`);
+      const mine = C.myTaskMessage(state, t.id, me);
+      if (!headless) proofActions = `<button class="task-action" data-tasknote="${esc(t.id)}" aria-label="${mine ? "Change your message on" : "Leave a message on"} ${esc(t.title)}" title="${mine ? "Change your message" : "Leave a message"}">💬</button>` + proofActions;
+    }
     const titleEl = lead.startsWith("<input") ? `<label class="task-title" for="chk-${esc(t.id)}">` : `<span class="task-title"${lead.includes("data-handin") ? ` data-handin="${esc(t.id)}"` : ""}>`;
     // A routine step: its time and routine are shown on the routine card, and it's changed through the routine.
     const step = !!t.routineId;
@@ -1043,7 +1058,7 @@
       <div class="task-main">
         ${titleEl}${esc(t.title)}${label ? `<span class="task-repeat">${esc(label)}</span>` : ""}${titleEl.startsWith("<label") ? "</label>" : "</span>"}
         ${chip || proofMeta || when ? `<div class="task-meta">${chip}${proofMeta}${when}</div>` : ""}
-        ${notes}
+        ${notes.length ? `<div class="task-notes">${notes.join("")}</div>` : ""}
       </div>
       <span class="points">+${t.points} pts</span>
       ${(canManage() && !step) || proofActions ? `<div class="task-actions">
@@ -1059,8 +1074,36 @@
     const lines = [];
     if (sub.note) lines.push(`<p class="task-note"><b>💬 ${esc(memberName(sub.by))}:</b> “${esc(sub.note)}”</p>`);
     if (withReply && sub.reply) lines.push(`<p class="task-note reply"><b>✅ ${esc(memberName(sub.reviewedBy))}:</b> “${esc(sub.reply)}”</p>`);
-    return lines.length ? `<div class="task-notes">${lines.join("")}</div>` : "";
+    return lines;
   }
+
+  // ------------------------------------------------------------ a message on a done task (2.18.3)
+  let noteTaskId = "";
+  function openTaskNote(taskId) {
+    const home = relWhere((st) => st.tasks.some((x) => x.id === taskId && !x.deleted));
+    if (home) state = home;
+    const t = state.tasks.find((x) => x.id === taskId && !x.deleted);
+    if (!t) return;
+    const mine = C.myTaskMessage(state, taskId, state.deviceId);
+    noteTaskId = taskId;
+    $("#tasknote-title").textContent = t.title;
+    $("#tasknote-text").value = mine ? mine.text : "";
+    $("#tasknote-remove").hidden = !mine;
+    $("#err-tasknote").textContent = "";
+    openDialog($("#tasknote-dialog"));
+    setTimeout(() => $("#tasknote-text").focus(), 50);
+  }
+  function saveTaskNote(text) {
+    const home = relWhere((st) => st.tasks.some((x) => x.id === noteTaskId && !x.deleted));
+    if (home) state = home;
+    const r = C.setTaskMessage(state, noteTaskId, text, ctx());
+    if (!r.ok) { $("#err-tasknote").textContent = r.errors[0].message; return; }
+    $("#tasknote-dialog").close();
+    save(); renderAll();
+    toast(r.removed ? "Message removed" : String(text).trim() ? "Message saved 💬" : "Nothing to save");
+  }
+  $("#tasknote-form").addEventListener("submit", (e) => { e.preventDefault(); saveTaskNote($("#tasknote-text").value); });
+  $("#tasknote-remove").addEventListener("click", () => saveTaskNote(""));
 
   /** After a partner's yellow check-in: their tasks to decide about, and ones the yellow excused (2.10.3). */
   function renderYellowPanel() {
@@ -1701,6 +1744,8 @@
     }
     const hi = e.target.closest("[data-handin]");
     if (hi) { openHandIn(hi.dataset.handin); return; }
+    const tn = e.target.closest("[data-tasknote]");
+    if (tn) { openTaskNote(tn.dataset.tasknote); return; }
     const rv = e.target.closest("[data-review]");
     if (rv) { openReview(rv.dataset.review); return; }
     const wd = e.target.closest("[data-withdraw]");
@@ -1758,7 +1803,14 @@
         const row = e.target.closest(".task");
         if (row && L.leaveTime()) { row.classList.add("fx-leave"); save(); await new Promise((ok) => setTimeout(ok, L.leaveTime())); }
       }
-      if (r.ok) { playSound(); const opens = r.next ? C.opensAt(state, r.next) : 0; toast(r.next ? `Good job! +${r.points} pts · ${opens > Date.now() ? `the next one opens ${opensLabel(opens)}` : "next one is ready"} 🐾` : `Good job! +${r.points} pts 🐾`); if (t && t.routineId) setTimeout(checkRoutines, 1800); }
+      if (r.ok) {
+        playSound();
+        const opens = r.next ? C.opensAt(state, r.next) : 0;
+        // 2.18.3: a message can go with it (it stays on the task).
+        toast(r.next ? `Good job! +${r.points} pts · ${opens > Date.now() ? `the next one opens ${opensLabel(opens)}` : "next one is ready"} 🐾` : `Good job! +${r.points} pts 🐾`,
+          { label: "💬 Add a message", run: () => openTaskNote(id) });
+        if (t && t.routineId) setTimeout(checkRoutines, 1800);
+      }
       else if (r.reason === "missed") toast("That task was missed, so it's locked.");
       else if (r.reason === "not-yet") toast(`🔒 Not yet: this one opens ${opensLabel(r.opensAt)}.`);
       else if (r.reason === "proof") { openHandIn(id); }
