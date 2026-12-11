@@ -21,7 +21,7 @@ public class ReminderActionReceiver extends BroadcastReceiver {
         if (nm != null) nm.cancel(ReminderScheduler.notificationId(taskId));
         if (ACTION_DONE.equals(intent.getAction())) {
             ReminderScheduler.queueAction(context, "complete", taskId);
-            MainActivity.notifyIfRunning("resume");
+            AppActivity.notifyIfRunning("resume");
         } else if (ACTION_SNOOZE.equals(intent.getAction())) {
             ReminderScheduler.snooze(context, taskId, intent.getStringExtra("title"), intent.getStringExtra("text"), intent.getBooleanExtra("proof", false));
         }

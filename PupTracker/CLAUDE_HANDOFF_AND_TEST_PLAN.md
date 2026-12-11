@@ -2914,3 +2914,34 @@ then the relays, then GitHub. CSS: `#ticket-panel{margin-bottom:14px}` (Saved re
 **Emulator (API 33, Pup):** no box; Check with the real relay set → manifest `from` = the relay; relay set to an unused
 port → `from` = "github", "That's the newest one". Relay setting put back. Screenshots: both gaps there.
 **Tests:** JVM 163, Node 132, lint 0.
+
+## 81. v2.17.0 Look and motion (2026-12-10)
+**Asked:** "make it really shine": smoother transitions, button animations, more customisation (colours) in Profile.
+**Colours:** every surface/status colour in styles.css became a variable (`--bg --glow --panel --panel2 --card1 --card2
+--sunk --raise --raise2 --soft --soft2 --soft-hi --btn --active --active-line --active-ink --dialog --chat-bg --line
+--field-line --ink --ink-soft --muted --nav-bg --shadow`, tints `--gold-bg --red-bg --blue-bg --blue-ink --yellow-bg
+--green-bg --gold-line --red-line --green-line`, accent `--accent --accent2 --accent-ink --accent-text --accent-wash`,
+`--round`). Six backgrounds as `body[data-bg]` blocks (midnight = the old look, light sets darker gold/mint/danger).
+Text in the accent colour uses `--accent-text`, which look.js darkens/lightens until it reads 4.5:1 on the background.
+Card styles `body[data-cards]`; corners multiply radii by `--round`.
+**look.js** (loaded before core.js): load/save `localStorage.pup_look` (phone-only, validated; the old `profile.theme`
+seeds the accent), apply (body data/vars, theme-color, `setLook` to Android), and the effects: `burst` (emoji bits in
+`#fx-layer`), `ripple`, `roll` (numbers by element id; ignores its own frames; starts from the number on screen),
+`unwrap` overlay, `enterView` (tab slide direction from tab order). `motionOn()` = setting on and no
+prefers-reduced-motion. app.js: Look panel (`renderLook`, handlers), tick → burst + `.fx-leave` + 360 ms wait before
+redraw, clicker ripple, reward used → unwrap / saved → burst, goal reached → unwrap, flame span in streak chips,
+`roll` on `#done-count #balance-chip #reward-balance` after each `renderAll`, partner colour override in `personColor`.
+**Android:** `MainActivity` renamed `AppActivity` (no LAUNCHER filter); launcher = activity-aliases (`.MainActivity`
+enabled by default so existing home-screen icons survive the update; others disabled). `Look.java`: prefs `pup_look`
+(bg colour, light, text zoom 90/100/115/130), applied in onCreate (root/WebView background, status/nav bar colours,
+light bar icons, `setTextZoom`) and on `setLook`; `setIcon` enables the chosen alias, then disables the rest
+(DONT_KILL_APP). Bridge: `setLook`, `appIcon`, `setAppIcon`. Icons: vector adaptive icons heart/bone/collar/discreet
+(+ monochrome, + pre-26 mipmap vectors); discreet label `@string/app_name_discreet` = "Checklist".
+**Verified on emulator (API 33, Pup):** Look panel; Soft light on Tasks/Check-in (dark status icons); Deep ocean + Glass
++ Sky on Rewards and the Add task dialog; Pure black + Larger text; tick → 9 bits, `.fx-leave`, balance rolled 5→15 and
+back (found and fixed: a roll that jumped backwards for one frame, rAF time before t0; and redraws mid-roll);
+unwrap screenshot; icon → Heart (only `.IconHeart` launchable, app kept running, opened from the heart), → Discreet
+("Checklist" in the app list), → Paw (`am start .MainActivity` works again). Look reset afterwards. Not checked: a real
+Samsung launcher's handling of the icon switch, the glass blur's speed on older phones.
+**Tests:** Node 134 (new tests/look.test.js: accent text ≥ 4.5:1 on every background for every preset and 7 own hues,
+text on accent buttons ≥ 4.5:1; a bad saved look falls back), JVM 163, lint 0.

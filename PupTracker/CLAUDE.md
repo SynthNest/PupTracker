@@ -45,9 +45,16 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
   here with a test.
 - `app/src/main/assets/js/app.js`: UI and glue. `callNative(name, …)` calls the Java bridge (returns undefined if the
   method is missing). `PupApp.onNative(type, data)` receives events from Java. State is in localStorage.
-- `app/src/main/assets/index.html`, `styles.css`: one page, dark purple/pink puppy look (keep it).
+- `app/src/main/assets/index.html`, `styles.css`: one page, dark purple/pink puppy look (keep it as the default,
+  "Midnight"). Since 2.17 every colour is a CSS variable (`--bg`, `--panel`, `--accent-text`, `--gold-bg`…) set per
+  background (`body[data-bg]`); new CSS must use the variables, not hex colours, or Soft light breaks.
 - `app/src/main/java/com/puptracker/app/`:
-  - `MainActivity` (`Bridge`, every method checks `trusted()`); `SyncHub` (one `LanSync`); `LocationShare` (2.11:
+  - `AppActivity` (named `MainActivity` before 2.17; `Bridge`, every method checks `trusted()`). The launcher entries are
+    activity-aliases: `.MainActivity` (default paw, so old home-screen icons keep working), `.IconHeart`, `.IconBone`,
+    `.IconCollar`, `.IconDiscreet` ("Checklist"); `Look.java` switches them and keeps the bar colours/text size.
+    `am start -n com.puptracker.app/.MainActivity` only works while the paw icon is chosen; `.AppActivity` always does.
+    `assets/js/look.js` (2.17): backgrounds, accents, card styles, animations; phone-only (`localStorage.pup_look`).
+    `SyncHub` (one `LanSync`); `LocationShare` (2.11:
     answers location questions only for partners this person shares with; GPS only while someone looks).
   - `sync/`: `LanSync` (pairing, Wi-Fi sync, internet punch, relay lines, mailbox), `RelayLink`/`RelayLine`, `RelayAdmin` (owner remote control), `RelayKey` (private relays, 2.7), `RelayTransport` + `WsSocket` (relay as
     secure web traffic, 2.8), `UdpLink`,
@@ -75,7 +82,7 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect (2.16.0): Node 132+ pass, JVM 163+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+Expect (2.17.0): Node 134+ pass, JVM 163+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
 `app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
 `RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
 stopped before believing a failure. Never claim a test passed without running it.

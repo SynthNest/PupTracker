@@ -132,7 +132,7 @@ final class LocationShare {
             tellPage("locationWatched", peer);
         }
         String perm = permission(app);
-        boolean open = MainActivity.resumedActivity() != null;
+        boolean open = AppActivity.resumedActivity() != null;
         if ("none".equals(perm) || ("foreground".equals(perm) && !open)) return "{\"noperm\":1}";
         if (!locationOn(app)) return "{\"gpsoff\":1}";
         main.post(() -> startGps(app));
@@ -268,7 +268,7 @@ final class LocationShare {
 
     private static void tellPage(String type, String peer) {
         main.post(() -> {
-            MainActivity a = MainActivity.currentActivity();
+            AppActivity a = AppActivity.currentActivity();
             if (a == null) return;
             try {
                 JSONObject d = new JSONObject();

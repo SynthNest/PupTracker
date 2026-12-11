@@ -51,16 +51,15 @@
         android:supportsRtl="true"
         android:usesCleartextTraffic="false"
         tools:targetApi="35">
+        <!-- The app's one screen (named MainActivity before 2.17). The launcher icon is one of the aliases below, so a
+             person can pick another icon (Profile → Look); ".MainActivity" stays the default so home-screen icons made
+             before 2.17 keep working. -->
         <activity
-            android:name=".MainActivity"
+            android:name=".AppActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|density|fontScale"
             android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN"/>
-                <category android:name="android.intent.category.LAUNCHER"/>
-            </intent-filter>
             <!-- "Share → Pup Tracker" for a connection code or invite sent by a messenger. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>
@@ -75,6 +74,67 @@
                 <data android:scheme="puptracker" android:host="join"/>
             </intent-filter>
         </activity>
+        <activity-alias
+            android:name=".MainActivity"
+            android:targetActivity=".AppActivity"
+            android:exported="true"
+            android:enabled="true"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconHeart"
+            android:targetActivity=".AppActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:icon="@mipmap/ic_launcher_heart"
+            android:roundIcon="@mipmap/ic_launcher_heart">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconBone"
+            android:targetActivity=".AppActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:icon="@mipmap/ic_launcher_bone"
+            android:roundIcon="@mipmap/ic_launcher_bone">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconCollar"
+            android:targetActivity=".AppActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:icon="@mipmap/ic_launcher_collar"
+            android:roundIcon="@mipmap/ic_launcher_collar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconDiscreet"
+            android:targetActivity=".AppActivity"
+            android:exported="true"
+            android:enabled="false"
+            android:icon="@mipmap/ic_launcher_discreet"
+            android:roundIcon="@mipmap/ic_launcher_discreet"
+            android:label="@string/app_name_discreet">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
         <!-- The camera app writes a proof photo here (app-private cache), not to the gallery. -->
         <provider android:name=".CaptureProvider" android:authorities="${applicationId}.capture"
             android:exported="false" android:grantUriPermissions="true"/>

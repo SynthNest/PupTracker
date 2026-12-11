@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pre-Android 8 launcher icon (vector), 2.17. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#2B1C36" android:pathData="M54,2a52,52 0 1,0 0.01,0z"/>
+    <path android:strokeColor="#E6A4EF" android:strokeWidth="7" android:fillColor="#00000000" android:pathData="M54,32a20,20 0 1,0 0.01,0"/><path android:fillColor="#F3D18A" android:pathData="M47,77a7,7 0 1,0 14,0a7,7 0 1,0 -14,0z M52.5,68h3v4h-3z"/>
+</vector>

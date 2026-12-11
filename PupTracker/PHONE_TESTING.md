@@ -364,6 +364,15 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zo. Look and motion (2.17.0)
+- [ ] Profile → ✨ Look: each background recolours every screen (try Soft light: status bar icons turn dark; Tasks,
+      Rewards, Check-in, Agreements, Settings, a dialog and the chat all readable).
+- [ ] Accent colours and "your own color" (slider); cards Glass/Flat/Outlined; corners; text size Larger.
+- [ ] Tick a task: paws burst and it slides away, points roll up. Use a reward now: it unwraps in the middle.
+- [ ] App icon → Heart: after a few seconds the home screen/app list shows the heart (put it on the home screen again
+      if it vanished there). Discreet shows "Checklist". Back to Paw.
+- [ ] Animations off (or Android's "Remove animations"): nothing moves, everything still works.
+
 ## 4zn. Start days and "can't be done before" (2.16.0)
 Both phones need 2.16.0 (an older app doesn't know the lock and would let it be ticked; the owner's phone then
 doesn't count that tick).

@@ -26,12 +26,12 @@ final class SyncHub implements LanSync.Listener {
         // Our own sync's reply: whatever it announces will be shown by the open app.
         if ("syncResult".equals(type) && data.optBoolean("ok")) LiveAlerts.markSeen(app, data.optString("payload", ""));
         // Remote pairing needs the person to compare a number: bring them back if they're in another app.
-        if ("remotePairVerify".equals(type) && MainActivity.resumedActivity() == null) LiveAlerts.pairingCheck(app);
+        if ("remotePairVerify".equals(type) && AppActivity.resumedActivity() == null) LiveAlerts.pairingCheck(app);
         // A pairing ended (paired, cancelled, ran out): the service that kept the app awake for it can stop.
         if ("pairResult".equals(type)) LiveService.refreshIfRunning();
         // A relay line came up or went down, or the network changed: the Live notification says Connected or Out of sync.
         if ("lineChanged".equals(type) || "networkChanged".equals(type)) LiveService.refreshIfRunning();
-        MainActivity a = MainActivity.currentActivity();
+        AppActivity a = AppActivity.currentActivity();
         if (a != null) a.sendEvent(type, data);
         else if (WidgetRunner.running()) WidgetRunner.sendEvent(type, data); // a widget tap's page without a screen
     }
@@ -40,7 +40,7 @@ final class SyncHub implements LanSync.Listener {
     @Override public String onLocationAsk(String peer, String json) { return LocationShare.ask(app, peer, json); }
 
     @Override public String mergeFromPartner(String peer, String payloadJson) throws Exception {
-        MainActivity a = MainActivity.resumedActivity();
+        AppActivity a = AppActivity.resumedActivity();
         if (a != null) {
             LiveAlerts.markSeen(app, payloadJson); // the open app announces these itself
             return a.mergeInPage(peer, payloadJson);

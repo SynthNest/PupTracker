@@ -277,7 +277,7 @@ final class LiveAlerts {
      * decides where from the id: kind notes and check-ins on Check-in, tasks on Tasks, and so on).
      */
     static PendingIntent openApp(Context c, int requestCode, String peer, String alertId) {
-        Intent open = new Intent(c, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        Intent open = new Intent(c, AppActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (peer != null && PEER.matcher(peer).matches()) open.putExtra(EXTRA_OPEN_PEER, peer);
         if (alertId != null && ALERT_ID.matcher(alertId).matches()) open.putExtra(EXTRA_OPEN_ALERT, alertId);
         return PendingIntent.getActivity(c, requestCode, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);

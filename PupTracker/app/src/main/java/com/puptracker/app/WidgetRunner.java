@@ -22,7 +22,7 @@ import java.io.ByteArrayInputStream;
 /**
  * Applies widget taps (2.5.11). With the app open (even in the background) its page takes them. With the app closed,
  * the same page runs for a few seconds without a screen: it applies the taps by the app's own rules, saves, syncs and
- * goes away again. Only the bundled page can load, exactly as in MainActivity, and it gets a smaller bridge.
+ * goes away again. Only the bundled page can load, exactly as in AppActivity, and it gets a smaller bridge.
  */
 final class WidgetRunner {
     static final long GATHER_MS = 900;     // quick taps (×2, ×3…) go out together, as in the app
@@ -58,7 +58,7 @@ final class WidgetRunner {
     }
 
     private static void deliverInbox() {
-        MainActivity a = MainActivity.currentActivity();
+        AppActivity a = AppActivity.currentActivity();
         if (a != null && a.pageReady()) { a.sendEvent("inbox", new JSONObject()); return; }
         if (page == null) start(); // its page takes the inbox as it starts
         else send("inbox", new JSONObject());
@@ -67,7 +67,7 @@ final class WidgetRunner {
     }
 
     private static void deliver() {
-        MainActivity a = MainActivity.currentActivity();
+        AppActivity a = AppActivity.currentActivity();
         if (a != null && a.pageReady()) { a.sendEvent("widget", new JSONObject()); return; }
         if (page == null) start(); // its page takes the taps as it starts
         else send("widget", new JSONObject());
@@ -112,17 +112,17 @@ final class WidgetRunner {
         s.setBlockNetworkLoads(true);
         w.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return !request.getUrl().toString().startsWith(MainActivity.ASSET_ROOT);
+                return !request.getUrl().toString().startsWith(AppActivity.ASSET_ROOT);
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 String url = request.getUrl().toString();
-                if (url.startsWith(MainActivity.ASSET_ROOT) || url.startsWith("data:") || url.startsWith("blob:")) return null;
+                if (url.startsWith(AppActivity.ASSET_ROOT) || url.startsWith("data:") || url.startsWith("blob:")) return null;
                 return new WebResourceResponse("text/plain", "utf-8", 403, "Blocked", null, new ByteArrayInputStream(new byte[0]));
             }
         });
         w.addJavascriptInterface(new HeadlessBridge(app), "AndroidBridge");
         page = w;
-        w.loadUrl(MainActivity.ASSET_ROOT + "index.html");
+        w.loadUrl(AppActivity.ASSET_ROOT + "index.html");
     }
 
     static boolean running() { return page != null; }
@@ -147,7 +147,7 @@ final class WidgetRunner {
             return o.toString();
         }
 
-        @JavascriptInterface public void setReminders(String json) { MainActivity.applyReminders(c, json); }
+        @JavascriptInterface public void setReminders(String json) { AppActivity.applyReminders(c, json); }
         @JavascriptInterface public String takePendingActions() { return ReminderScheduler.takeActions(c); }
 
         @JavascriptInterface public void setSnapshot(String peer, String json) {

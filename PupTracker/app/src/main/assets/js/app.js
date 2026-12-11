@@ -110,7 +110,10 @@
   const PERSON_COLORS = ["#e6a4ef", "#a9e8c2", "#f3d18a", "#8ab8f3", "#f08a9a", "#c9b5ff", "#7fdcd0", "#f4b183"];
   /** Inline colours for one person: their colour, a soft tint and a line (8-digit hex works in every WebView). */
   function pcStyle(id) { const c = personColor(id); return `--pc:${c};--pc-soft:${c}24;--pc-line:${c}73`; }
-  function personColor(id) { const i = book.order.indexOf(id); return PERSON_COLORS[(i < 0 ? 0 : i) % PERSON_COLORS.length]; }
+  function personColor(id) {
+    if (typeof look !== "undefined" && look.partners[id]) return look.partners[id]; // chosen in Profile → Look (2.17)
+    const i = book.order.indexOf(id); return PERSON_COLORS[(i < 0 ? 0 : i) % PERSON_COLORS.length];
+  }
   /** Your relationship with them in a few words: "your pup", "your owner", "you both lead". */
   function roleTag(st) {
     return withRel(st, () => (iAmOwner() ? `your ${pupWord().toLowerCase()}` : iAmPup() ? `your ${ownerWord().toLowerCase()}` : "you both lead"));
@@ -662,10 +665,16 @@
     return `<span class="avatar mini" data-collar="${esc(look.color)}" data-frame="${esc(look.frame)}" aria-hidden="true">${avatarInner(look)}</span>`;
   }
 
+  // Look (2.17): this phone's colours and choices, kept apart from the synced data (see look.js).
+  const L = window.PupLook;
+  let look = L.load(state.profile.theme);
+  let lookShown = "";
   function applyLook() {
-    document.body.dataset.theme = state.profile.theme;
+    const key = JSON.stringify(look);
+    if (key !== lookShown) { L.apply(look, headless ? null : callNative); lookShown = key; }
     paintAvatar($("#hero-avatar"), state.profile, state.profile.role);
   }
+  function lookChanged() { L.save(look); applyLook(); renderLook(); renderAll(); }
 
   function latestOwnCheckin() {
     let best = null;
@@ -896,6 +905,8 @@
     clickBurst = Math.min(C.LIMITS.clicks, clickBurst + 1);
     if (state.settings.sound !== "off") playSound("clicker");
     const b = $(`.hero [data-rel="${relOf(state)}"] [data-click="send"]`); if (b) b.textContent = `🔔 ×${clickBurst}`;
+    const pressed = document.activeElement && document.activeElement.closest && document.activeElement.closest('[data-click="send"]');
+    if (pressed || b) L.ripple(pressed || b, undefined, undefined, true);
     clearTimeout(clickTimer);
     clickTimer = setTimeout(sendClicks, 1200);
   }
@@ -1506,6 +1517,7 @@
     tellLocationShares(); renderGpsPill(); if (currentTab === "tracker") renderTracker();
     renderNavBadges();
     if ($("#chat-dialog").open) renderChat(false);
+    ["#done-count", "#balance-chip", "#reward-balance"].forEach((x) => L.roll($(x)));
   }
 
   // ------------------------------------------------------------ tabs (WAI-ARIA tabs pattern)
@@ -1513,6 +1525,7 @@
   // Bottom bar: Tasks, Rewards, Check-in, Agreements, and More (Progress, Profile, Settings).
   const MORE_TABS = { history: ["📊", "Progress"], tracker: ["📍", "Tracker"], profile: ["🐾", "Profile"], settings: ["⚙️", "Settings"] };
   function selectTab(id, focus, scroll) {
+    const was = currentTab;
     currentTab = id;
     $$("[data-tab]").forEach((t) => {
       const on = t.dataset.tab === id;
@@ -1525,6 +1538,7 @@
     $("#more-label").textContent = more ? more[1] : "More";
     closeMore();
     $$(".view").forEach((v) => { const on = v.id === id; v.classList.toggle("active", on); v.hidden = !on; });
+    L.enterView($("#" + id), was, id);
     if (focus) { const b = $(`[data-tab="${id}"]`); if (b && !b.closest("[hidden]")) b.focus(); else $("#tab-more").focus(); }
     // The sections sit below the home card: bring the chosen one into view (Tasks shows the home card too).
     if (scroll) { if (id === "tasks") window.scrollTo(0, 0); else $("#" + id).scrollIntoView({ block: "start" }); }
@@ -1723,6 +1737,12 @@
       && !await ask(`Mark done for ${memberName(t.assignee || R().pup)}?`, "Once you mark it done it's locked: nobody can undo it. The points go to them.", "Mark done")) { e.target.checked = false; return; }
     if (e.target.checked) {
       const r = C.completeTask(state, id, ctx());
+      if (r.ok) {
+        // 2.17: paws burst from the tick box and the task slides away before the list is drawn again.
+        L.burstFrom(e.target, false);
+        const row = e.target.closest(".task");
+        if (row && L.leaveTime()) { row.classList.add("fx-leave"); save(); await new Promise((ok) => setTimeout(ok, L.leaveTime())); }
+      }
       if (r.ok) { playSound(); const opens = r.next ? C.opensAt(state, r.next) : 0; toast(r.next ? `Good job! +${r.points} pts · ${opens > Date.now() ? `the next one opens ${opensLabel(opens)}` : "next one is ready"} 🐾` : `Good job! +${r.points} pts 🐾`); if (t && t.routineId) setTimeout(checkRoutines, 1800); }
       else if (r.reason === "missed") toast("That task was missed, so it's locked.");
       else if (r.reason === "not-yet") toast(`🔒 Not yet: this one opens ${opensLabel(r.opensAt)}.`);
@@ -2038,7 +2058,10 @@
     if (!how) return;
     const later = how === "extra";
     const res = C.redeemReward(state, r.id, ctx(), { later });
-    if (res.ok) { playSound("chime"); toast(later ? `Saved for later 🎟️ It's in Saved rewards.` : `Enjoy your treat! ${r.emoji}`); save(); renderAll(); }
+    if (res.ok) {
+      playSound("chime"); toast(later ? `Saved for later 🎟️ It's in Saved rewards.` : `Enjoy your treat! ${r.emoji}`); save(); renderAll();
+      if (later) L.burstFrom($("#ticket-panel:not([hidden])") || rd, false); else L.unwrap(r.emoji, r.title);
+    }
     else toast(res.reason === "insufficient" ? `${res.needed} more points to go` : "Reward not found");
   });
 
@@ -2908,8 +2931,7 @@
   function fillSettingsForm() {
     const p = state.profile, s = state.settings;
     $("#display-name").value = p.name;
-    renderAvatarPicker(); renderLookForm();
-    $("#theme-select").value = p.theme;
+    renderAvatarPicker(); renderLookForm(); renderLook();
     $("#sound-select").value = s.sound; $("#volume-range").value = Math.round(s.volume * 100);
     $("#widget-panel").hidden = !native;
     $("#widget-names-toggle").checked = s.widgetNames !== false;
@@ -2962,6 +2984,72 @@
     renderLive();
   });
   $("#live-battery").addEventListener("click", () => callNative("openBatterySettings"));
+
+  // ------------------------------------------------------------ Profile → Look (2.17)
+
+  const SEG = {
+    cards: [["soft", "Soft"], ["glass", "Glass"], ["flat", "Flat"], ["outline", "Outlined"]],
+    round: [["sharp", "Sharper"], ["normal", "Normal"], ["round", "Rounder"]],
+    size: [[90, "Small"], [100, "Normal"], [115, "Large"], [130, "Larger"]],
+    celebrate: [["paws", "🐾 Paws"], ["hearts", "💖 Hearts"], ["stars", "⭐ Stars"], ["sparkles", "✨ Sparkles"], ["off", "None"]]
+  };
+  const ICON_INFO = { paw: ["🐾", "Paw"], heart: ["💗", "Heart"], bone: ["🦴", "Bone"], collar: ["⭕", "Collar"], discreet: ["☑️", "Discreet", "Named “Checklist”"] };
+  function segHtml(name, list, value) {
+    return list.map(([v, l]) => `<label><input type="radio" name="look-${name}" value="${esc(String(v))}"${String(v) === String(value) ? " checked" : ""}> ${esc(l)}</label>`).join("");
+  }
+  function renderLook() {
+    if (!$("#look-panel")) return;
+    $("#look-bg").innerHTML = L.BACKGROUNDS.map((b) => `<button type="button" class="look-tile${look.bg === b.id ? " on" : ""}" data-look-bg="${b.id}" aria-pressed="${look.bg === b.id}" style="background:${b.bg};color:${b.ink}">
+        <span class="look-mini" style="background:${b.card}"><i style="background:${esc(L.accentHex(look))}"></i></span><span>${esc(b.name)}</span></button>`).join("");
+    $("#look-accent").innerHTML = L.ACCENTS.map((a) => `<button type="button" class="look-swatch${look.accent === a.id ? " on" : ""}" data-look-accent="${a.id}" aria-pressed="${look.accent === a.id}" aria-label="${esc(a.name)}" style="background:${a.hex}"></button>`).join("")
+      + `<button type="button" class="look-swatch custom${look.accent === "custom" ? " on" : ""}" data-look-accent="custom" aria-pressed="${look.accent === "custom"}" aria-label="Your own color" style="${look.accent === "custom" ? `background:${L.accentHex(look)}` : ""}">🎨</button>`;
+    $("#look-hue-box").hidden = look.accent !== "custom";
+    $("#look-hue").value = look.hue;
+    for (const k of ["cards", "round", "size", "celebrate"]) $("#look-" + k).innerHTML = segHtml(k, SEG[k], look[k]);
+    $("#look-size").closest("fieldset").hidden = !native;  // text size is Android's (WebView text zoom)
+    $("#look-motion").checked = look.motion !== "off";
+    const partners = book.order.filter((id) => id !== myId()).map((id) => [id, relById(id)]).filter(([, st]) => st && st.partner);
+    $("#look-partners-box").hidden = !partners.length;
+    $("#look-partners").innerHTML = partners.map(([id, st]) => `<div class="look-partner"><span class="look-pname">${esc(partnerNameOf(st))}</span><span class="look-swatches small">${PERSON_COLORS.map((c) => `<button type="button" class="look-swatch${personColor(id) === c ? " on" : ""}" data-look-partner="${esc(id)}" data-color="${c}" aria-label="${esc(partnerNameOf(st))}: this color" style="background:${c}"></button>`).join("")}</span></div>`).join("");
+    $("#look-icon-box").hidden = !native || callNative("appIcon") === undefined;
+    $("#look-icon").innerHTML = L.ICONS.map((i) => `<button type="button" class="look-tile icon${look.icon === i ? " on" : ""}" data-look-icon="${i}" aria-pressed="${look.icon === i}"><span class="look-icon-face ${i}">${ICON_INFO[i][0]}</span><span>${esc(ICON_INFO[i][1])}</span>${ICON_INFO[i][2] ? `<small>${esc(ICON_INFO[i][2])}</small>` : ""}</button>`).join("");
+  }
+  $("#look-panel").addEventListener("click", (e) => {
+    const bg = e.target.closest("[data-look-bg]");
+    if (bg) { look.bg = bg.dataset.lookBg; lookChanged(); return; }
+    const ac = e.target.closest("[data-look-accent]");
+    if (ac) { look.accent = ac.dataset.lookAccent; if (L.ACCENTS.some((a) => a.id === look.accent)) { state.profile.theme = ["berry", "lilac", "mint", "honey"].includes(look.accent) ? look.accent : state.profile.theme; } lookChanged(); return; }
+    const pc = e.target.closest("[data-look-partner]");
+    if (pc) { look.partners[pc.dataset.lookPartner] = pc.dataset.color; lookChanged(); return; }
+    const ic = e.target.closest("[data-look-icon]");
+    if (ic && ic.dataset.lookIcon !== look.icon) {
+      const ok = callNative("setAppIcon", ic.dataset.lookIcon);
+      if (ok === false) { toast("Couldn't change the icon on this phone."); return; }
+      look.icon = ic.dataset.lookIcon; lookChanged();
+      toast(look.icon === "discreet" ? "Icon changed: it's called “Checklist” now" : "Icon changed 🐾");
+      return;
+    }
+    if (e.target.closest("#look-try")) { L.burstFrom(e.target, true); return; }
+    if (e.target.closest("#look-reset")) { look = { ...L.DEFAULT, icon: look.icon, partners: {} }; lookChanged(); toast("Back to the original look"); }
+  });
+  $("#look-panel").addEventListener("change", (e) => {
+    const n = e.target.name || "";
+    if (n.startsWith("look-")) {
+      const k = n.slice(5);
+      look[k] = k === "size" ? Number(e.target.value) : e.target.value;
+      lookChanged();
+      if (k === "celebrate") L.burstFrom(e.target.closest("label"), false);
+      return;
+    }
+    if (e.target.id === "look-motion") { look.motion = e.target.checked ? "on" : "off"; lookChanged(); }
+  });
+  $("#look-hue").addEventListener("input", (e) => { look.hue = Math.max(0, Math.min(359, Number(e.target.value) || 0)); L.apply(look, null); lookShown = ""; });
+  $("#look-hue").addEventListener("change", () => lookChanged());
+  // A soft ring where a button is pressed.
+  document.addEventListener("pointerdown", (e) => {
+    const b = e.target.closest && e.target.closest(".primary,.secondary,.danger,.person-click,.clicker-btn,.chat-send");
+    if (b && !b.disabled) L.ripple(b, e.clientX, e.clientY, b.matches(".clicker-btn,.person-click"));
+  }, { passive: true });
 
   function renderLookForm() {
     const p = state.profile, look = C.avatarLook(p, p.role);
@@ -3030,7 +3118,6 @@
   $("#display-name").addEventListener("change", (e) => { state.profile.name = e.target.value.trim().slice(0, 32) || "Pup"; e.target.value = state.profile.name; settingsChanged("Name saved"); });
   $("#avatar-picker").addEventListener("change", (e) => { if (C.ALL_AVATARS.includes(e.target.value)) { state.profile.avatar = e.target.value; settingsChanged(); renderLookForm(); } });
   $("#collar-select").addEventListener("change", (e) => { if (C.COLLARS.includes(e.target.value)) { state.profile.collar = e.target.value; settingsChanged(); renderLookForm(); } });
-  $("#theme-select").addEventListener("change", (e) => { state.profile.theme = e.target.value; settingsChanged(); });
   /**
    * The relationship where this phone's person is the pup (owner/pup roles), if any. For them the clicker sound is a
    * reward their owner gives, so hearing it on demand is a self-click, at the agreed price (2.5.11).
@@ -4324,7 +4411,9 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     const stage = (state.goals || []).filter((g) => !g.deleted && before.goals.has(g.id) && g.stages.filter((x) => x.doneAt).length > before.goals.get(g.id));
     if (stage.length) {
       const g = stage[stage.length - 1], s = g.stages.filter((x) => x.doneAt).pop();
-      playSound("chime"); toast(C.goalFinished(g) ? `🏆 Goal reached: ${g.title}!` : `${g.emoji} Stage done: ${s.title}${s.points ? ` (+${s.points} pts)` : ""}`); return;
+      playSound("chime"); toast(C.goalFinished(g) ? `🏆 Goal reached: ${g.title}!` : `${g.emoji} Stage done: ${s.title}${s.points ? ` (+${s.points} pts)` : ""}`);
+      if (C.goalFinished(g)) L.unwrap("🏆", g.title); else L.burst(window.innerWidth / 2, window.innerHeight / 2, false);
+      return;
     }
     const sealed = (state.letters || []).filter((l) => !l.deleted && l.to === state.deviceId && l.by !== state.deviceId && !before.letters.has(l.id));
     if (sealed.length) { playSound("chime"); toast(`💌 ${memberName(sealed[sealed.length - 1].by)} sealed a letter for you. See Check-in.`); return; }
@@ -4415,7 +4504,7 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
         <span class="routine-emoji" aria-hidden="true">${esc(r.emoji)}</span>
         <div class="routine-name"><strong>${esc(r.title)}</strong>
           <div class="task-meta">${relChip()}By ${esc(fmtTime(r.by))} · ${esc(daysLabel(r.days))}${b.today && b.steps.length ? ` · ${allDone ? "✨ " : ""}${b.done}/${b.steps.length} today` : ""}</div></div>
-        <span class="routine-tools"><span class="streak-chip" title="Best: ${st.best} days" aria-label="${st.current} days in a row, best ${st.best}">🔥 ${st.current}</span>
+        <span class="routine-tools"><span class="streak-chip${st.current ? "" : " cold"}" title="Best: ${st.best} days" aria-label="${st.current} days in a row, best ${st.best}"><span class="flame" aria-hidden="true">🔥</span> ${st.current}</span>
         ${canManage() ? `<button class="task-action" data-edit-routine="${esc(r.id)}" aria-label="Edit ${esc(r.title)}">Edit</button>` : ""}
         <button type="button" class="routine-fold" data-fold-routine="${esc(foldKey)}" aria-expanded="${folded ? "false" : "true"}" aria-label="${folded ? "Show" : "Hide"} the steps of ${esc(r.title)}"></button></span>
       </div>

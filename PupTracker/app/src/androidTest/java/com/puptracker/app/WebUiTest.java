@@ -32,14 +32,14 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 @RunWith(AndroidJUnit4.class)
 public class WebUiTest {
-    private ActivityScenario<MainActivity> scenario;
+    private ActivityScenario<AppActivity> scenario;
 
     @Before public void launchClean() {
         if (Build.VERSION.SDK_INT >= 33) {
             InstrumentationRegistry.getInstrumentation().getUiAutomation()
                     .grantRuntimePermission("com.puptracker.app", Manifest.permission.POST_NOTIFICATIONS);
         }
-        scenario = ActivityScenario.launch(MainActivity.class);
+        scenario = ActivityScenario.launch(AppActivity.class);
         waitForApp();
         // Fresh demo data for each test, and skip the first-run permission prompt.
         // Also drop any pairing left on the device (e.g. from manual testing) so every test starts unpaired.
@@ -227,7 +227,7 @@ public class WebUiTest {
         click("#task-list .task-check");
         expectText("#balance-chip", "10 pts");
         scenario.close();
-        scenario = ActivityScenario.launch(MainActivity.class);
+        scenario = ActivityScenario.launch(AppActivity.class);
         waitForApp();
         expectText("#balance-chip", "10 pts");
         js("return document.querySelectorAll('#done-list .task').length === 1;");

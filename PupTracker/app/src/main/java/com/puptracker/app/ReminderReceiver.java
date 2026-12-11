@@ -56,7 +56,7 @@ public class ReminderReceiver extends BroadcastReceiver {
         if (title.isEmpty()) title = context.getString(R.string.app_name);
         if (text.isEmpty()) text = context.getString(R.string.generic_reminder);
 
-        Intent open = new Intent(context, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        Intent open = new Intent(context, AppActivity.class).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent content = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         // What the lock screen shows when the user hides sensitive notification content.
