@@ -94,6 +94,9 @@ server and no third-party service**.
 - **Messages stay on the task (2.18.2):** the message written when handing in proof, and the one written when
   approving it, are shown under the task (and routine step) for good, with who wrote them; a hand-in waiting to be
   checked shows its message too.
+- **Relay hardening (2.18.4, relay 2.9.7):** after a security exercise (about 30 attacks on a test relay, none got in):
+  strangers can no longer lock the owner's remote control for everyone, a full relay drops silent strangers to let
+  phones in, and a phone with an old relay key no longer locks out every phone on its internet address.
 - **IPv4 or IPv6 (2.18.0, relay 2.9.6):** the relay tells phones both of its addresses (its public IPv4 and its
   lasting IPv6). On each network the phone learns separately how far apart the relay's pings may be over each one and
   uses the one that lets them be furthest apart (fewer radio wake-ups). A new network tries IPv6 first; where IPv4
