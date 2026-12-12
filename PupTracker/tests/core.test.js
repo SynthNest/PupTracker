@@ -3066,13 +3066,14 @@ function walkFixes(way, o) {
   const opt = { speed: 1.4, every: 3, noise: 4, acc: 8, start: at("2026-03-01T10:00"), ...(o || {}) };
   seed = opt.seed || 7;
   const fixes = [];
-  let t = opt.start;
+  let t = opt.start, walked = 0;
   for (let i = 1; i < way.length; i++) {
     const [ax, ay] = way[i - 1], [bx, by] = way[i], len = Math.hypot(bx - ax, by - ay), steps = Math.max(1, Math.round(len / (opt.speed * opt.every)));
     for (let k = i === 1 ? 0 : 1; k <= steps; k++) {
       const f = k / steps, x = ax + f * (bx - ax) + (rnd() - 0.5) * 2 * opt.noise, y = ay + f * (by - ay) + (rnd() - 0.5) * 2 * opt.noise;
       const [lat, lng] = off(x, y);
-      fixes.push({ lat, lng, acc: opt.acc, at: t, mock: !!opt.mock });
+      walked += k === 0 ? 0 : len / steps;
+      fixes.push({ lat, lng, acc: opt.acc, at: t, mock: !!opt.mock, ...(opt.stride ? { steps: Math.floor(walked / opt.stride) } : {}) });
       t += opt.every * 1000;
     }
   }
@@ -3260,7 +3261,7 @@ test("route tasks that count by themselves: only an honest, finished walk; the o
   assert.equal(s2.completed, false);
   C.withdrawProof(pup, s2.submission.id, P("2026-03-01T10:42"));
   // The whole route, honestly: done at once, on both phones.
-  const real = C.saveWalk(pup, t.id, walkFixes(L_WAY), {}, P("2026-03-01T11:00")).walk;
+  const real = C.saveWalk(pup, t.id, walkFixes(L_WAY, { stride: 0.75 }), {}, P("2026-03-01T11:00")).walk; // steps counted (2.20.0)
   const s3 = C.submitProof(pup, t.id, { walkId: real.id }, P("2026-03-01T11:01"));
   assert.equal(s3.completed, true); assert.equal(s3.points, 20);
   syncBoth(owner, pup, at("2026-03-01T11:02"));
@@ -3415,4 +3416,102 @@ test("My routes (2.19.1): kept on the phone; broken, nameless or repeated entrie
   const many = Array.from({ length: 60 }, (_, i) => ({ id: `mr-${i}`, name: `R${i}`, route: r, at: i }));
   const kept = C.cleanSavedRoutes(many);
   assert.equal(kept.length, 50); assert.equal(kept[0].name, "R59");
+});
+
+
+// ------------------------------------------------------------------ steps (2.20.0)
+test("walks with steps: on foot counts; a stretch moved without steps (car, bike, fake GPS) doesn't", () => {
+  const r = L_ROUTE();
+  const foot = C.analyzeWalk(r, walkFixes(L_WAY, { stride: 0.75 }));
+  assert.ok(foot.steps >= 1250 && foot.steps <= 1400, `steps ${foot.steps}`); assert.equal(foot.nostep, false);
+  // Standing still with GPS wobble adds no straight-line distance, so it never looks like moving without steps.
+  const still = C.analyzeWalk(r, walkFixes([[0, 0], [0, 0]], { stride: 0.75, every: 3, noise: 8 }).concat());
+  assert.equal(still.nostep, false);
+  // Driven (one step per 20 m), or GPS faked while sitting: flagged.
+  assert.equal(C.analyzeWalk(r, walkFixes(L_WAY, { stride: 20, speed: 1.4 })).nostep, true);
+  // A walk with a 400 m stretch in a car in the middle: flagged even though the rest was walked.
+  const mixed = walkFixes([[0, 0], [100, 0]], { stride: 0.75 });
+  const base = mixed[mixed.length - 1].steps, t0 = mixed[mixed.length - 1].at;
+  const car = walkFixes([[100, 0], [500, 0]], { start: t0 + 3000, stride: 1e9, speed: 1.4 }).map((f) => ({ ...f, steps: base + 3 }));
+  assert.equal(C.analyzeWalk(r, mixed.concat(car)).nostep, true);
+  // Running (long strides, ~1.6 m) is still on foot.
+  assert.equal(C.analyzeWalk(r, walkFixes(L_WAY, { stride: 1.6, speed: 3.5 })).nostep, false);
+  // No step counter: -1, nothing flagged.
+  const none = C.analyzeWalk(r, walkFixes(L_WAY));
+  assert.equal(none.steps, -1); assert.equal(none.nostep, false);
+});
+
+test("walks with steps: count by themselves only with steps counted and none missing; older walks as before", () => {
+  const { owner, pup } = ownerPup();
+  const t = routeTask(owner, { route: { ...L_ROUTE(), auto: 85 } }).task;
+  syncBoth(owner, pup, at("2026-03-01T09:06"));
+  const save = (o, when) => C.saveWalk(pup, t.id, walkFixes(L_WAY, o), {}, P(when));
+  const good = save({ stride: 0.75 }, "2026-03-01T10:30").walk;
+  assert.ok(good.steps > 1000 && good.nostep === false);
+  assert.equal(C.walkCounts(t, good), true);
+  const car = save({ stride: 20 }, "2026-03-01T10:40").walk;
+  assert.equal(car.nostep, true); assert.equal(C.walkCounts(t, car), false, "moved without steps: the owner checks it");
+  const blind = save({}, "2026-03-01T10:50").walk;
+  assert.equal(blind.steps, -1); assert.equal(C.walkCounts(t, blind), false, "no steps counted: the owner checks it");
+  // A walk from 2.19 (no steps field at all) is judged as before.
+  const old = { ...good }; delete old.steps; delete old.nostep;
+  assert.equal(C.walkCounts(t, old), true);
+  // Handing in the car walk goes to the owner; it syncs with its flag.
+  const sub = C.submitProof(pup, t.id, { walkId: car.id }, P("2026-03-01T10:41"));
+  assert.ok(sub.ok); assert.equal(sub.completed, false);
+  syncBoth(owner, pup, at("2026-03-01T10:42"));
+  assert.equal(C.walkById(owner, car.id).nostep, true);
+  // A forged walk record (steps edited up, nostep cleared) on the pup's phone can't make the owner count a completion it
+  // doesn't believe: the owner's phone only trusts a completion backed by a walk that counts by the task's rule.
+  const forged = C.validateSyncPayload(JSON.parse(JSON.stringify(C.syncPayload(pup, at("2026-03-01T10:43")))));
+  assert.ok(forged.ok);
+  const bad = JSON.parse(JSON.stringify(C.syncPayload(pup, at("2026-03-01T10:43"))));
+  bad.data.walks.find((w) => w.id === car.id).steps = -5;
+  assert.equal(C.validateSyncPayload(bad).ok, false, "impossible step counts are refused");
+});
+
+test("step-goal tasks: counted on the pup's phone, handed in or counting by themselves; the owner's phone checks", () => {
+  const { owner, pup } = ownerPup();
+  assert.match(C.addTask(owner, { ...task("Steps"), steps: { goal: 50 } }, O("2026-03-01T09:05")).errors[0].message, /step goal/);
+  assert.match(C.addTask(owner, { ...task("Both"), route: L_ROUTE(), steps: { goal: 5000 } }, O("2026-03-01T09:05")).errors[0].message, /not both/);
+  const checked = C.addTask(owner, { ...task("8k steps"), steps: { goal: 8000 } }, O("2026-03-01T09:05")).task;
+  const auto = C.addTask(owner, { ...task("3k steps"), steps: { goal: 3000, auto: true } }, O("2026-03-01T09:05")).task;
+  assert.ok(C.needsProof(checked) && checked.steps.goal === 8000 && checked.steps.auto === false);
+  syncBoth(owner, pup, at("2026-03-01T09:06"));
+  assert.equal(C.completeTask(pup, auto.id, P("2026-03-01T10:00")).reason, "proof", "no ticking it off");
+  assert.match(C.submitProof(pup, auto.id, {}, P("2026-03-01T10:00")).errors[0].message, /Count your steps first/);
+  assert.equal(C.saveStepCount(owner, auto.id, { steps: 4000 }, {}, O("2026-03-01T12:00")).ok, false, "the count is the pup's");
+  assert.equal(C.saveStepCount(pup, auto.id, { steps: -1 }, {}, P("2026-03-01T12:00")).ok, false);
+  // Not enough yet: saved, not counting.
+  const short = C.saveStepCount(pup, auto.id, { steps: 2500, at: at("2026-03-01T09:00"), end: at("2026-03-01T12:00") }, {}, P("2026-03-01T12:00")).walk;
+  assert.equal(short.finished, false); assert.equal(short.pct, 83); assert.equal(C.walkCounts(auto, short), false);
+  // Reached: counts by itself, points on both phones.
+  const done = C.saveStepCount(pup, auto.id, { steps: 3120, at: at("2026-03-01T09:00"), end: at("2026-03-01T13:00") }, {}, P("2026-03-01T13:00")).walk;
+  assert.ok(done.finished && done.kind === "steps" && done.goal === 3000);
+  const sub = C.submitProof(pup, auto.id, { walkId: done.id, note: "Long walk at lunch" }, P("2026-03-01T13:01"));
+  assert.ok(sub.ok && sub.completed);
+  syncBoth(owner, pup, at("2026-03-01T13:02"));
+  const pts = (st) => C.foldLedger(st.ledger, "d-b").balance;
+  assert.equal(pts(owner), pts(pup)); assert.ok(pts(owner) >= 10);
+  assert.ok(owner.ledger.some((e) => e.type === "complete" && e.taskId === auto.id));
+  // The checked one: handed in, the owner approves.
+  const c8 = C.saveStepCount(pup, checked.id, { steps: 8200 }, {}, P("2026-03-01T18:00")).walk;
+  assert.equal(C.walkCounts(checked, c8), false, "set to be checked");
+  const s8 = C.submitProof(pup, checked.id, { walkId: c8.id }, P("2026-03-01T18:01"));
+  assert.equal(s8.completed, false);
+  syncBoth(owner, pup, at("2026-03-01T18:02"));
+  assert.ok(C.reviewProof(owner, s8.submission.id, true, {}, O("2026-03-01T18:05")).ok);
+  // A forged completion of a step task with no count behind it is dropped by the owner's phone.
+  const { owner: o2, pup: p2 } = ownerPup();
+  const t2 = C.addTask(o2, { ...task("5k"), steps: { goal: 5000, auto: true } }, O("2026-03-01T09:05")).task;
+  syncBoth(o2, p2, at("2026-03-01T09:06"));
+  p2.ledger.push({ id: "l-forged", type: "complete", taskId: t2.id, title: "5k", points: 10, at: at("2026-03-01T10:00"), by: "d-b", for: "d-b" });
+  syncBoth(o2, p2, at("2026-03-01T10:01"));
+  assert.ok(!o2.ledger.some((e) => e.id === "l-forged"), "no count, no points");
+  // Step goals travel with backups and repeating copies; taking the goal off works.
+  const back = JSON.parse(JSON.stringify(C.serializeBackup(owner, 1)));
+  assert.ok(C.parseBackup(JSON.stringify(back), O("2026-03-02T09:00")).ok);
+  assert.ok(back.data.walks.some((w) => w.kind === "steps"));
+  const rep = C.addTask(owner, { ...task("Daily 5k"), repeat: { freq: "daily" }, steps: { goal: 5000 } }, O("2026-03-02T09:00")).task;
+  assert.equal(C.updateTask(owner, rep.id, { ...task("Daily 5k"), repeat: { freq: "daily" }, steps: null }, O("2026-03-02T09:01")).task.steps, undefined);
 });

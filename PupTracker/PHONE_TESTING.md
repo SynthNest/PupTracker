@@ -364,6 +364,25 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zz. Steps and reading aloud (2.20.0, both phones need it for step goals)
+- [ ] Owner: Add task → 👣 Step goal → tick, 1,000 steps, "The count is checked first" → Add. (The walking route box
+      hides while a step goal is ticked.)
+- [ ] Pup: 👣 on the task → **Start counting** → Android asks for "Physical activity" → Allow → counting starts by
+      itself. Walk around: the number goes up. Close the app completely, walk more, open it: the task shows
+      "👣 Counting: …" with the steps made meanwhile.
+- [ ] At 1,000: "🏁 Goal reached!" with paws → **Save and hand in** → message → Hand in. Owner: **Check** shows the
+      steps and the goal → Approve → points on both phones, and the done task shows "👣 … steps".
+- [ ] A step goal set to "By itself once the goal is reached": Hand in completes it at once.
+- [ ] While counting, pause (or check in red): the count stops.
+- [ ] Walk a route task: before the first walk the app asks about counting steps. The result shows the steps. Ride a
+      bike or a bus for part of a route: "⚠️ Moved without steps at times", and a self-counting route task waits for
+      the owner instead.
+- [ ] Tick "🔊 Say directions out loud", walk ~70 m off the route: the phone says which way the route is, then "Back on
+      the route." when you're back (with the screen off too).
+- [ ] 🔊 next to Add task reads today's tasks; 🔊 on a routine reads its steps; 🔊 on an opened letter reads it. Tap
+      again to stop; leaving the app stops it.
+- [ ] A partner still on 2.19.1 sees a step task as a plain task; ticking it there earns nothing on the owner's phone.
+
 ## 4zy. Routes a pup makes and sends (2.19.1, both phones need it)
 - [ ] Pup: Tracker → 🗺️ My routes → **🔴 Record**, walk a short loop, **Stop and use it** → name it → it's listed
       with its map. **📂 GPX** with a file does the same (the name comes from the file if it has one).

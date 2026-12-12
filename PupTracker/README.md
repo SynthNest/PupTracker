@@ -242,6 +242,21 @@ server and no third-party service**.
     routes**. Whoever sets tasks can also make a task straight from a kept route. A GPX file shared to Pup Tracker by
     someone who doesn't set tasks goes to My routes. Kept routes stay on that phone only (up to 50); a sent route
     travels with its request.
+  - **Steps on walks (2.20.0):** the phone's own step counter (a low-power chip that counts with the screen off) counts
+    steps during a walk. The result shows them, and a stretch of 250 m or more covered with far too few steps (a car, a
+    bike, a fake location) is flagged "Moved without steps". A walk set to count by itself only does when its steps
+    were counted and nothing moved without them; otherwise the other person checks it. Android asks once for
+    "Physical activity"; saying no only means walks are always checked. Only the number leaves the phone.
+  - **Spoken directions (2.20.0):** tick "🔊 Say directions out loud" before a walk (remembered) and the phone says
+    "Off the route. It's about 90 metres to the south." and "Back on the route." besides buzzing, with its own voice.
+- **Step goals (2.20.0):** a task can ask for a number of steps (Add task → 👣 Step goal, 100 to 100,000), either
+  checked by the other person or counting by itself once reached. The one doing it taps 👣 → **Start counting**; the
+  phone counts from then on, even with the app closed, and the task shows "👣 Counting: 1,234". **Save the count**
+  hands it in (with a message, like proof). Pausing or a red check-in stops a count. The owner's phone only accepts a
+  completion backed by a count that reaches the goal. A task is a walking route or a step goal, not both.
+- **Read aloud (2.20.0):** 🔊 next to Add task reads today's open tasks; 🔊 on a routine reads its steps (and which are
+  done); 🔊 on an opened sealed letter reads it. Tap again to stop. It uses the phone's own text-to-speech voice
+  (Samsung's or Google's, as chosen in Android's settings); leaving the app stops it.
 - **Training goals** (Progress → Training goals; set by the owner): something to work towards in stages, in order, each worth some points.
   - The owner marks the next stage done when the pup gets there (on your own or as equals, anyone can). The points go to the pup. **Undo last** takes them off again.
   - Editing keeps the stages already done; the stages still to do can be renamed, reordered, added or removed.
