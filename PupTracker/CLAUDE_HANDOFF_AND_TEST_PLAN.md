@@ -3214,3 +3214,53 @@ make the WebView close the open dialog and leave a grey veil until the app resta
 keyboard opens) types normally; the back button closes dialogs cleanly. Focus fields with a real tap in UI tests.
 **Not verified:** an owner-pup pair on real phones (the emulators are equals; the owner-pup screens were checked in
 the browser).
+
+## 92. v2.20.0 Steps (walks and step goals) and reading aloud (2026-12-11)
+**Asked:** after looking at what the S24 Ultra offers (Galaxy AI has no public API for other apps; Gemini Nano needs
+Google's ML Kit library, against the no-third-party rule), the owner chose the step counter (against cheating on walks,
+plus step-goal tasks) and reading aloud (hands-free). Both use only what Android has built in.
+**Rules (core.js):** `WALK.stepStretch` 250 m / `WALK.maxStride` 3 m; `walkSteps(good)`: steps since the walk began
+(fixes carry `steps`) and `nostep` = some stretch of ≥ 250 m (straight line, so GPS wobble while standing never counts)
+covered with fewer than one step per 3 m. `analyzeWalk` returns `steps` (-1 = not counted) and `nostep`; `saveWalk`
+stores them. `walkCounts`: a walk that has a `steps` field counts by itself only with steps counted and no `nostep`
+(a walk from 2.19 has no field and is judged as before). Step goals: task `steps: { goal 100–100000, auto }`
+(`STEPS`, `normalizeStepGoal`; a task is a route or a step goal, not both; `steps: null` takes it off when editing;
+the repeating sibling copies it); `needsProof` true. `saveStepCount` keeps a count as a walk record with `kind:
+"steps"`, `goal`, `steps`, `pct`, `finished` (synced, backed up and handed in like a walk; validate/clean know the new
+fields). `submitProof` needs the count; `trustedFromPartner` accepts a pup's completion of a step task only with a
+count that counts by the task's rule (same line as route tasks).
+**Android:** `StepCounter` (TYPE_STEP_COUNTER, batched 5 s, `ACTIVITY_RECOGNITION` asked only when someone starts;
+walks: WalkService listens during the walk and adds `steps` to each fix; step goals: a session in prefs `pup_steps`
+with the counter's total when it began, kept across app restarts and a phone restart (`since()`, `StepCounterTest`);
+AppActivity listens only while the app is open and there's a session; the chip counts meanwhile anyway). Debug builds:
+`files/test-steps` holds a fake total. `Speaker` (TextToSpeech; reading aloud as media, walk directions as navigation
+guidance so music ducks); manifest `<queries>` for TTS_SERVICE. Bridge: stepStatus, requestStepPermission, stepsStart,
+stepsState, stepsClear, speak, stopSpeaking; events `stepPermission`, `speech`. Walk config `voice: true` makes
+WalkService say `walk_say_off` / `walk_say_back`. Leaving the app stops reading aloud.
+**UI:** task form 👣 Step goal (hides the route box and the other way round); task row 👣 → `#steps-dialog` (Start
+counting → asks once, Android's prompt, then starts by itself; live count with a bar; 🏁 + paws at the goal; Save →
+hand-in; Stop counting; 🔊 Say the count); "👣 Counting: n" on the task; done task shows "👣 n steps"; hand-in and
+Check show `stepFacts`; Tracker → Walks lists counts with 👣. Walk ready screen: "🔊 Say directions out loud"
+(`pup_walk_voice`), "Allow step counting" while not allowed, a one-time question before the first walk
+(`pup_steps_asked`); results show steps and "⚠️ Moved without steps at times". 🔊 next to Add task (today's open tasks
+that are yours), on routines, on opened letters; a pause clears a running count.
+**Tests:** 3 new core tests (steps on walks incl. a car stretch, standing still, running and no counter; walks with
+steps counting by themselves, an impossible count refused; step goals: checked and self-counting, owner can't count for
+the pup, a forged completion dropped, backups, repeating copies, taking the goal off). `StepCounterTest` (4). A Node
+script ran the 2.20.0 rules against 2.19.1's in both directions (new owner/old pup: the old app shows a plain task and
+its tick earns nothing on the owner's phone, the goal survives; old owner/new pup: a walk with steps counts and syncs).
+**Verified on emulators** (A/B API 33, private test relay; fake step totals through `files/test-steps`): A added a
+1,000-step goal through the form (route box hides); B got it with 👣, Start → our question → Android's "physical
+activity" prompt → Allow → counting started by itself; the count followed the fake total live, survived a force-stop
+of the app ("👣 Counting: 1,100" on the task after reopening), 🏁 at the goal, Save and hand in → A's Check showed the
+steps → Approve → done on both with "👣 1,100 steps". A self-counting 500-step goal completed at once (+5 on both).
+Pausing B mid-count cleared it. A route walk on B (stepwalk.py: 150 m on foot, a 100 m detour for 35 s, back, 350 m
+with no steps) with spoken directions: the Google voice synthesized twice (off, back on), the result showed 501 steps,
+"Moved without steps" (and "Faster than walking"), "Walk saved." instead of counting, and the hand-in waited for A with
+the flag. 🔊 Read today, a routine's 🔊 and an opened letter's 🔊 all spoke (speech start/done events; a second tap
+stops). API 35 (PupTest35): the permission prompt, counting and a self-counting goal (+10). Test data removed, phones
+put back. Found and fixed: "Your walk" heading above a step count; `USAGE_ASSISTANT` (API 26) on reading aloud (now
+media). Build: Node 152, JVM 185, lint 0 errors / 25 warnings (1 new: a plurals hint on the spoken string).
+**Not verified:** a real step chip (Samsung counts are batched and can lag a few seconds; shaking a phone also counts,
+which the form says), a real voice outdoors with the screen off, the phone-restart path of a running count (JVM test
+only), Samsung's TTS engine.

@@ -82,7 +82,7 @@
         <div class="card-head"><h3 id="routine-panel-title">Routines</h3><button class="secondary small" id="add-routine-open">＋ Routine</button></div>
         <div class="routine-list scroll-box" id="routine-list"></div>
       </div>
-      <div class="section-head"><div><p class="eyebrow" id="tasks-eyebrow">YOUR ROUTINE</p><h2 id="tasks-title">Open tasks</h2></div><button class="primary" id="add-task-open">＋ Add task</button></div>
+      <div class="section-head"><div><p class="eyebrow" id="tasks-eyebrow">YOUR ROUTINE</p><h2 id="tasks-title">Open tasks</h2></div><div class="head-tools"><button class="secondary small speak-btn" id="read-tasks" hidden aria-label="Read today's tasks aloud" title="Read today's tasks aloud">🔊</button><button class="primary" id="add-task-open">＋ Add task</button></div></div>
       <div id="task-list" class="task-list scroll-box"></div>
       <div id="oversee-section" hidden>
         <div class="section-head sub"><div><p class="eyebrow">YOU'RE OVERSEEING</p><h2 id="oversee-title">Their tasks</h2></div></div>
@@ -565,6 +565,18 @@
         <p class="muted tiny" id="route-nonative" hidden>Recording and importing routes need the Pup Tracker app on Android.</p>
         <p class="field-error" id="err-route" role="alert"></p>
       </fieldset>
+      <fieldset class="proof-field route-field" id="steps-field">
+        <legend>👣 Step goal</legend>
+        <label class="check"><input type="checkbox" id="steps-toggle"> Ask for a number of steps</label>
+        <div id="steps-options" hidden>
+          <label for="steps-goal">Steps</label>
+          <input id="steps-goal" type="number" min="100" max="100000" step="100" inputmode="numeric" value="5000" aria-describedby="err-steps">
+          <label for="steps-auto">When it counts</label>
+          <select id="steps-auto"><option value="0">The count is checked first</option><option value="1">By itself once the goal is reached</option></select>
+          <p class="muted tiny" id="steps-hint">They tap 👣 to start counting, and the phone's own step counter counts (with the screen off too, using almost no battery). Shaking a phone also counts as steps, so for something that matters, check it first.</p>
+        </div>
+        <p class="field-error" id="err-steps" role="alert"></p>
+      </fieldset>
       <label for="task-note">Optional note</label>
       <textarea id="task-note" maxlength="180" placeholder="Helpful details or encouragement"></textarea>
       <div class="dialog-actions"><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="save-task">Add task</button></div>
@@ -668,6 +680,15 @@
     <div id="walk-body"></div>
   </dialog>
 
+  <!-- Counting steps for a step-goal task (2.20.0) -->
+  <dialog id="steps-dialog" class="walk-dialog" aria-labelledby="steps-title">
+    <div class="dialog-head"><div><p class="eyebrow">STEP GOAL</p><h2 id="steps-title">Steps</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+    <div class="steps-count" id="steps-count"></div>
+    <div class="walk-progress" id="steps-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span style="width:0%"></span></div>
+    <p class="walk-status" id="steps-status" role="status" aria-live="polite"></p>
+    <div id="steps-body"></div>
+  </dialog>
+
   <!-- A route kept on this phone (2.19.1): its name -->
   <dialog id="route-name-dialog" aria-labelledby="route-name-title">
     <form method="dialog" id="route-name-form" novalidate>
@@ -687,7 +708,7 @@
       <p class="muted" id="handin-needs"></p>
       <p class="returned-note" id="handin-returned" hidden></p>
       <div id="handin-walk-block" hidden>
-        <h3 class="mini-head">Your walk</h3>
+        <h3 class="mini-head" id="handin-walk-head">Your walk</h3>
         <div id="handin-walk"></div>
       </div>
       <div id="handin-photo-block">

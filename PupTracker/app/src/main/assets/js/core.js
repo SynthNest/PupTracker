@@ -681,7 +681,15 @@
       route = normalizeRoute(rawRoute);
       if (!route) errors.push({ field: "route", message: "The route isn't valid. Record or import it again." });
     }
-    return { ok: errors.length === 0, errors, value: { title, due, points, note, repeat, proof, ...(notBefore ? { notBefore } : {}), ...(route ? { route } : {}) } };
+    // A step goal (2.20.0): counted by the phone's step counter while the one doing it counts.
+    let steps = null;
+    const rawSteps = input && input.steps;
+    if (rawSteps !== undefined && rawSteps !== null) {
+      steps = normalizeStepGoal(rawSteps);
+      if (!steps) errors.push({ field: "steps", message: `Choose a step goal from ${STEPS.min.toLocaleString("en-US")} to ${STEPS.max.toLocaleString("en-US")}.` });
+      else if (route) errors.push({ field: "steps", message: "A task is either a walking route or a step goal, not both." });
+    }
+    return { ok: errors.length === 0, errors, value: { title, due, points, note, repeat, proof, ...(notBefore ? { notBefore } : {}), ...(route ? { route } : {}), ...(steps ? { steps } : {}) } };
   }
 
   /** What a task needs handed in before it counts: { photos: how many, voice: a recording }, or null. */
@@ -748,6 +756,7 @@
     if (moved) v.value.due = firstDueFrom(v.value, ctx.now);
     if (!v.value.notBefore) delete task.notBefore; // the lock was taken off
     if (input && input.route === null) delete task.route; // the route was taken off (2.19.0)
+    if (input && input.steps === null) delete task.steps; // the step goal was taken off (2.20.0)
     Object.assign(task, v.value, { updatedAt: nextStamp(task.updatedAt, ctx.now), updatedBy: ctx.by }, moved ? { dueSetAt: ctx.now } : {});
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-edited", ref: task.id, text: task.title });
     return { ok: true, task };
@@ -1015,7 +1024,7 @@
 
   // ------------------------------------------------------------ proof: photos / a voice recording
 
-  function needsProof(task) { return !!(task && ((task.proof && (task.proof.photos > 0 || task.proof.voice)) || task.route)); }
+  function needsProof(task) { return !!(task && ((task.proof && (task.proof.photos > 0 || task.proof.voice)) || task.route || task.steps)); }
 
   function proofLabel(p) {
     if (!p) return "";
@@ -1104,9 +1113,9 @@
     if (task.proof && task.proof.voice && !audio) return no("Record your voice message first.");
     // A route task (2.19.0) is handed in with the walk: one this person walked for this task, finished or stopped.
     let walk = null;
-    if (task.route) {
+    if (task.route || task.steps) { // a step goal (2.20.0) is handed in with its count the same way
       walk = (state.walks || []).find((w) => w.id === i.walkId && !w.deleted && w.by === ctx.by && w.taskId === taskId);
-      if (!walk) return no("Walk the route first.");
+      if (!walk) return no(task.steps ? "Count your steps first." : "Walk the route first.");
     }
     const sub = {
       id: newId("pf"), taskId, title: task.title, at: ctx.now, by: ctx.by, photos, audio, note: cleanText(i.note, LIMITS.proofNote),
@@ -1140,8 +1149,18 @@
     endRadius: 30,      // within this of the end (m) is "at the finish"
     finishPct: 80,      // the finish counts once this much of the route was walked (a loop starts at its end)
     fastKmh: 15,        // faster than this over a minute isn't walking (running is fine; a bike or a car isn't)
-    gapMs: 60000        // no GPS for longer than this is a gap
+    gapMs: 60000,       // no GPS for longer than this is a gap
+    // Steps (2.20.0): moving this far in a straight line with fewer steps than one per maxStride metres isn't on foot.
+    stepStretch: 250,
+    maxStride: 3
   };
+  /** Step goals (2.20.0): the range a task may ask for. */
+  const STEPS = { min: 100, max: 100000 };
+
+  function normalizeStepGoal(x) {
+    if (!isObj(x) || !Number.isInteger(x.goal) || x.goal < STEPS.min || x.goal > STEPS.max) return null;
+    return { goal: x.goal, auto: x.auto === true };
+  }
   const E5 = 100000;
   const EARTH = 6371000;
 
@@ -1274,7 +1293,7 @@
   function analyzeWalk(route, fixes, opts) {
     const r = normalizeRoute(route);
     const out = { dist: 0, ms: 0, pct: 0, off: 0, offMs: 0, maxOff: 0, fast: false, mock: false, gapMs: 0, finished: false,
-      pieces: [], ticked: [], track: [], offNow: false, toRoute: 0, bearing: 0, here: null, lastAt: 0, firstAt: 0 };
+      pieces: [], ticked: [], track: [], offNow: false, toRoute: 0, bearing: 0, here: null, lastAt: 0, firstAt: 0, steps: -1, nostep: false };
     if (!r) return out;
     const proj = projector(r.pts[0]), rxy = r.pts.map(proj);
     // The route's pieces: a point every WALK.piece metres along it.
@@ -1330,7 +1349,7 @@
       const acc = Number.isFinite(f.acc) && f.acc > 0 ? f.acc : 20;
       if (acc > WALK.badAccuracy || !keep.has(f)) continue; // vague, or a lone jump
       const p = proj(toE5(f.lat, f.lng));
-      good.push({ p, at: f.at, acc });
+      good.push({ p, at: f.at, acc, steps: Number.isInteger(f.steps) && f.steps >= 0 ? f.steps : -1 });
       const n = nearest(p), slack = Math.min(acc, 30);
       const isOff = n.d > r.corridor + slack;
       if (isOff) { if (!offStart) offStart = f.at; offMax = Math.max(offMax, n.d); }
@@ -1367,10 +1386,34 @@
       const span = good[j].at - good[i].at;
       if (span >= 45000 && run / (span / 1000) * 3.6 > WALK.fastKmh) out.fast = true;
     }
+    Object.assign(out, walkSteps(good));
     out.dist = trackLength(fixes);
     out.pct = Math.round(tickedCount / pieces.length * 100);
     out.pieces = pieces; out.ticked = Array.from(ticked); out.rxy = rxy;
     return out;
+  }
+
+  /**
+   * Steps on a walk (2.20.0), from fixes with the phone's step count since the walk began ({ p: [x, y] metres, steps }):
+   * how many, and whether it moved WALK.stepStretch metres or more (in a straight line, so GPS wobble doesn't count)
+   * with fewer steps than that takes on foot: a car, a bike, or a fake location. steps is -1 when the phone counted none.
+   */
+  function walkSteps(good) {
+    const counted = good.filter((g) => g.steps >= 0);
+    if (counted.length < 2) return { steps: counted.length ? counted[0].steps : -1, nostep: false };
+    const steps = Math.max(0, counted[counted.length - 1].steps - counted[0].steps);
+    let nostep = false;
+    for (let j = 1, i = 0; j < counted.length && !nostep; j++) {
+      // the latest start that is still at least a stretch away (the shortest window ending here)
+      for (let k = j - 1; k >= i; k--) {
+        const d = Math.hypot(counted[j].p[0] - counted[k].p[0], counted[j].p[1] - counted[k].p[1]);
+        if (d >= WALK.stepStretch) {
+          if (counted[j].steps - counted[k].steps < d / WALK.maxStride) nostep = true;
+          break;
+        }
+      }
+    }
+    return { steps, nostep };
   }
 
   /** Words for a direction in degrees (0 = north). */
@@ -1381,9 +1424,14 @@
    * else to hand in (photos or a recording are always looked at by the other person first).
    */
   function walkCounts(task, walk) {
-    const auto = task && task.route && task.route.auto;
     if (task && task.proof && (task.proof.photos > 0 || task.proof.voice)) return false;
-    return !!(auto && walk && walk.finished && walk.pct >= auto && !walk.mock && !walk.fast);
+    // A step goal (2.20.0): reached, counted by the phone, and the task set to count by itself.
+    if (task && task.steps) return !!(task.steps.auto && walk && walk.kind === "steps" && walk.steps >= task.steps.goal && !walk.mock);
+    const auto = task && task.route && task.route.auto;
+    // 2.20.0: a walk from a phone that counts steps counts by itself only with its steps counted and nothing moved
+    // without them. (A walk from an older app has no "steps" at all and is judged as before.)
+    if (walk && walk.steps !== undefined && (walk.steps < 0 || walk.nostep)) return false;
+    return !!(auto && walk && walk.kind !== "steps" && walk.finished && walk.pct >= auto && !walk.mock && !walk.fast);
   }
 
   /**
@@ -1401,6 +1449,7 @@
       dist: Math.min(a.dist, 1000000), ms: Math.min(a.ms, 86400000), pct: a.pct, off: Math.min(a.off, 1000), offMs: Math.min(a.offMs, 86400000),
       maxOff: Math.min(a.maxOff, 100000), fast: a.fast, mock: a.mock, gapMs: Math.min(a.gapMs, 86400000), finished: a.finished,
       stop: ["done", "unsafe", "cancel"].includes(o.stop) ? o.stop : "done", corridor: task.route.corridor,
+      steps: Math.min(Math.max(a.steps, -1), STEPS.max * 10), nostep: a.nostep,
       updatedAt: ctx.now, updatedBy: ctx.by, deleted: false
     };
     if (o.share) {
@@ -1409,6 +1458,31 @@
     }
     state.walks = trimNewest((state.walks || []).concat([walk]), LIMITS.walks);
     addActivity(state, { at: ctx.now, by: ctx.by, type: "walk", ref: taskId, text: `${task.title}: ${(walk.dist / 1000).toFixed(1)} km, ${walk.pct}%` });
+    return { ok: true, walk };
+  }
+
+  /**
+   * Save a step count for a step-goal task (2.20.0) on the counting phone, kept like a walk (kind "steps") so it syncs,
+   * shows and is handed in the same way. count: { steps (since counting began), at, end (ms), mock }. Returns { ok, walk }.
+   */
+  function saveStepCount(state, taskId, count, opts, ctx) {
+    const task = findTask(state, taskId);
+    if (!task || !task.steps) return { ok: false, errors: [{ field: "_", message: "That step task is gone." }] };
+    if (!canHandIn(state, task, ctx.by)) return { ok: false, errors: [{ field: "_", message: "These steps are for someone else." }] };
+    const c = count || {};
+    if (!Number.isInteger(c.steps) || c.steps < 0) return { ok: false, errors: [{ field: "_", message: "The phone didn't count any steps." }] };
+    const at = Number.isFinite(c.at) ? c.at : ctx.now, end = Number.isFinite(c.end) && c.end >= at ? c.end : ctx.now;
+    const steps = Math.min(c.steps, STEPS.max * 10), goal = task.steps.goal;
+    const o = opts || {};
+    const walk = {
+      id: newId("wk"), taskId, title: task.title, by: ctx.by, at, end, kind: "steps", goal,
+      dist: 0, ms: Math.min(end - at, 86400000), pct: Math.min(100, Math.floor(steps / goal * 100)), off: 0, offMs: 0, maxOff: 0,
+      fast: false, mock: c.mock === true, gapMs: 0, finished: steps >= goal,
+      stop: ["done", "unsafe", "cancel"].includes(o.stop) ? o.stop : "done", corridor: 0, steps, nostep: false,
+      updatedAt: ctx.now, updatedBy: ctx.by, deleted: false
+    };
+    state.walks = trimNewest((state.walks || []).concat([walk]), LIMITS.walks);
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "walk", ref: taskId, text: `${task.title}: ${steps} steps` });
     return { ok: true, walk };
   }
 
@@ -1424,6 +1498,12 @@
     }
     for (const k of ["fast", "mock", "finished"]) if (typeof w[k] !== "boolean") fail(errors, `${path}.${k}`, "must be true/false");
     if (!["done", "unsafe", "cancel"].includes(w.stop)) fail(errors, `${path}.stop`, "unsupported value");
+    // 2.20.0: steps (-1 = not counted), moved without steps, and step-goal counts.
+    if (w.steps !== undefined && (!Number.isInteger(w.steps) || w.steps < -1 || w.steps > STEPS.max * 10)) fail(errors, `${path}.steps`, "invalid");
+    if (w.nostep !== undefined && typeof w.nostep !== "boolean") fail(errors, `${path}.nostep`, "must be true/false");
+    if (w.kind !== undefined && w.kind !== "steps") fail(errors, `${path}.kind`, "unsupported value");
+    if (w.goal !== undefined && (!Number.isInteger(w.goal) || w.goal < STEPS.min || w.goal > STEPS.max)) fail(errors, `${path}.goal`, "invalid");
+    if (w.kind === "steps" && (!Number.isInteger(w.steps) || w.steps < 0 || w.goal === undefined)) fail(errors, `${path}.steps`, "a step count needs its steps and goal");
     if (w.track !== undefined && (!Array.isArray(w.track) || w.track.length > LIMITS.walkTrack
       || !w.track.every((p) => Array.isArray(p) && p.length === 2 && Number.isInteger(p[0]) && Number.isInteger(p[1]) && Math.abs(p[0]) <= 90 * E5 && Math.abs(p[1]) <= 180 * E5))) fail(errors, `${path}.track`, "invalid");
   }
@@ -1433,6 +1513,9 @@
       off: w.off, offMs: w.offMs, maxOff: w.maxOff, fast: w.fast, mock: w.mock, gapMs: w.gapMs, finished: w.finished, stop: w.stop, corridor: w.corridor,
       updatedAt: w.updatedAt, updatedBy: String(w.updatedBy || w.by), deleted: w.deleted };
     if (Array.isArray(w.track)) out.track = w.track.map((p) => [p[0], p[1]]);
+    if (w.steps !== undefined) out.steps = w.steps;
+    if (w.nostep !== undefined) out.nostep = w.nostep;
+    if (w.kind === "steps") { out.kind = "steps"; out.goal = w.goal; }
     return out;
   }
 
@@ -4766,6 +4849,7 @@
       if (sib) {
         const copy = { ...t, points: Math.min(t.points, sib.points), proof: sib.proof ? { ...sib.proof } : null, title: sib.title };
         if (sib.route) copy.route = normalizeRoute(sib.route); else delete copy.route; // 2.19.0: the route is the owner's
+        if (sib.steps) copy.steps = normalizeStepGoal(sib.steps); else delete copy.steps; // 2.20.0: so is a step goal
         out.push(copy);
       }
     }
@@ -4797,7 +4881,7 @@
         const t = taskById.get(e.taskId);
         const nb = t && t.notBefore ? toMillis(t.notBefore) : 0;
         // A route task (2.19.0) counts from the pup's own phone only with a walk that's enough by the task's rule.
-        if (t && t.route && !walks.some((w) => w.taskId === t.id && walkCounts(t, w))) return false;
+        if (t && (t.route || t.steps) && !walks.some((w) => w.taskId === t.id && walkCounts(t, w))) return false;
         return !!t && !(Number.isFinite(nb) && e.at < nb);
       }
       if (e.type !== "adjust" || !(e.points > 0)) return true;
@@ -4989,7 +5073,7 @@
     canHandIn, canSkipProof, submitProof, reviewProof, withdrawProof, proofToReview, proofKeepIds, proofMediaIds, settleHandIns,
     COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,
     canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel, pendingTaskRequest, openCopyOf, TASK_CHANGES,
-    ROUTE_CORRIDORS, WALK, makeRoute, normalizeRoute, parseGpx, analyzeWalk, cleanFixes, trackLength, walkCounts, saveWalk, walkById, geoDist, projector, simplifyPath, fitPath, compass, toE5, cleanSavedRoutes, routeRequestText,
+    ROUTE_CORRIDORS, WALK, makeRoute, normalizeRoute, parseGpx, analyzeWalk, cleanFixes, trackLength, walkCounts, saveWalk, walkById, geoDist, projector, simplifyPath, fitPath, compass, toE5, cleanSavedRoutes, routeRequestText, STEPS, normalizeStepGoal, saveStepCount, walkSteps,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
     defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, seriesOpensAt, routineStartFrom, alignToRepeat, dueSetAt, setOutLate,
     createState, defaultSettings, defaultProfile, touchMember,

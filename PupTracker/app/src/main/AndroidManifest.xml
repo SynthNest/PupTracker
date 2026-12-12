@@ -30,6 +30,8 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/>
+    <!-- 2.20.0: the phone's step counter (walks and step goals). Asked for only when someone starts counting. -->
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION"/>
     <uses-feature android:name="android.hardware.location.gps" android:required="false"/>
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <!-- App updates from the relay computer (2.5.12). Android still asks the person before every install. -->
@@ -39,6 +41,8 @@
         <package android:name="com.android.settings"/>
         <package android:name="com.samsung.android.lool"/>
         <package android:name="com.samsung.android.sm.devicesecurity"/>
+        <!-- 2.20.0: reading aloud uses the phone's own speech engine -->
+        <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
     </queries>
 
     <application

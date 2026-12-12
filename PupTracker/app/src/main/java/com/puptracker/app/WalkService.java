@@ -55,6 +55,9 @@ public class WalkService extends Service {
     private JSONObject config;
     private int count;
     private boolean gpsOff;
+    private StepCounter steps;          // 2.20.0: steps since the walk began go with each fix
+    private long stepBase = -1;
+    private Speaker voice;              // 2.20.0: spoken directions, when the walker switched them on
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (running != WalkService.this) return;
@@ -199,6 +202,8 @@ public class WalkService extends Service {
         RouteGuide g = "walk".equals(config.optString("mode")) ? guideFrom(config) : null;
         watch = g == null ? null : new RouteGuide.Watch(g);
         count = countLines(fixesFile(this));
+        if ("ok".equals(StepCounter.get(this).status())) { steps = StepCounter.get(this); steps.listen(); }
+        if (watch != null && config.optBoolean("voice")) voice = new Speaker(this, true);
         listen();
         handler.postDelayed(tick, 60_000);
         return START_NOT_STICKY; // never restarted by Android in the background: the app offers to go on or finish
@@ -237,13 +242,23 @@ public class WalkService extends Service {
             f.put("acc", Math.round(acc * 10) / 10.0);
             f.put("at", now);
             if (mock) f.put("mock", true);
+            long total = steps == null ? -1 : steps.total();
+            if (total >= 0) {
+                if (stepBase < 0 || total < stepBase) stepBase = total;
+                f.put("steps", total - stepBase);
+            }
             synchronized (LOCK) { append(fixesFile(this), f.toString() + "\n"); }
             count++;
         } catch (JSONException | IOException e) { Log.w(TAG, "fix not saved"); return; }
         if (watch == null) { if (count % 15 == 1) show(); return; }
         int what = watch.update(l.getLatitude(), l.getLongitude(), acc, now);
-        if (what == RouteGuide.Watch.WENT_OFF) buzz(new long[]{0, 300, 200, 300, 200, 300});
-        else if (what == RouteGuide.Watch.CAME_BACK) buzz(new long[]{0, 120});
+        if (what == RouteGuide.Watch.WENT_OFF) {
+            buzz(new long[]{0, 300, 200, 300, 200, 300});
+            if (voice != null) voice.speak(getString(R.string.walk_say_off, (int) Math.round(watch.lastDistance), RouteGuide.compass(watch.lastBearing)));
+        } else if (what == RouteGuide.Watch.CAME_BACK) {
+            buzz(new long[]{0, 120});
+            if (voice != null) voice.speak(getString(R.string.walk_say_back));
+        }
         if (what != RouteGuide.Watch.NOTHING || count % 15 == 1) show();
     }
 
@@ -284,8 +299,14 @@ public class WalkService extends Service {
                 .build();
     }
 
+    private void quiet() {
+        if (steps != null) { steps.stop(); steps = null; }
+        if (voice != null) { voice.shutdown(); voice = null; }
+    }
+
     private void finish(String why) {
         markStopped(this, why);
+        quiet();
         if (lm != null && listener != null) try { lm.removeUpdates(listener); } catch (RuntimeException ignored) { }
         handler.removeCallbacks(tick);
         if (running == this) running = null;
@@ -323,6 +344,7 @@ public class WalkService extends Service {
             // Ended without the person stopping it (Android, or the app being force-stopped): keep what was recorded.
             markStopped(this, "ended");
             if (lm != null && listener != null) try { lm.removeUpdates(listener); } catch (RuntimeException ignored) { }
+            quiet();
             running = null;
         }
         handler.removeCallbacksAndMessages(null);

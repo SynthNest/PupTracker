@@ -64,6 +64,10 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
     `LineDiary` (Settings → Connection diary counts, prefs `pup_diary`). Plan and verdicts: `CONNECTIVITY_PLAN.md`.
   - Walking routes (2.19): `WalkService` (foreground GPS service, fixes in `files/walk/`), `RouteGuide` (off-route
     buzz); route maths in core.js (`analyzeWalk`); plan `WALK_ROUTE_PLAN.md`; test walks with `F:\Tools\tmp\walkfeed.py`.
+  - Steps and read-aloud (2.20): `StepCounter` (TYPE_STEP_COUNTER; walks add `steps` to each fix; step-goal sessions in
+    prefs `pup_steps`; debug builds read a fake total from `files/test-steps`, since emulators have no step chip),
+    `Speaker` (TextToSpeech; spoken walk directions, 🔊 buttons). Walk/steps rules: `walkSteps`, `saveStepCount` in core.js.
+    `F:\Tools\tmp\stepwalk.py` feeds a walk with steps and a no-step stretch.
   - Widgets (2.5.11): `ClickerWidget`, `TasksWidget`, `CheckinWidget`, `WidgetTapReceiver` (not exported),
     `WidgetRunner` (headless WebView when the app is closed), `Widgets`, `WidgetPickActivity`.
   - Updates (2.5.12–13): `Updater`, `UpdateResultReceiver`.
@@ -85,7 +89,7 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect (2.19.1): Node 149+ pass, JVM 181+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+Expect (2.20.0): Node 152+ pass, JVM 185+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
 `app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
 `RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
 stopped before believing a failure. Never claim a test passed without running it.

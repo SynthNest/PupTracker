@@ -57,6 +57,7 @@ public class AppActivity extends Activity {
     private static final int REQ_PROOF_PICK = 55;
     private static final int REQ_MIC = 42;
     private static final int REQ_LOCATION = 43;
+    private static final int REQ_STEPS = 57;
     private static final int MAX_RECORDING_MS = 3 * 60 * 1000;
     private static final int MAX_FILE_BYTES = 10 * 1024 * 1024;
     /** The only links openDirections opens: Google Maps walking directions between coordinates (2.19.0). */
@@ -257,7 +258,32 @@ public class AppActivity extends Activity {
         lanSync.onForeground();
         LiveAlerts.clearPosted(this);
         LiveService.sync(this);
+        if (stepSession()) listenSteps(true);
         sendEvent("resume", new JSONObject());
+    }
+
+    // --- steps and reading aloud (2.20.0)
+    private boolean listeningSteps;
+    private Speaker speaker;
+
+    private boolean stepSession() { return StepCounter.get(this).session().contains("\"taskId\""); }
+
+    private void listenSteps(boolean on) {
+        if (on == listeningSteps) return;
+        listeningSteps = on;
+        if (on) StepCounter.get(this).listen(); else StepCounter.get(this).stop();
+    }
+
+    private Speaker speaker() {
+        if (speaker == null) {
+            speaker = new Speaker(this, false);
+            speaker.setListener(state -> {
+                JSONObject d = new JSONObject();
+                try { d.put("state", state); } catch (JSONException ignored) { }
+                sendEvent("speech", d);
+            });
+        }
+        return speaker;
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
@@ -302,6 +328,8 @@ public class AppActivity extends Activity {
 
     @Override protected void onPause() {
         resumed = false;
+        listenSteps(false);
+        if (speaker != null) speaker.stop(); // leaving the app stops reading aloud
         // Never keep the microphone on behind the user's back: leaving the app ends the recording.
         if (recorder != null) finishRecording(true);
         lanSync.onBackground();
@@ -311,6 +339,7 @@ public class AppActivity extends Activity {
     @Override protected void onDestroy() {
         // The LanSync itself lives on (SyncHub) so Live notifications can keep listening.
         pageTrusted = false;
+        if (speaker != null) { speaker.shutdown(); speaker = null; }
         if (webView != null) { webView.removeJavascriptInterface("AndroidBridge"); webView.destroy(); webView = null; }
         if (current.get() == this) current = new WeakReference<>(null);
         super.onDestroy();
@@ -335,6 +364,11 @@ public class AppActivity extends Activity {
             JSONObject d = new JSONObject();
             try { d.put("state", LocationShare.permission(this)); } catch (JSONException ignored) { }
             sendEvent("locationPermission", d);
+        } else if (requestCode == REQ_STEPS) {
+            JSONObject d = new JSONObject();
+            try { d.put("status", StepCounter.get(this).status()); } catch (JSONException ignored) { }
+            if (stepSession()) listenSteps(true);
+            sendEvent("stepPermission", d);
         } else if (requestCode == REQ_MIC) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) beginRecording();
             else recordingEvent("denied", "The app needs the microphone to record. You can allow it in Android's app settings.");
@@ -902,6 +936,47 @@ public class AppActivity extends Activity {
         @JavascriptInterface public void walkStop() { if (trusted()) WalkService.stop(AppActivity.this); }
 
         @JavascriptInterface public String walkState() { return trusted() ? WalkService.state(AppActivity.this) : "{}"; }
+
+        // --- steps (2.20.0)
+        /** "none" (no step counter), "ask" (needs Android's permission) or "ok". */
+        @JavascriptInterface public String stepStatus() { return trusted() ? StepCounter.get(AppActivity.this).status() : "none"; }
+
+        @JavascriptInterface public void requestStepPermission() {
+            if (!trusted() || Build.VERSION.SDK_INT < 29) return;
+            runOnUiThread(() -> requestPermissions(new String[]{Manifest.permission.ACTIVITY_RECOGNITION}, REQ_STEPS));
+        }
+
+        /** Start counting steps for a step-goal task: "ok", or the step status ("none", "ask"). */
+        @JavascriptInterface public String stepsStart(String taskId) {
+            if (!trusted() || taskId == null || taskId.length() > 64) return "none";
+            StepCounter sc = StepCounter.get(AppActivity.this);
+            String st = sc.status();
+            if (!"ok".equals(st)) return st;
+            sc.startSession(taskId);
+            runOnUiThread(() -> listenSteps(true));
+            return "ok";
+        }
+
+        /** The counting session: { status, taskId, startedAt, steps, waiting } (no taskId when none). */
+        @JavascriptInterface public String stepsState() { return trusted() ? StepCounter.get(AppActivity.this).session() : "{}"; }
+
+        @JavascriptInterface public void stepsClear() {
+            if (!trusted()) return;
+            StepCounter.get(AppActivity.this).clearSession();
+            runOnUiThread(() -> listenSteps(false));
+        }
+
+        // --- reading aloud (2.20.0)
+        /** Read the text aloud with the phone's voice ("speech" events say when it starts and ends). */
+        @JavascriptInterface public boolean speak(String text) {
+            if (!trusted() || text == null) return false;
+            String t = text.length() > 20_000 ? text.substring(0, 20_000) : text;
+            final boolean[] ok = {true};
+            runOnUiThread(() -> { if (!speaker().speak(t)) { JSONObject d = new JSONObject(); try { d.put("state", "error"); } catch (JSONException ignored) { } sendEvent("speech", d); } });
+            return ok[0];
+        }
+
+        @JavascriptInterface public void stopSpeaking() { if (trusted()) runOnUiThread(() -> { if (speaker != null) speaker.stop(); }); }
 
         @JavascriptInterface public String walkFixes(int from) { return trusted() ? WalkService.fixes(AppActivity.this, Math.max(0, from)) : "[]"; }
 

@@ -1031,12 +1031,16 @@
       if (sub && sub.status === "approved" && (sub.photos.length || sub.audio)) proofActions = `<button class="task-action" data-review="${esc(sub.id)}" aria-label="See what was handed in for ${esc(t.title)}">📸</button>`;
       if (t.route) proofActions += sub && sub.walkId && C.walkById(state, sub.walkId) ? `<button class="task-action" data-walk-saved="${esc(sub.walkId)}" aria-label="See the walk for ${esc(t.title)}" title="See the walk">🗺️</button>`
         : `<button class="task-action" data-walk-view="${esc(t.id)}" aria-label="See the route for ${esc(t.title)}" title="See the route">🗺️</button>`;
+      const sw = t.steps && sub && sub.walkId ? C.walkById(state, sub.walkId) : null;
+      if (sw) proofMeta += `<span class="chip-proof">👣 ${esc(num(sw.steps))} steps</span> `;
     }
     if (!done && C.needsProof(t)) {
       const sub = C.latestSubmission(state, t.id);
       const pending = sub && sub.status === "pending" ? sub : null;
       const mayHandIn = C.canHandIn(state, t, me) && !C.canSkipProof(state, me);
-      proofMeta = t.route ? `<span class="chip-proof">🗺️ ${esc(km(t.route.len))} walk${C.proofLabel(t.proof) ? ` + ${esc(C.proofLabel(t.proof))}` : ""}</span> `
+      const extra = C.proofLabel(t.proof) ? ` + ${esc(C.proofLabel(t.proof))}` : "";
+      proofMeta = t.route ? `<span class="chip-proof">🗺️ ${esc(km(t.route.len))} walk${extra}</span> `
+        : t.steps ? `<span class="chip-proof">👣 ${esc(num(t.steps.goal))} steps${extra}</span> `
         : `<span class="chip-proof">📸 ${esc(C.proofLabel(t.proof))}</span> `;
       if (pending) {
         notes = taskNotes(pending, false);
@@ -1053,6 +1057,12 @@
           lead = `<button class="task-proof-btn" data-walk="${esc(t.id)}" aria-label="${walking ? "Back to the walk" : "Start the walk"}: ${esc(t.title)}">🚶</button>`;
           if (walking) proofMeta += `<span class="chip-wait">🚶 Walking now</span> `;
           else if (kept && !headless) { proofMeta += `<span class="chip-wait">Walk saved: ${kept.pct}%</span> `; proofActions = `<button class="task-action accent" data-handin="${esc(t.id)}" aria-label="Hand in the walk for ${esc(t.title)}">Hand in</button>`; }
+        } else if (mayHandIn && t.steps) {
+          // A step goal (2.20.0): 👣 opens the counter; a saved count can be handed in.
+          const ss = stepSession(), counting = ss.taskId === t.id, kept = unusedWalk(t);
+          lead = `<button class="task-proof-btn" data-steps="${esc(t.id)}" aria-label="${counting ? "See the step count" : "Count steps"}: ${esc(t.title)}">👣</button>`;
+          if (counting) proofMeta += `<span class="chip-wait">👣 Counting: ${esc(num(ss.steps || 0))}</span> `;
+          else if (kept && !headless) { proofMeta += `<span class="chip-wait">Counted: ${esc(num(kept.steps))}</span> `; proofActions = `<button class="task-action accent" data-handin="${esc(t.id)}" aria-label="Hand in the steps for ${esc(t.title)}">Hand in</button>`; }
         } else if (mayHandIn) lead = `<button class="task-proof-btn" data-handin="${esc(t.id)}" aria-label="Hand in proof: ${esc(t.title)}">📸</button>`;
       }
       if (t.route && !mayHandIn && !headless) proofActions += `<button class="task-action" data-walk-view="${esc(t.id)}" aria-label="See the route for ${esc(t.title)}" title="See the route">🗺️</button>`;
@@ -1079,7 +1089,7 @@
       if (asked) proofMeta += `<span class="chip-wait">🙋 ${asked.change === "remove" ? "Asked to take it off" : asked.change === "pause" ? `Asked to pause it until ${esc(fmtUseBy(C.toMillis(asked.until + "T12:00")))}` : "Asked to change it"}</span> `;
       else proofActions += `<button class="task-action" data-task-ask="${esc(t.id)}" aria-label="Ask about ${esc(t.title)}: pause, change or take it off" title="Ask to pause, change or take it off">🙋</button>`;
     }
-    const titleEl = lead.startsWith("<input") ? `<label class="task-title" for="chk-${esc(t.id)}">` : `<span class="task-title"${lead.includes("data-handin") ? ` data-handin="${esc(t.id)}"` : lead.includes("data-walk=") ? ` data-walk="${esc(t.id)}"` : ""}>`;
+    const titleEl = lead.startsWith("<input") ? `<label class="task-title" for="chk-${esc(t.id)}">` : `<span class="task-title"${lead.includes("data-handin") ? ` data-handin="${esc(t.id)}"` : lead.includes("data-walk=") ? ` data-walk="${esc(t.id)}"` : lead.includes("data-steps=") ? ` data-steps="${esc(t.id)}"` : ""}>`;
     // A routine step: its time and routine are shown on the routine card, and it's changed through the routine.
     const step = !!t.routineId;
     const when = step ? (earlier ? `<span class="chip-soft">Late</span>` : "") : `${earlier ? `<span class="chip-soft">Earlier</span> ` : ""}${esc(fmtDue(t.due))}${t.note ? " · " + esc(t.note) : ""}`;
@@ -1239,14 +1249,29 @@
   }
 
   /** A walk in words: distance, time, how much of the route, and anything to look at. */
+  function num(n) { return Number(n || 0).toLocaleString("en-US"); }
+
+  /** A step count for a step-goal task (2.20.0). */
+  function stepFacts(w) {
+    const facts = [`<span><b>${esc(num(w.steps))}</b> steps</span>`, `<span>goal <b>${esc(num(w.goal))}</b></span>`, `<span><b>${esc(minutes(w.ms))}</b></span>`];
+    const notes = [w.finished ? `<span class="walk-ok">🏁 Goal reached</span>` : `<span class="walk-warn">Goal not reached (${w.pct}%)</span>`];
+    if (w.mock) notes.push(`<span class="walk-bad">⚠️ Counted in a test mode</span>`);
+    if (w.stop === "unsafe") notes.push(`<span class="walk-warn">🛑 Stopped: didn't feel safe</span>`);
+    return `<div class="walk-facts">${facts.join("")}</div><div class="walk-notes">${notes.join("")}</div>`;
+  }
+
   function walkFacts(w, route) {
+    if (w.kind === "steps") return stepFacts(w);
     const facts = [`<span><b>${esc(km(w.dist))}</b> walked</span>`, `<span><b>${esc(minutes(w.ms))}</b></span>`, `<span><b>${w.pct}%</b> of the route</span>`];
+    if (w.steps >= 0) facts.push(`<span><b>${esc(num(w.steps))}</b> steps</span>`);
     const notes = [];
     if (w.finished) notes.push(`<span class="walk-ok">🏁 Reached the finish</span>`);
     else notes.push(`<span class="walk-warn">Didn't reach the finish</span>`);
     notes.push(w.off ? `<span class="walk-warn">↪️ Off the route ${w.off}× (${esc(minutes(w.offMs))}, up to ${esc(km(w.maxOff))} away)</span>` : `<span class="walk-ok">✓ Stayed on the route</span>`);
     if (w.fast) notes.push(`<span class="walk-bad">⚠️ Faster than walking at times</span>`);
     if (w.mock) notes.push(`<span class="walk-bad">⚠️ A fake-location app was on</span>`);
+    if (w.nostep) notes.push(`<span class="walk-bad">⚠️ Moved without steps at times (a car or bike?)</span>`);
+    if (w.steps === -1) notes.push(`<span class="walk-warn">👣 Steps weren't counted</span>`);
     if (w.gapMs >= 120000) notes.push(`<span class="walk-warn">📡 No GPS for ${esc(minutes(w.gapMs))}</span>`);
     if (w.stop === "unsafe") notes.push(`<span class="walk-warn">🛑 Stopped: didn't feel safe</span>`);
     if (w.stop === "cancel") notes.push(`<span class="walk-warn">⏸️ Stopped by a pause</span>`);
@@ -1255,7 +1280,17 @@
 
   // --- the task form
 
+  /** A task is a walking route or a step goal (2.20.0), not both: choosing one hides the other. */
+  function syncStepsField() {
+    const on = $("#steps-toggle").checked && !routeDraft;
+    $("#steps-options").hidden = !on;
+    $("#steps-field").hidden = !!routeDraft;
+    $("#route-field").hidden = on;
+  }
+  $("#steps-toggle").addEventListener("change", () => { syncStepsField(); if ($("#steps-toggle").checked) $("#steps-goal").focus(); });
+
   function renderRouteField() {
+    syncStepsField();
     const has = !!routeDraft;
     $("#route-preview").hidden = !has;
     $("#route-info").hidden = !has;
@@ -1417,7 +1452,9 @@
       const sees = C.roles(state).mode === "solo" ? "" : memberName(C.proofReviewer(state, { by: state.deviceId }));
       body.innerHTML = `${sees ? `<label class="check walk-share"><input type="checkbox" id="walk-share"${u.share ? " checked" : ""}> Let ${esc(sees)} see the path I walk</label>
           <p class="muted tiny">Off: ${esc(sees)} only sees how far, how long, how much of the route and any detours. The exact path stays on your phone.</p>` : ""}
-        <p class="muted tiny">While you walk, Android shows a "using location" notice. Your phone buzzes if you leave the route, and again when you're back. You can stop any time, including "I'm not safe".</p>
+        <label class="check walk-share"><input type="checkbox" id="walk-voice"${localStorage.getItem("pup_walk_voice") === "1" ? " checked" : ""}> 🔊 Say directions out loud</label>
+        ${native && callNative("stepStatus") === "ask" ? `<p class="muted tiny">👣 Steps aren't counted yet. <button type="button" class="link-button" id="walk-steps-allow">Allow step counting</button>${t && t.route && t.route.auto ? " A walk only counts by itself with its steps counted." : ""}</p>` : ""}
+        <p class="muted tiny">While you walk, Android shows a "using location" notice. Your phone buzzes if you leave the route, and again when you're back${localStorage.getItem("pup_walk_voice") === "1" ? ", and says which way the route is" : ""}. Your steps are counted too, so a stretch covered without steps (in a car, on a bike) shows. You can stop any time, including "I'm not safe".</p>
         <div class="dialog-actions"><button type="button" class="secondary" id="walk-maps">🗺️ Google Maps</button><span class="spacer"></span><button type="button" class="primary" id="walk-start">🚶 Start walk</button></div>`;
       return;
     }
@@ -1425,7 +1462,7 @@
       $("#walk-map").innerHTML = routeSvg(route, { a: a || { track: [], pieces: [], ticked: [] }, live: true });
       const last = u.fixes[u.fixes.length - 1];
       const elapsed = a && a.firstAt ? Date.now() - a.firstAt : 0;
-      stats.innerHTML = `<div class="walk-facts"><span><b>${esc(km(a ? a.dist : 0))}</b> walked</span><span><b>${esc(minutes(elapsed))}</b></span><span><b>${a ? a.pct : 0}%</b> of the route</span></div>
+      stats.innerHTML = `<div class="walk-facts"><span><b>${esc(km(a ? a.dist : 0))}</b> walked</span><span><b>${esc(minutes(elapsed))}</b></span><span><b>${a ? a.pct : 0}%</b> of the route</span>${a && a.steps >= 0 ? `<span><b>${esc(num(a.steps))}</b> steps</span>` : ""}</div>
         <div class="walk-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${a ? a.pct : 0}"><span style="width:${a ? a.pct : 0}%"></span></div>`;
       if (!last) status.textContent = "Waiting for GPS… Stand outside for a moment.";
       else if (last.acc > 50) status.textContent = `GPS is vague right now (±${Math.round(last.acc)} m). Keep going.`;
@@ -1519,7 +1556,10 @@
     toast(`Route recorded: ${km(r.route.len)} 🗺️`);
   }
 
-  $("#walk-dialog").addEventListener("change", (e) => { if (e.target.id === "walk-share" && walkUi) walkUi.share = e.target.checked; });
+  $("#walk-dialog").addEventListener("change", (e) => {
+    if (e.target.id === "walk-share" && walkUi) walkUi.share = e.target.checked;
+    if (e.target.id === "walk-voice") localStorage.setItem("pup_walk_voice", e.target.checked ? "1" : "0");
+  });
   $("#walk-dialog").addEventListener("click", async (e) => {
     const b = e.target.closest("button");
     if (!b || !walkUi) return;
@@ -1527,10 +1567,23 @@
     const t = walkUi.taskId ? state.tasks.find((x) => x.id === walkUi.taskId) : null;
     switch (b.id) {
       case "walk-maps": if (t && t.route) openInMaps(t.route); break;
+      case "walk-steps-allow":
+        stepsAfterAllow = null;
+        callNative("requestStepPermission");
+        break;
       case "walk-start":
         if (!t || !t.route) return;
         if (state.settings.paused) { toast("Everything is paused right now."); return; }
-        startWalkNative({ mode: "walk", taskId: t.id, title: t.title, route: t.route.pts, corridor: t.route.corridor, share: !!walkUi.share }, () => {
+        // Steps (2.20.0): asked once, before the first walk; the walk goes on either way.
+        if (native && callNative("stepStatus") === "ask" && !localStorage.getItem("pup_steps_asked")) {
+          localStorage.setItem("pup_steps_asked", "1");
+          if (await ask("Count your steps too?", "The phone's step counter counts steps during walks, so a walk done on foot can be told from one in a car. Android asks next (\"Physical activity\"). Nothing leaves your phone but the number.", "Continue", { cancelLabel: "Not now" })) {
+            stepsAfterAllow = () => { if ($("#walk-dialog").open && walkUi && walkUi.phase === "ready") $("#walk-start").click(); };
+            callNative("requestStepPermission");
+            return;
+          }
+        }
+        startWalkNative({ mode: "walk", taskId: t.id, title: t.title, route: t.route.pts, corridor: t.route.corridor, share: !!walkUi.share, voice: localStorage.getItem("pup_walk_voice") === "1" }, () => {
           walkUi.phase = "live"; walkUi.fixes = []; walkUi.finishing = false;
           walkUi.timer = setInterval(pollWalk, 2000);
           renderWalk();
@@ -1600,8 +1653,211 @@
     if (!home) return;
     state = home;
     const w = C.walkById(state, walkId);
+    if (w.kind === "steps") { openStepsSaved(w); return; }
     openWalkDialog({ phase: "saved", mode: "walk", taskId: w.taskId, walk: w });
   }
+
+  // --- step goals (2.20.0): counted by the phone's own step counter
+
+  let stepsCache = { at: 0, v: {} };
+  /** The counting session on this phone ({ taskId, steps, startedAt, waiting, status }), read at most once a second. */
+  function stepSession(fresh) {
+    if (!native || headless) return {};
+    if (fresh || Date.now() - stepsCache.at > 1000) stepsCache = { at: Date.now(), v: nativeJson("stepsState") || {} };
+    return stepsCache.v;
+  }
+  let stepsUi = null, stepsAfterAllow = null;
+
+  function openSteps(taskId) {
+    const home = relOfTask(taskId);
+    if (!home) return;
+    state = home;
+    stepsUi = { taskId, timer: setInterval(pollSteps, 2000) };
+    const d = $("#steps-dialog");
+    d.dataset.rel = relOf(state);
+    stepSession(true);
+    renderSteps();
+    if (!d.open) openDialog(d);
+  }
+
+  function openStepsSaved(w) {
+    stepsUi = { taskId: w.taskId, saved: w };
+    const d = $("#steps-dialog");
+    d.dataset.rel = relOf(state);
+    renderSteps();
+    if (!d.open) openDialog(d);
+  }
+
+  function pollSteps() {
+    if (!stepsUi || !$("#steps-dialog").open) { if (stepsUi && stepsUi.timer) clearInterval(stepsUi.timer); return; }
+    stepSession(true);
+    withRel(dialogRel("#steps-dialog"), renderSteps);
+  }
+  $("#steps-dialog").addEventListener("close", () => { if (stepsUi && stepsUi.timer) clearInterval(stepsUi.timer); stepsUi = null; renderTasks(); });
+
+  function renderSteps() {
+    const u = stepsUi;
+    if (!u) return;
+    const t = state.tasks.find((x) => x.id === u.taskId && !x.deleted);
+    const count = $("#steps-count"), bar = $("#steps-bar"), status = $("#steps-status"), body = $("#steps-body");
+    const setBar = (pct) => { bar.setAttribute("aria-valuenow", String(pct)); bar.firstElementChild.style.width = pct + "%"; };
+    $("#steps-title").textContent = t ? t.title : u.saved ? u.saved.title : "Steps";
+    if (u.saved) {
+      const w = u.saved;
+      count.innerHTML = `${esc(num(w.steps))}<small>of ${esc(num(w.goal))} steps</small>`;
+      setBar(w.pct);
+      status.textContent = `${memberName(w.by)} · ${fmtWhen(w.at)}`;
+      body.innerHTML = `${stepFacts(w)}<div class="dialog-actions"><span class="spacer"></span><button type="button" class="primary" data-close>Done</button></div>`;
+      return;
+    }
+    if (!t || !t.steps) { status.textContent = "This step task is gone."; body.innerHTML = ""; return; }
+    const goal = t.steps.goal, ss = stepSession(), mine = ss.taskId === t.id;
+    status.classList.remove("on");
+    if (mine) {
+      const n = ss.steps || 0, pct = Math.min(100, Math.floor(n / goal * 100));
+      count.innerHTML = `${esc(num(n))}<small>of ${esc(num(goal))} steps</small>`;
+      setBar(pct);
+      if (n >= goal) {
+        status.textContent = "🏁 Goal reached! Save it to hand it in.";
+        status.classList.add("on");
+        if (!u.cheered) { u.cheered = true; L.burstFrom(count, true); }
+      } else status.textContent = ss.waiting ? "Waiting for the step counter… take a few steps." : "Counting. It goes on with the screen off or the app closed, so you can put the phone away.";
+      if (!body.querySelector("#steps-save")) body.innerHTML = `<div class="dialog-actions"><button type="button" class="secondary" id="steps-cancel">Stop counting</button><span class="spacer"></span><button type="button" class="primary" id="steps-save">✓ Save the count</button></div>
+        <div class="button-row walk-stop-row"><button type="button" class="link-button" id="steps-read">🔊 Say the count</button></div>`;
+      $("#steps-save").textContent = n >= goal ? "🏁 Save and hand in" : "✓ Save the count";
+      return;
+    }
+    count.innerHTML = `${esc(num(goal))}<small>steps to go</small>`;
+    setBar(0);
+    const st = native ? ss.status || callNative("stepStatus") : "";
+    if (!native) { status.textContent = "Counting steps needs the Pup Tracker app on Android."; body.innerHTML = ""; return; }
+    if (st === "none") { status.textContent = "This phone has no step counter, so it can't count steps."; body.innerHTML = `<div class="dialog-actions"><span class="spacer"></span><button type="button" class="primary" data-close>OK</button></div>`; return; }
+    const other = ss.taskId ? relWhere((x) => x.tasks.some((k) => k.id === ss.taskId && !k.deleted)) : null;
+    const otherTitle = other ? (other.tasks.find((k) => k.id === ss.taskId) || {}).title : "";
+    status.textContent = otherTitle ? `You're counting steps for “${otherTitle}” now. Starting here stops that count.` : "Tap Start, then go about your day. The phone counts your steps from now until you save the count.";
+    body.innerHTML = `<p class="muted tiny">The phone's own step counter does the counting, with the screen off too, using almost no battery. ${C.walkCounts(t, { kind: "steps", steps: goal, goal, finished: true }) ? "Once you reach the goal, it counts by itself." : `${esc(memberName(C.proofReviewer(state, { by: state.deviceId })))} sees the count before it counts.`}</p>
+      <div class="dialog-actions"><button type="button" class="secondary" data-close>Not now</button><span class="spacer"></span><button type="button" class="primary" id="steps-start">👣 Start counting</button></div>`;
+  }
+
+  async function saveStepsNow(t) {
+    const ss = stepSession(true);
+    if (ss.taskId !== t.id) return;
+    const res = C.saveStepCount(state, t.id, { steps: ss.steps || 0, at: ss.startedAt || Date.now(), end: Date.now() }, {}, ctx());
+    if (!res.ok) { toast(res.errors[0].message); return; }
+    callNative("stepsClear");
+    stepSession(true);
+    save();
+    $("#steps-dialog").close();
+    openHandIn(t.id, res.walk.id);
+  }
+
+  $("#steps-dialog").addEventListener("click", async (e) => {
+    const b = e.target.closest("button");
+    if (!b || !stepsUi) return;
+    state = dialogRel("#steps-dialog");
+    const t = state.tasks.find((x) => x.id === stepsUi.taskId && !x.deleted);
+    if (!t) return;
+    switch (b.id) {
+      case "steps-start": {
+        if (state.settings.paused) { toast("Everything is paused right now."); return; }
+        const r = callNative("stepsStart", t.id);
+        if (r === "ask") {
+          if (!await ask("Allow step counting?", "Android asks next (\"Physical activity\"). The app only reads the phone's step count; nothing leaves your phone but the number you hand in.", "Continue")) return;
+          stepsAfterAllow = () => { if (stepsUi && $("#steps-dialog").open) $("#steps-start").click(); };
+          callNative("requestStepPermission");
+          return;
+        }
+        if (r !== "ok") { toast("This phone can't count steps."); return; }
+        stepSession(true);
+        toast("Counting your steps 👣");
+        renderSteps(); renderTasks();
+        break;
+      }
+      case "steps-save": {
+        const ss = stepSession(true);
+        if ((ss.steps || 0) < t.steps.goal && !await ask("Save the count now?", `${num(ss.steps || 0)} of ${num(t.steps.goal)} steps so far. Saving stops counting.`, "Save")) return;
+        saveStepsNow(t);
+        break;
+      }
+      case "steps-cancel":
+        if (!await ask("Stop counting?", "The steps counted so far are thrown away.", "Stop", { danger: true })) return;
+        callNative("stepsClear");
+        stepSession(true);
+        renderSteps(); renderTasks();
+        break;
+      case "steps-read": {
+        const ss = stepSession(true);
+        speakText(`${num(ss.steps || 0)} steps of ${num(t.steps.goal)}.`, "steps");
+        break;
+      }
+    }
+  });
+
+  // A pause stops counting (red check-in, or pausing in Settings), like a walk.
+  function stopStepsIfPaused() {
+    const ss = stepSession();
+    if (!ss.taskId) return;
+    const home = relWhere((x) => x.tasks.some((k) => k.id === ss.taskId && !k.deleted));
+    if (!home || home.settings.paused) { callNative("stepsClear"); stepSession(true); }
+  }
+
+  // --- reading aloud (2.20.0), with the phone's own voice
+
+  let speakingKey = null;
+  function speakText(text, key) {
+    if (!native) return;
+    if (speakingKey === key) { callNative("stopSpeaking"); speakingKey = null; markSpeaking(); return; }
+    speakingKey = key;
+    callNative("speak", String(text || ""));
+    markSpeaking();
+  }
+  function markSpeaking() { $$("[data-speak-key]").forEach((b) => b.classList.toggle("speaking", b.dataset.speakKey === speakingKey)); }
+
+  /** Today's open tasks (yours to do, not the ones you oversee), as words. */
+  function tasksToSay() {
+    const end = new Date(); end.setHours(23, 59, 59, 999);
+    const lines = [];
+    eachShown(() => {
+      for (const t of C.visibleTasks(state, Date.now()).open) {
+        if (t.routineId || C.taskSide(state, t, state.deviceId) === "theirs") continue;
+        const due = C.toMillis(t.due);
+        if (Number.isFinite(due) && due > end.getTime()) continue;
+        const when = Number.isFinite(due) ? (due < Date.now() ? "earlier" : `by ${fmtTime(t.due.slice(11, 16))}`) : "";
+        lines.push(`${t.title}${when ? `, ${when}` : ""}.${t.steps ? ` ${num(t.steps.goal)} steps.` : ""}${t.note ? ` ${t.note}` : ""}`);
+      }
+    });
+    if (!lines.length) return "Nothing left to do today. Good pup!";
+    return [`${lines.length === 1 ? "One task" : `${lines.length} tasks`} today.`].concat(lines).join("\n");
+  }
+
+  function routineToSay(st, routineId) {
+    const b = C.routineBoard(st, Date.now()).find((x) => x.routine.id === routineId);
+    if (!b) return "";
+    const r = b.routine, lines = [`${r.title}. By ${fmtTime(r.by)}.`];
+    if (!b.today || !b.steps.length) lines.push("Nothing today.");
+    else {
+      b.steps.forEach((t, i) => lines.push(`Step ${i + 1}: ${t.title}${b.folded.done.has(t.id) ? ", done" : ""}.`));
+      if (b.done === b.steps.length) lines.push("All done today!");
+    }
+    return lines.join("\n");
+  }
+
+  document.addEventListener("click", (e) => {
+    const sp = e.target.closest("[data-speak-routine],[data-speak-letter],#read-tasks");
+    if (!sp) return;
+    e.stopPropagation();
+    if (sp.id === "read-tasks") { speakText(tasksToSay(), "tasks"); return; }
+    if (sp.dataset.speakRoutine) {
+      const [rel, id] = [sp.dataset.rel || "", sp.dataset.speakRoutine];
+      const st = allRels().find((x) => relOf(x) === rel) || state;
+      speakText(routineToSay(st, id), "r:" + id);
+      return;
+    }
+    const lid = sp.dataset.speakLetter;
+    const st = relWhere((x) => (x.letters || []).some((l) => l.id === lid));
+    const l = st && st.letters.find((k) => k.id === lid);
+    if (l) speakText(`${l.title ? l.title + ".\n" : ""}${l.body}`, "l:" + lid);
+  }, true);
 
   // --- My routes (2.19.1): routes kept on this phone, to send to whoever sets tasks, or to make a task with
 
@@ -1720,15 +1976,21 @@
     const running = live.running ? `<div class="walk-running"><span class="rec-dot" aria-hidden="true"></span> ${live.mode === "record" ? "Recording a route" : `Walking: ${esc(live.title || "")}`} <button type="button" class="task-action accent" data-walk-back>Open</button></div>` : "";
     if (!list.length && !running) { box.innerHTML = ""; return; }
     box.innerHTML = `<div class="panel card walk-history"><div class="card-head"><h3>🚶 Walks</h3></div>${running}
-      ${list.slice(0, 12).map(({ w, st }) => withRel(st, () => `<button type="button" class="walk-row" data-walk-saved="${esc(w.id)}">
+      ${list.slice(0, 12).map(({ w, st }) => withRel(st, () => w.kind === "steps" ? `<button type="button" class="walk-row" data-walk-saved="${esc(w.id)}">
+        <span class="walk-mini steps-mini" aria-hidden="true">👣</span>
+        <span class="walk-row-text"><b>${esc(w.title)}</b><span class="muted tiny">${esc(memberName(w.by))} · ${esc(fmtWhen(w.at))}</span>
+          <span class="tiny">${esc(num(w.steps))} of ${esc(num(w.goal))} steps${w.finished ? " · 🏁" : ""}</span></span>
+      </button>` : `<button type="button" class="walk-row" data-walk-saved="${esc(w.id)}">
         <span class="walk-mini">${routeSvg((st.tasks.find((x) => x.id === w.taskId) || {}).route || null, { track: w.track, small: true })}</span>
         <span class="walk-row-text"><b>${esc(w.title)}</b><span class="muted tiny">${esc(memberName(w.by))} · ${esc(fmtWhen(w.at))}</span>
-          <span class="tiny">${esc(km(w.dist))} · ${esc(minutes(w.ms))} · ${w.pct}%${w.finished ? " · 🏁" : ""}${w.off ? ` · ↪️ ${w.off}×` : ""}${w.fast || w.mock ? " · ⚠️" : ""}${w.stop === "unsafe" ? " · 🛑" : ""}</span></span>
+          <span class="tiny">${esc(km(w.dist))} · ${esc(minutes(w.ms))} · ${w.pct}%${w.finished ? " · 🏁" : ""}${w.off ? ` · ↪️ ${w.off}×` : ""}${w.fast || w.mock || w.nostep ? " · ⚠️" : ""}${w.stop === "unsafe" ? " · 🛑" : ""}</span></span>
       </button>`)).join("")}
       <p class="muted tiny">A walk's exact path is only here if the walker chose to share it.</p></div>`;
   }
 
   document.addEventListener("click", (e) => {
+    const sb = e.target.closest("[data-steps]");
+    if (sb) { openSteps(sb.dataset.steps); return; }
     const ws = e.target.closest("[data-walk]");
     if (ws) { openWalk(ws.dataset.walk); return; }
     const wv = e.target.closest("[data-walk-view]");
@@ -1882,6 +2144,8 @@
     renderRoutines();
     let { open, done, missed } = mergedTasks();
     $("#add-task-open").hidden = !shownRels().some((st) => withRel(st, canManage));
+    $("#read-tasks").hidden = !native || headless;
+    $("#read-tasks").dataset.speakKey = "tasks";
     $("#oversee-section").hidden = true;
     let emptyText = "";
     if (multi()) {
@@ -2240,6 +2504,7 @@
     renderNavBadges();
     if ($("#chat-dialog").open) renderChat(false);
     ["#done-count", "#balance-chip", "#reward-balance"].forEach((x) => L.roll($(x)));
+    stopStepsIfPaused(); markSpeaking();
   }
 
   // ------------------------------------------------------------ tabs (WAI-ARIA tabs pattern)
@@ -2336,6 +2601,9 @@
     $("#task-proof-photos").value = String(task && task.proof ? task.proof.photos : 0);
     $("#task-proof-voice").checked = !!(task && task.proof && task.proof.voice);
     routeDraft = opts && opts.route !== undefined ? opts.route : task && task.route ? JSON.parse(JSON.stringify(task.route)) : null;
+    $("#steps-toggle").checked = !!(task && task.steps) && !routeDraft;
+    $("#steps-goal").value = String(task && task.steps ? task.steps.goal : 5000);
+    $("#steps-auto").value = task && task.steps && task.steps.auto ? "1" : "0";
     renderRouteField();
     taskProofHint();
     syncRepeatFields();
@@ -2381,9 +2649,12 @@
     // A walking route (2.19.0): kept, changed, or taken off (null) when editing.
     if (routeDraft) input.route = { ...routeDraft, corridor: Number($("#route-corridor").value) || 40, auto: Number($("#route-auto").value) || 0 };
     else if (editingTaskId) input.route = null;
+    // A step goal (2.20.0)
+    if ($("#steps-toggle").checked && !routeDraft) input.steps = { goal: Math.round(Number($("#steps-goal").value)), auto: $("#steps-auto").value === "1" };
+    else if (editingTaskId) input.steps = null;
     const res = editingTaskId ? C.updateTask(state, editingTaskId, input, ctx()) : C.addTask(state, input, ctx());
     if (!res.ok) {
-      showErrors(res.errors, { title: ["#task-title", "#err-title"], due: ["#task-due", "#err-due"], until: ["#task-until", "#err-until"], repeat: ["#task-repeat", "#err-until"], notBefore: ["#task-not-before", "#err-not-before"], route: ["#route-record", "#err-route"], _: ["#task-title", "#err-title"] });
+      showErrors(res.errors, { title: ["#task-title", "#err-title"], due: ["#task-due", "#err-due"], until: ["#task-until", "#err-until"], repeat: ["#task-repeat", "#err-until"], notBefore: ["#task-not-before", "#err-not-before"], route: ["#route-record", "#err-route"], steps: ["#steps-goal", "#err-steps"], _: ["#task-title", "#err-title"] });
       return;
     }
     if (!editingTaskId && taskFromRequestId) { C.answerRequest(state, taskFromRequestId, true, {}, ctx()); }
@@ -2506,10 +2777,11 @@
     if (home) state = home;
     const t = state.tasks.find((x) => x.id === taskId && !x.deleted);
     if (!t || !C.needsProof(t)) return;
-    // A route task is handed in with a walk: the one just walked, or the latest one not handed in yet.
-    if (t.route) {
+    // A route task is handed in with a walk: the one just walked, or the latest one not handed in yet. A step goal
+    // (2.20.0) the same way, with its count.
+    if (t.route || t.steps) {
       const w = walkId ? C.walkById(state, walkId) : unusedWalk(t);
-      if (!w) { openWalk(taskId); return; }
+      if (!w) { if (t.steps) openSteps(taskId); else openWalk(taskId); return; }
       walkId = w.id;
     }
     if (!C.canHandIn(state, t, state.deviceId)) { toast(`Only ${personName(t.assignee || R().pup)} hands this in.`); return; }
@@ -2520,8 +2792,8 @@
     draft.walkId = walkId || "";
     $("#handin-title").textContent = t.title;
     // A walk that's enough by the task's rule (and nothing else to hand in) counts as soon as it's handed in.
-    const byItself = !!(t.route && walkId && C.walkCounts(t, C.walkById(state, walkId)));
-    $("#handin-needs").textContent = `To hand in: ${[t.route ? "your walk" : "", C.proofLabel(t.proof)].filter(Boolean).join(" + ")}.` + (R().mode === "solo" || byItself ? " Handing it in completes the task." : ` ${memberName(C.proofReviewer(state, { by: state.deviceId }))} checks it, then it counts.`);
+    const byItself = !!((t.route || t.steps) && walkId && C.walkCounts(t, C.walkById(state, walkId)));
+    $("#handin-needs").textContent = `To hand in: ${[t.route ? "your walk" : t.steps ? "your step count" : "", C.proofLabel(t.proof)].filter(Boolean).join(" + ")}.` + (R().mode === "solo" || byItself ? " Handing it in completes the task." : ` ${memberName(C.proofReviewer(state, { by: state.deviceId }))} checks it, then it counts.`);
     const last = C.latestSubmission(state, taskId);
     const back = last && last.status === "returned";
     $("#handin-returned").hidden = !back;
@@ -2540,8 +2812,9 @@
     if (!t) return;
     const need = t.proof || { photos: 0, voice: false };
     const w = draft.walkId ? C.walkById(state, draft.walkId) : null;
-    $("#handin-walk-block").hidden = !t.route;
-    $("#handin-walk").innerHTML = w ? `<div class="walk-mini wide">${routeSvg(t.route, { track: w.track, small: true })}</div>${walkFacts(w, t.route)}` : "";
+    $("#handin-walk-block").hidden = !t.route && !t.steps;
+    $("#handin-walk-head").textContent = t.steps ? "Your steps" : "Your walk";
+    $("#handin-walk").innerHTML = !w ? "" : t.steps ? stepFacts(w) : `<div class="walk-mini wide">${routeSvg(t.route, { track: w.track, small: true })}</div>${walkFacts(w, t.route)}`;
     $("#handin-nonative").hidden = !!native || (!need.photos && !need.voice);
     $("#handin-photo-block").hidden = !need.photos;
     $("#handin-photo-count").textContent = `${draft.photos.length} of ${need.photos}${need.photos < C.LIMITS.proofPhotosMax ? ` (up to ${C.LIMITS.proofPhotosMax})` : ""}`;
@@ -2559,7 +2832,7 @@
     } else {
       box.innerHTML = native ? `<div class="button-row"><button type="button" class="secondary" id="rec-start">🎙️ Record</button></div><p class="muted tiny">Up to 3 minutes. Only kept on your phones.</p>` : "";
     }
-    const ready = draft.photos.length >= need.photos && (!need.voice || !!draft.audio) && !recording && (!t.route || !!w);
+    const ready = draft.photos.length >= need.photos && (!need.voice || !!draft.audio) && !recording && ((!t.route && !t.steps) || !!w);
     $("#handin-submit").disabled = !ready;
   }
 
@@ -2665,8 +2938,8 @@
     $("#review-note").hidden = !x.note;
     $("#review-note").textContent = x.note ? `“${x.note}”` : "";
     const rw = x.walkId ? C.walkById(state, x.walkId) : null;
-    $("#review-walk").innerHTML = x.walkId ? (rw ? `<div class="walk-review"><div class="walk-mini wide">${routeSvg(t && t.route, { track: rw.track, small: !rw.track })}</div>${walkFacts(rw, t && t.route)}
-      ${rw.track ? "" : `<p class="muted tiny">${esc(memberName(x.by))} shared the summary, not the exact path.</p>`}</div>` : `<p class="muted">🚶 The walk hasn't arrived yet.</p>`) : "";
+    $("#review-walk").innerHTML = x.walkId ? (rw && rw.kind === "steps" ? `<div class="walk-review">${stepFacts(rw)}</div>` : rw ? `<div class="walk-review"><div class="walk-mini wide">${routeSvg(t && t.route, { track: rw.track, small: !rw.track })}</div>${walkFacts(rw, t && t.route)}
+      ${rw.track ? "" : `<p class="muted tiny">${esc(memberName(x.by))} shared the summary, not the exact path.</p>`}</div>` : `<p class="muted">${t && t.steps ? "👣 The step count" : "🚶 The walk"} hasn't arrived yet.</p>`) : "";
     const missing = [];
     $("#review-photos").innerHTML = x.photos.map((id, i) => {
       const url = mediaUrl(id);
@@ -5442,6 +5715,7 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
         <div class="routine-name"><strong>${esc(r.title)}</strong>
           <div class="task-meta">${relChip()}By ${esc(fmtTime(r.by))} · ${esc(daysLabel(r.days))}${b.today && b.steps.length ? ` · ${allDone ? "✨ " : ""}${b.done}/${b.steps.length} today` : ""}</div></div>
         <span class="routine-tools"><span class="streak-chip${st.current ? "" : " cold"}" title="Best: ${st.best} days" aria-label="${st.current} days in a row, best ${st.best}"><span class="flame" aria-hidden="true">🔥</span> ${st.current}</span>
+        ${native && !headless ? `<button type="button" class="task-action speak-btn" data-speak-routine="${esc(r.id)}" data-rel="${esc(relOf(state))}" data-speak-key="r:${esc(r.id)}" aria-label="Read ${esc(r.title)} aloud" title="Read aloud">🔊</button>` : ""}
         ${canManage() ? `<button class="task-action" data-edit-routine="${esc(r.id)}" aria-label="Edit ${esc(r.title)}">Edit</button>` : ""}
         <button type="button" class="routine-fold" data-fold-routine="${esc(foldKey)}" aria-expanded="${folded ? "false" : "true"}" aria-label="${folded ? "Show" : "Hide"} the steps of ${esc(r.title)}"></button></span>
       </div>
@@ -5656,6 +5930,7 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
       if (l.openedAt) {
         body = `<p class="letter-body">${esc(l.body)}</p>`;
         meta = `${from} · opened ${esc(fmtWhen(l.openedAt))}`;
+        if (native) buttons.push(`<button type="button" class="task-action speak-btn" data-speak-letter="${esc(l.id)}" data-speak-key="l:${esc(l.id)}" aria-label="Read this letter aloud" title="Read aloud">🔊</button>`);
         buttons.push(`<button class="task-action delete" data-delete-letter="${esc(l.id)}" aria-label="Remove this letter">×</button>`);
       } else if (ready) {
         meta = `${from} · ready to open`;
@@ -6202,6 +6477,19 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
         break;
       case "locationPermission":
         onLocationPermission(String(data.state || "none"));
+        break;
+      case "stepPermission": {
+        const then = stepsAfterAllow;
+        stepsAfterAllow = null;
+        if (data.status === "ok") { if (then) then(); else toast("Steps are counted on walks now 👣"); }
+        else toast("Steps aren't counted. You can allow \"Physical activity\" in Android's app settings.");
+        if ($("#walk-dialog").open) withRel(dialogRel("#walk-dialog"), () => { if (walkUi && walkUi.phase === "ready") { $("#walk-body").innerHTML = ""; renderWalk(); } });
+        if ($("#steps-dialog").open) withRel(dialogRel("#steps-dialog"), renderSteps);
+        break;
+      }
+      case "speech":
+        if (data.state === "done" || data.state === "error") { speakingKey = null; markSpeaking(); }
+        if (data.state === "error") toast("This phone has no voice for reading aloud. You can add one in Android's text-to-speech settings.");
         break;
       case "resume":
         checkClock();

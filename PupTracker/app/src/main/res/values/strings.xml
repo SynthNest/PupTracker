@@ -96,4 +96,6 @@
     <string name="widget_checkin">Check-in</string>
     <string name="widget_checkin_description">Check in green, yellow or red with one tap.</string>
     <string name="widget_pick_title">Who should the paw click?</string>
+    <string name="walk_say_off">Off the route. It\'s about %1$d metres to the %2$s.</string>
+    <string name="walk_say_back">Back on the route.</string>
 </resources>
