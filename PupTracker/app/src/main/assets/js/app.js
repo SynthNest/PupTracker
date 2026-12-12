@@ -1102,8 +1102,9 @@
         ${notes.length ? `<div class="task-notes">${notes.join("")}</div>` : ""}
       </div>
       <span class="points">+${t.points} pts</span>
-      ${(canManage() && !step) || proofActions ? `<div class="task-actions">
+      ${(canManage() && !done && !headless) || (canManage() && !step) || proofActions ? `<div class="task-actions">
         ${proofActions}
+        ${canManage() && !done && !headless ? `<button class="task-action" data-task-pause="${esc(t.id)}" aria-label="Pause ${esc(t.title)} for a while" title="Pause for a while">⏸️</button>` : ""}
         ${canManage() && !step ? `${done || C.editLock(state, t, Date.now()) ? "" : `<button class="task-action" data-edit="${esc(t.id)}" aria-label="Edit ${esc(t.title)}">Edit</button>`}
         <button class="task-action delete" data-delete="${esc(t.id)}" aria-label="Delete ${esc(t.title)}">×</button>` : ""}
       </div>` : ""}
@@ -1656,6 +1657,52 @@
     if (w.kind === "steps") { openStepsSaved(w); return; }
     openWalkDialog({ phase: "saved", mode: "walk", taskId: w.taskId, walk: w });
   }
+
+  // --- pausing a task or routine step directly (2.20.2): whoever sets the tasks
+
+  let pausingId = null;
+  function openPause(taskId) {
+    const home = relWhere((st) => st.tasks.some((x) => x.id === taskId && !x.deleted));
+    if (!home) return;
+    state = home;
+    const t = C.openCopyOf(state, taskId);
+    if (!t) { toast("That task is already done or gone."); return; }
+    pausingId = t.id;
+    const day = (n) => C.dateKey(new Date(Date.now() + n * 86400000));
+    $("#pause-title").textContent = `Pause “${t.title}”`;
+    $("#pause-hint").textContent = t.routineId
+      ? "This step isn't set out until the day it's back; the rest of the routine and its streak go on without it."
+      : "It moves to the day it's back and can't be ticked off before then. Nothing is missed or costs anything meanwhile.";
+    $("#pause-until").min = day(1); $("#pause-until").max = day(C.TASK_PAUSE_MAX_DAYS); $("#pause-until").value = day(3);
+    $("#err-pause").textContent = "";
+    const d = $("#pause-dialog");
+    d.dataset.rel = relOf(state);
+    openDialog(d);
+  }
+  $("#pause-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    state = dialogRel("#pause-dialog");
+    const until = $("#pause-until").value;
+    const res = C.pauseTask(state, pausingId, until, ctx());
+    if (!res.ok) { $("#err-pause").textContent = res.errors[0].message; return; }
+    $("#pause-dialog").close();
+    const peer = state.partner && state.partner.deviceId; save(); renderAll(); if (peer) syncSoon([peer]);
+    toast(`Paused until ${fmtUseBy(C.toMillis(until + "T12:00"))} ⏸️`);
+  });
+  document.addEventListener("click", async (e) => {
+    const pb = e.target.closest("[data-task-pause]");
+    if (pb) { openPause(pb.dataset.taskPause); return; }
+    const rb = e.target.closest("[data-step-resume]");
+    if (!rb) return;
+    const [rid, sid] = rb.dataset.stepResume.split(":");
+    const home = relWhere((st) => (st.routines || []).some((x) => x.id === rid && !x.deleted));
+    if (!home) return;
+    state = home;
+    const res = C.pauseRoutineStep(state, rid, sid, "", ctx());
+    if (!res.ok) { toast(res.errors[0].message); return; }
+    const peer = state.partner && state.partner.deviceId; save(); renderAll(); if (peer) syncSoon([peer]);
+    toast("It's back ▶️");
+  });
 
   // --- step goals (2.20.0): counted by the phone's own step counter
 
@@ -3919,10 +3966,10 @@
     const opt = $("#request-task").selectedOptions[0];
     const about = k === "task" && !!$("#request-task").value, step = !!(opt && opt.dataset.step);
     $("#request-change-row").hidden = !about;
-    // Routine steps change with their routine: only "change it" (2.18.6).
-    for (const o of $("#request-change").options) o.disabled = step && o.value !== "change";
-    if (step) $("#request-change").value = "change";
+    // A routine step can be paused or taken off as well (2.20.2): the change is made to its routine.
+    for (const o of $("#request-change").options) o.disabled = false;
     const change = $("#request-change").value;
+    $("#request-step-hint").hidden = !about || !step;
     $("#request-until-row").hidden = !about || change !== "pause";
     $("#request-text-label").textContent = k === "route" ? "Anything to add? (optional)" : about ? (change === "change" ? "What should change?" : "Why? (optional)")
       : k === "reward" ? "Message (optional)" : k === "attention" ? "What would you like? (optional)" : k === "task" ? "Which task or change?" : "What would you like to do?";
@@ -3964,8 +4011,9 @@
       // About one task (2.18.6): approving does what it asks.
       const t = C.openCopyOf(state, q.taskId) || state.tasks.find((x) => x.id === q.taskId);
       const title = t ? t.title : "this task";
-      if (q.change === "remove" && !await ask(`Take “${title}” off for good?`, "It's removed for both of you. Points already earned stay.", "Take it off")) return;
-      if (q.change === "pause" && !await ask(`Pause “${title}” until ${fmtUseBy(C.toMillis(q.until + "T12:00"))}?`, "It comes back that day, and can't be ticked off before then.", "Pause it")) return;
+      const step = !!(t && t.routineId);
+      if (q.change === "remove" && !await ask(`Take “${title}” off for good?`, step ? "It's taken out of its routine for both of you. Points already earned stay." : "It's removed for both of you. Points already earned stay.", "Take it off")) return;
+      if (q.change === "pause" && !await ask(`Pause “${title}” until ${fmtUseBy(C.toMillis(q.until + "T12:00"))}?`, step ? "The routine goes on without this step until then, and its streak isn't affected. It comes back by itself that day." : "It comes back that day, and can't be ticked off before then.", "Pause it")) return;
       const res = C.answerRequest(state, q.id, true, {}, ctx());
       if (!res.ok) { await ask("Couldn't do that", res.errors[0].message, "OK", { alertOnly: true }); return; }
       save(); renderAll();
@@ -5733,6 +5781,7 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
         <button type="button" class="routine-fold" data-fold-routine="${esc(foldKey)}" aria-expanded="${folded ? "false" : "true"}" aria-label="${folded ? "Show" : "Hide"} the steps of ${esc(r.title)}"></button></span>
       </div>
       ${folded ? "" : body}
+      ${folded || !b.paused.length ? "" : `<div class="routine-paused">${b.paused.map((x) => `<p class="muted tiny">⏸️ <b>${esc(x.title)}</b> is paused until ${esc(fmtUseBy(C.toMillis(x.pausedUntil + "T12:00")))}.${canManage() ? ` <button type="button" class="link-button" data-step-resume="${esc(r.id)}:${esc(x.id)}">Bring it back now</button>` : ""}</p>`).join("")}</div>`}
       ${folded ? "" : allDone ? `<p class="routine-done">✨ All done today${st.current > 1 ? `: ${st.current} days in a row` : ""}!</p>` : ""}
       ${bonus && !folded ? `<p class="muted tiny">${esc(bonus)}</p>` : ""}
     </article>`);

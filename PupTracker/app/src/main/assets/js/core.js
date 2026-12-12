@@ -1629,7 +1629,13 @@
       if (strict && st.proof !== undefined && st.proof !== null && (!isObj(st.proof) || !Number.isInteger(st.proof.photos) || st.proof.photos < 0 || st.proof.photos > LIMITS.proofPhotosMax || typeof st.proof.voice !== "boolean")) {
         errors.push({ field: "steps", message: "Proof settings are not valid." });
       }
-      steps.push({ id, title: t, points, proof: normalizeProof(st.proof) });
+      // Paused until a day (2.20.2): the step isn't set out before then; the routine and its streak go on without it.
+      let pausedUntil = "";
+      if (st.pausedUntil !== undefined && st.pausedUntil !== "") {
+        if (typeof st.pausedUntil === "string" && parseDateKey(st.pausedUntil)) pausedUntil = st.pausedUntil;
+        else if (strict) errors.push({ field: "steps", message: "Invalid pause date." });
+      }
+      steps.push({ id, title: t, points, proof: normalizeProof(st.proof), ...(pausedUntil ? { pausedUntil } : {}) });
     });
     if (strict && typeof i.active !== "boolean") errors.push({ field: "active", message: "must be true/false" });
     // The day it starts (2.16.0), only when given: a routine's start is kept on the record itself.
@@ -1651,6 +1657,12 @@
       if (state.routines.filter((x) => !x.deleted).length >= LIMITS.routines) return { ok: false, errors: [{ field: "title", message: "Too many routines." }] };
       r = { id: newId("rt"), start: dateKey(new Date(ctx.now)), createdAt: ctx.now, createdBy: ctx.by, deleted: false };
       state.routines.push(r);
+    }
+    // A step's pause (2.20.2) stays when the routine is edited, unless the edit says otherwise.
+    const rawById = new Map(((input && input.steps) || []).filter(isObj).map((x) => [x.id, x]));
+    for (const st of v.value.steps) {
+      const raw = rawById.get(st.id), old = (r.steps || []).find((o) => o.id === st.id);
+      if ((!raw || !("pausedUntil" in raw)) && old && old.pausedUntil) st.pausedUntil = old.pausedUntil;
     }
     Object.assign(r, v.value, { updatedAt: Math.max(ctx.now, (r.updatedAt || 0) + 1), updatedBy: ctx.by });
     const start = routineStartFrom(input && input.start, r.start, ctx.now);
@@ -1709,7 +1721,10 @@
     let changed = false;
     for (const r of routines) {
       const want = new Map();
-      for (const key of keys) if (routineScheduled(r, key)) for (const step of r.steps) want.set(routineTaskId(r, key, step), { key, step });
+      for (const key of keys) if (routineScheduled(r, key)) for (const step of r.steps) {
+        if (step.pausedUntil && key < step.pausedUntil) continue; // paused (2.20.2)
+        want.set(routineTaskId(r, key, step), { key, step });
+      }
       for (const [id, w] of want) {
         const due = `${w.key}T${r.by}`;
         const fields = { title: w.step.title, due, points: w.step.points, note: `${r.emoji} ${r.title}`, proof: w.step.proof ? { ...w.step.proof } : null };
@@ -1855,7 +1870,8 @@
         const n = new Date(now), upTo = later ? 380 : 7;
         for (let i = 1; i <= upTo && !startsOn; i++) { const k = dateKey(new Date(n.getFullYear(), n.getMonth(), n.getDate() + i)); if (routineScheduled(r, k)) startsOn = k; }
       }
-      return { routine: r, today, later, startsOn, steps, done: steps.filter((t) => folded.done.has(t.id)).length, streak: routineStreak(state, r, now), folded };
+      const paused = r.steps.filter((x) => x.pausedUntil && x.pausedUntil > todayKey);
+      return { routine: r, today, later, startsOn, steps, paused, done: steps.filter((t) => folded.done.has(t.id)).length, streak: routineStreak(state, r, now), folded };
     }).sort((a, b) => a.routine.by.localeCompare(b.routine.by) || a.routine.createdAt - b.routine.createdAt);
   }
   /** The step id a routine task was made from (the last part of its id). */
@@ -3970,14 +3986,10 @@
       const t = openCopyOf(state, i.taskId, folded);
       if (!t) return no("taskId", "That task is already done or gone.");
       if (!TASK_CHANGES.includes(i.change)) return no("change", "Choose what should happen to it.");
-      if (t.routineId && i.change !== "change") return no("change", "Routine steps change with their routine: ask to change it.");
       let until = "";
-      if (i.change === "pause") {
-        const today = dateKey(new Date(ctx.now)), last = dateKey(new Date(ctx.now + TASK_PAUSE_MAX_DAYS * 86400000));
-        if (typeof i.until !== "string" || !parseDateKey(i.until)) return no("until", "Choose the day it should come back.");
-        if (i.until <= today) return no("until", "Choose a day after today.");
-        if (i.until > last) return no("until", `Pause it for at most ${TASK_PAUSE_MAX_DAYS} days.`);
-        if (t.repeat && t.repeat.until && i.until > t.repeat.until) return no("until", "That's after this task stops repeating. Ask to take it off instead.");
+      if (i.change === "pause") { // a routine step can be paused too (2.20.2)
+        const why = pauseUntilError(t, i.until, ctx.now);
+        if (why) return no("until", why);
         until = i.until;
       }
       if (i.change === "change" && !text) return no("text", "Say what should change.");
@@ -4022,6 +4034,27 @@
    */
   function applyTaskChange(state, q, ctx) {
     if (!canManage(state, ctx.by)) return "Only the one who sets the tasks can do that.";
+    // A routine step (2.20.2): the change is made to the routine, so every day's copy follows.
+    const asked = state.tasks.find((x) => x.id === q.taskId);
+    if (asked && asked.routineId) {
+      const r = findRoutine(state, asked.routineId), stepId = t2s(asked);
+      const step = r && r.steps.find((x) => x.id === stepId);
+      if (!step) return "";
+      if (q.change === "remove") {
+        if (r.steps.length === 1) return `It's the only step of “${r.title}”. Delete the routine instead.`;
+        r.steps = r.steps.filter((x) => x.id !== stepId);
+        r.updatedAt = Math.max(ctx.now, r.updatedAt + 1); r.updatedBy = ctx.by;
+        addActivity(state, { at: ctx.now, by: ctx.by, type: "routine-edited", ref: r.id, text: `${r.title}: ${step.title} taken off` });
+        syncRoutineTasks(state, ctx);
+        return "";
+      }
+      if (q.change === "pause") {
+        if (!(toMillis(`${q.until}T00:00`) > ctx.now)) return ""; // the pause would already be over
+        const res = pauseRoutineStep(state, r.id, stepId, q.until, ctx);
+        return res.ok ? "" : res.errors[0].message;
+      }
+      return "";
+    }
     const folded = foldLedger(state.ledger);
     const t = openCopyOf(state, q.taskId, folded);
     if (q.change === "remove") {
@@ -4034,17 +4067,70 @@
     if (!t) return "That task is already done or gone.";
     const from = toMillis(`${q.until}T00:00`);
     if (!Number.isFinite(from) || from <= ctx.now) return ""; // the pause would already be over
+    moveTaskTo(state, t, q.until, ctx);
+    return "";
+  }
+
+  /** Why a task can't be paused until `until` (a YYYY-MM-DD day it comes back), or "". */
+  function pauseUntilError(t, until, now) {
+    const today = dateKey(new Date(now)), last = dateKey(new Date(now + TASK_PAUSE_MAX_DAYS * 86400000));
+    if (typeof until !== "string" || !parseDateKey(until)) return "Choose the day it should come back.";
+    if (until <= today) return "Choose a day after today.";
+    if (until > last) return `Pause it for at most ${TASK_PAUSE_MAX_DAYS} days.`;
+    if (t && !t.routineId && t.repeat && t.repeat.until && until > t.repeat.until) return "That's after this task stops repeating. Take it off instead.";
+    return "";
+  }
+
+  /**
+   * Pause a task until a day (2.20.2), by whoever sets the tasks, without being asked: the same as approving a pause
+   * request. A routine step pauses in its routine (pauseRoutineStep).
+   */
+  function pauseTask(state, taskId, until, ctx) {
+    const no = (message) => ({ ok: false, errors: [{ field: "until", message }] });
+    if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
+    const t = openCopyOf(state, taskId);
+    if (!t) return no("That task is already done or gone.");
+    const why = pauseUntilError(t, until, ctx.now);
+    if (why) return no(why);
+    if (t.routineId) return pauseRoutineStep(state, t.routineId, t2s(t), until, ctx);
+    moveTaskTo(state, t, until, ctx);
+    return { ok: true, task: t };
+  }
+
+  /**
+   * Pause one step of a routine until a day (2.20.2): it isn't set out before then (today's copy goes away unless
+   * something happened to it), the rest of the routine and its streak go on. until "" brings it back now.
+   */
+  function pauseRoutineStep(state, routineId, stepId, until, ctx) {
+    const no = (message) => ({ ok: false, errors: [{ field: "until", message }] });
+    if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
+    const r = findRoutine(state, routineId);
+    const step = r && r.steps.find((x) => x.id === stepId);
+    if (!step) return no("That step is gone.");
+    if (until) {
+      const why = pauseUntilError(null, until, ctx.now);
+      if (why) return no(why);
+      step.pausedUntil = until;
+    } else delete step.pausedUntil;
+    r.updatedAt = Math.max(ctx.now, r.updatedAt + 1); r.updatedBy = ctx.by;
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "routine-edited", ref: r.id, text: until ? `${r.title}: ${step.title} paused until ${shortDate(until)}` : `${r.title}: ${step.title} back` });
+    syncRoutineTasks(state, ctx);
+    return { ok: true, routine: r };
+  }
+
+  /** Move a task to the day it comes back and lock it until then (a repeating one's next copy on or after that day). */
+  function moveTaskTo(state, t, until, ctx) {
+    const from = toMillis(`${until}T00:00`);
     const time = (t.due || "").slice(11, 16) || "09:00";
     let due = t.due;
     if (!(toMillis(t.due) >= from)) {
-      due = t.repeat && t.repeat.freq !== "none" ? (nextDue(t, from - 1) || `${q.until}T${time}`) : `${q.until}T${time}`;
+      due = t.repeat && t.repeat.freq !== "none" ? (nextDue(t, from - 1) || `${until}T${time}`) : `${until}T${time}`;
     }
-    const nb = `${q.until}T00:00`;
+    const nb = `${until}T00:00`;
     t.due = due;
     if (!t.notBefore || toMillis(t.notBefore) < from) t.notBefore = nb;
     t.dueSetAt = ctx.now; t.updatedAt = nextStamp(t.updatedAt, ctx.now); t.updatedBy = ctx.by;
-    addActivity(state, { at: ctx.now, by: ctx.by, type: "task-edited", ref: t.id, text: `${t.title}: paused until ${shortDate(q.until)}` });
-    return "";
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "task-edited", ref: t.id, text: `${t.title}: paused until ${shortDate(until)}` });
   }
 
   /** The person asked approves or declines. Approving a reward request spends the pup's points. */
@@ -5072,7 +5158,7 @@
     PROOF_KEEP_MS, needsProof, normalizeProof, proofLabel, proofReviewer, canReviewProof, latestSubmission, pendingSubmission, handedInOnTime,
     canHandIn, canSkipProof, submitProof, reviewProof, withdrawProof, proofToReview, proofKeepIds, proofMediaIds, settleHandIns,
     COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,
-    canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel, pendingTaskRequest, openCopyOf, TASK_CHANGES,
+    canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel, pendingTaskRequest, openCopyOf, TASK_CHANGES, pauseTask, pauseRoutineStep, TASK_PAUSE_MAX_DAYS,
     ROUTE_CORRIDORS, WALK, makeRoute, normalizeRoute, parseGpx, analyzeWalk, cleanFixes, trackLength, walkCounts, saveWalk, walkById, geoDist, projector, simplifyPath, fitPath, compass, toE5, cleanSavedRoutes, routeRequestText, STEPS, normalizeStepGoal, saveStepCount, walkSteps,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
     defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, seriesOpensAt, routineStartFrom, alignToRepeat, dueSetAt, setOutLate,

@@ -680,6 +680,18 @@
     <div id="walk-body"></div>
   </dialog>
 
+  <!-- Pausing a task or routine step directly (2.20.2) -->
+  <dialog id="pause-dialog" aria-labelledby="pause-title">
+    <form method="dialog" id="pause-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">PAUSE</p><h2 id="pause-title">Pause</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <p class="muted" id="pause-hint"></p>
+      <label for="pause-until">Back on</label>
+      <input type="date" id="pause-until" aria-describedby="err-pause">
+      <p class="field-error" id="err-pause" role="alert"></p>
+      <div class="dialog-actions"><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="pause-save">⏸️ Pause</button></div>
+    </form>
+  </dialog>
+
   <!-- Counting steps for a step-goal task (2.20.0) -->
   <dialog id="steps-dialog" class="walk-dialog" aria-labelledby="steps-title">
     <div class="dialog-head"><div><p class="eyebrow">STEP GOAL</p><h2 id="steps-title">Steps</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
@@ -867,6 +879,7 @@
             <label for="request-until">Back on</label>
             <input type="date" id="request-until">
           </div>
+          <p class="muted tiny" id="request-step-hint" hidden>This is a routine step: a pause or a change is made to the routine, so every day's copy follows. The rest of the routine and its streak go on.</p>
         </div>
       </div>
       <label for="request-text" id="request-text-label">Your request</label>

@@ -3273,3 +3273,28 @@ when every shown relationship is one where you're the pup. Due later than today 
 **Verified** in the browser pane with a scratch copy of the assets and a pretend AndroidBridge recording `speak`:
 made-up owner Alex / pup Nox (2 tasks today, 1 tomorrow): owner view read "Nox has 2 tasks left today…", the pup's
 view "You have 2 tasks today…", tomorrow's left out. Node 152, JVM 185.
+
+## 94. v2.20.2 Pausing routine steps, and pausing directly (2026-12-12)
+**Asked:** the pup couldn't ask to pause a routine step (only "Change it" was allowed since 2.18.6), and whoever sets
+the tasks should be able to pause a task or routine step themselves.
+**Rules (core.js):** a routine step may carry `pausedUntil` (YYYY-MM-DD; validated in `validateRoutineInput`, strict
+for synced records); `syncRoutineTasks` doesn't set a step out on days before it (today's unsettled copy is deleted);
+`routineBoard` lists `paused` steps; the streak counts the steps that exist that day, so it goes on. `saveRoutine`
+keeps a step's pause when the routine form doesn't mention it. `pauseRoutineStep(state, routineId, stepId, until)`
+("" = bring back now), `pauseTask(state, taskId, until)` (canManage; a step goes to pauseRoutineStep, a task is moved
+with the shared `moveTaskTo`, exactly as approving a pause request), `pauseUntilError` (after today, ≤ 90 days, before
+a repeating task's end). Requests: steps may ask "pause" and "remove"; approving acts on the routine (remove refuses the
+only step). An older partner app drops `pausedUntil` from its copy but can't undo it (Node script against 2.20.1:
+the owner keeps the pause over several syncs and the old phone's copy of the paused step goes away).
+**UI:** request dialog enables every option for steps with a hint; owner's ⏸️ on open tasks and steps → `#pause-dialog`
+(Back on, min tomorrow, max 90 days); routine card lists paused steps with **Bring it back now** for whoever sets tasks;
+approve messages for steps say the routine goes on without it.
+**Tests:** 2 new core tests (step pause by request, streak kept, back by itself, kept through an edit, resume, direct
+pause rules, take a step off, the only step, backup, a broken date refused; direct task pause), the 2.18.6 test now
+expects a step pause request to work. Node 154.
+**Verified** in the browser pane (scratch copy with a pretend bridge, made-up owner Alex / pup Nox, routine Meds,
+Teeth, Shower, synced with the app's own rules between the two): the pup's 🙋 on Shower offered all three options and
+sent "⏸️ Pause “Shower” until Dec 15: …"; the owner's **Pause it** removed today's Shower, showed the paused line;
+⏸️ on a task refused today and moved it to the 17th ("Opens Thu"); ⏸️ on Meds paused the step; Bring it back now
+returned Shower; the pup's view showed the pause without any ⏸️ or Bring back buttons.
+**Not verified:** on the emulators (they're paired as equals) or real phones.
