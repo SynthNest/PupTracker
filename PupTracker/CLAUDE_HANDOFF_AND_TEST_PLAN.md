@@ -3264,3 +3264,12 @@ media). Build: Node 152, JVM 185, lint 0 errors / 25 warnings (1 new: a plurals 
 **Not verified:** a real step chip (Samsung counts are batched and can lag a few seconds; shaking a phone also counts,
 which the form says), a real voice outdoors with the screen off, the phone-restart path of a running count (JVM test
 only), Samsung's TTS engine.
+
+## 93. v2.20.1 🔊 Read today also reads the tasks you oversee (2026-12-11)
+**Reported:** on the pup's page (owner view, "Nox's tasks" with 2 open tasks) 🔊 said "Nothing left to do today. Good
+pup." `tasksToSay` skipped every task whose side is "theirs". Now it reads like the list: your own and shared tasks
+("You have 2 tasks today."), then each overseen person ("Nox has 2 tasks left today." + the tasks); "Good pup!" only
+when every shown relationship is one where you're the pup. Due later than today and routine steps still skipped.
+**Verified** in the browser pane with a scratch copy of the assets and a pretend AndroidBridge recording `speak`:
+made-up owner Alex / pup Nox (2 tasks today, 1 tomorrow): owner view read "Nox has 2 tasks left today…", the pup's
+view "You have 2 tasks today…", tomorrow's left out. Node 152, JVM 185.

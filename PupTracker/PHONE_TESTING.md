@@ -381,6 +381,8 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       the route." when you're back (with the screen off too).
 - [ ] 🔊 next to Add task reads today's tasks; 🔊 on a routine reads its steps; 🔊 on an opened letter reads it. Tap
       again to stop; leaving the app stops it.
+- [ ] (2.20.1) As the owner on your pup's page, 🔊 reads "Nox has 2 tasks left today" and their tasks; on "Everyone"
+      it reads yours first, then each person you oversee.
 - [ ] A partner still on 2.19.1 sees a step task as a plain task; ticking it there earns nothing on the owner's phone.
 
 ## 4zy. Routes a pup makes and sends (2.19.1, both phones need it)

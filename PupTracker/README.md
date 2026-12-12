@@ -254,7 +254,8 @@ server and no third-party service**.
   phone counts from then on, even with the app closed, and the task shows "👣 Counting: 1,234". **Save the count**
   hands it in (with a message, like proof). Pausing or a red check-in stops a count. The owner's phone only accepts a
   completion backed by a count that reaches the goal. A task is a walking route or a step goal, not both.
-- **Read aloud (2.20.0):** 🔊 next to Add task reads today's open tasks; 🔊 on a routine reads its steps (and which are
+- **Read aloud (2.20.0):** 🔊 next to Add task reads today's open tasks as the list shows them (yours, then each
+  person you oversee by name, 2.20.1); 🔊 on a routine reads its steps (and which are
   done); 🔊 on an opened sealed letter reads it. Tap again to stop. It uses the phone's own text-to-speech voice
   (Samsung's or Google's, as chosen in Android's settings); leaving the app stops it.
 - **Training goals** (Progress → Training goals; set by the owner): something to work towards in stages, in order, each worth some points.

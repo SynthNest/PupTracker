@@ -1813,21 +1813,34 @@
   }
   function markSpeaking() { $$("[data-speak-key]").forEach((b) => b.classList.toggle("speaking", b.dataset.speakKey === speakingKey)); }
 
-  /** Today's open tasks (yours to do, not the ones you oversee), as words. */
+  /**
+   * Today's open tasks as words, like the list shows them: yours (and shared ones) first, then each person you
+   * oversee by name. Routine steps are read from their routine's 🔊.
+   */
   function tasksToSay() {
     const end = new Date(); end.setHours(23, 59, 59, 999);
-    const lines = [];
+    const mine = [], theirs = [];
+    let pupOnly = true;
     eachShown(() => {
+      if (!iAmPup()) pupOnly = false;
+      const lines = [], over = [];
       for (const t of C.visibleTasks(state, Date.now()).open) {
-        if (t.routineId || C.taskSide(state, t, state.deviceId) === "theirs") continue;
+        if (t.routineId) continue;
         const due = C.toMillis(t.due);
         if (Number.isFinite(due) && due > end.getTime()) continue;
         const when = Number.isFinite(due) ? (due < Date.now() ? "earlier" : `by ${fmtTime(t.due.slice(11, 16))}`) : "";
-        lines.push(`${t.title}${when ? `, ${when}` : ""}.${t.steps ? ` ${num(t.steps.goal)} steps.` : ""}${t.note ? ` ${t.note}` : ""}`);
+        const line = `${t.title}${when ? `, ${when}` : ""}.${t.steps ? ` ${num(t.steps.goal)} steps.` : ""}${t.note ? ` ${t.note}` : ""}`;
+        (C.taskSide(state, t, state.deviceId) === "theirs" ? over : lines).push(line);
       }
+      mine.push(...lines);
+      if (over.length) theirs.push({ name: partnerNameOf(state) || "They", lines: over });
     });
-    if (!lines.length) return "Nothing left to do today. Good pup!";
-    return [`${lines.length === 1 ? "One task" : `${lines.length} tasks`} today.`].concat(lines).join("\n");
+    const count = (n) => (n === 1 ? "one task" : `${n} tasks`);
+    const out = [];
+    if (mine.length) out.push(`You have ${count(mine.length)} today.`, ...mine);
+    for (const p of theirs) out.push(`${p.name} has ${count(p.lines.length)} left today.`, ...p.lines);
+    if (!out.length) return pupOnly ? "Nothing left to do today. Good pup!" : "Nothing left to do today.";
+    return out.join("\n");
   }
 
   function routineToSay(st, routineId) {
