@@ -3335,3 +3335,84 @@ test("walks sync safely: each is its walker's; forged or broken ones are refused
   syncBoth(owner, pup, at("2026-03-01T10:53"));
   assert.equal(pup.tasks.find((x) => x.id === t4.id).route, undefined);
 });
+
+test("routes sent for a task (2.19.1): the pup sends one they made, the owner gets it whole and makes the task", () => {
+  const { owner, pup } = ownerPup();
+  const send = (input, when) => C.sendRequest(pup, { kind: "task", ...input }, P(when || "2026-03-01T10:00"));
+  assert.match(send({ route: L_ROUTE() }).errors[0].message, /name/);
+  assert.match(send({ route: { pts: [[1, 2]] }, title: "Bad" }).errors[0].message, /isn't valid/);
+  const r = send({ route: L_ROUTE(), title: "Park loop", text: "Nice and flat" });
+  assert.ok(r.ok, JSON.stringify(r.errors));
+  assert.equal(r.request.title, "Park loop");
+  assert.match(r.request.text, /^🗺️ A walking route for a task: “Park loop” \(1\.0 km\): Nice and flat$/);
+  assert.equal(r.request.route.len, L_ROUTE().len);
+  syncBoth(owner, pup, at("2026-03-01T10:01"));
+  const got = owner.requests.find((q) => q.id === r.request.id);
+  assert.deepEqual(got.route, r.request.route, "the route reaches the owner whole");
+  // The owner makes a task with it, then approves; nothing happens by itself.
+  const tasksBefore = owner.tasks.length;
+  const t = C.addTask(owner, { ...task("Park loop"), route: got.route }, O("2026-03-01T10:05"));
+  assert.ok(t.ok && t.task.route);
+  assert.ok(C.answerRequest(owner, got.id, true, { reply: "Made it a task" }, O("2026-03-01T10:06")).ok);
+  assert.equal(owner.tasks.length, tasksBefore + 1);
+  syncBoth(owner, pup, at("2026-03-01T10:07"));
+  assert.equal(pup.requests.find((q) => q.id === r.request.id).status, "approved");
+  assert.ok(pup.tasks.some((x) => x.id === t.task.id && x.route));
+});
+
+test("routes sent for a task survive an older owner app and backups; bad ones are refused; only the newest keep the route", () => {
+  const { owner, pup } = ownerPup();
+  const q = C.sendRequest(pup, { kind: "task", route: L_ROUTE(), title: "River" }, P("2026-03-01T10:00")).request;
+  // An older owner app drops the route and answers: the pup's phone keeps it.
+  const old = JSON.parse(JSON.stringify(C.syncPayload(pup, at("2026-03-01T10:01"))));
+  const oq = old.data.requests.find((x) => x.id === q.id);
+  delete oq.route;
+  Object.assign(oq, { status: "declined", updatedAt: at("2026-03-01T10:05"), updatedBy: "d-a" });
+  const v = C.validateSyncPayload(old);
+  assert.ok(v.ok);
+  C.applyMerge(pup, C.mergeShared(pup, v.data), at("2026-03-01T10:06"));
+  const mine = pup.requests.find((x) => x.id === q.id);
+  assert.equal(mine.status, "declined"); assert.equal(mine.route.len, q.route.len);
+  // Backups keep it; a broken route or one on another kind of request is refused.
+  const back = JSON.parse(JSON.stringify(C.serializeBackup(pup, 1)));
+  assert.ok(C.parseBackup(JSON.stringify(back), P("2026-03-01T10:07")).ok);
+  assert.ok(back.data.requests.find((x) => x.id === q.id).route);
+  const broken = JSON.parse(JSON.stringify(back));
+  broken.data.requests.find((x) => x.id === q.id).route = { pts: "nope" };
+  assert.equal(C.parseBackup(JSON.stringify(broken), P("2026-03-01T10:07")).ok, false);
+  const wrongKind = JSON.parse(JSON.stringify(back));
+  Object.assign(wrongKind.data.requests.find((x) => x.id === q.id), { kind: "permission" });
+  assert.equal(C.parseBackup(JSON.stringify(wrongKind), P("2026-03-01T10:07")).ok, false);
+  // Many routes over time: only the newest 30 keep theirs, on both phones alike; the requests stay.
+  for (let i = 0; i < 34; i++) {
+    const r = C.sendRequest(pup, { kind: "task", route: L_ROUTE(), title: `Route ${i}` }, P(`2026-03-01T11:${String(i).padStart(2, "0")}`));
+    assert.ok(r.ok, JSON.stringify(r.errors));
+    C.withdrawRequest(pup, r.request.id, P(`2026-03-01T11:${String(i).padStart(2, "0")}`));
+  }
+  syncBoth(owner, pup, at("2026-03-02T09:00"));
+  for (const st of [owner, pup]) {
+    const routes = st.requests.filter((x) => x.route);
+    assert.equal(routes.length, 30);
+    assert.equal(st.requests.filter((x) => x.title && /^Route \d+$/.test(x.title)).length, 34);
+    assert.ok(!routes.some((x) => x.id === q.id), "the oldest lost its route");
+  }
+});
+
+test("My routes (2.19.1): kept on the phone; broken, nameless or repeated entries are dropped, newest first", () => {
+  const r = L_ROUTE();
+  const list = C.cleanSavedRoutes([
+    { id: "mr-a", name: "Old one", route: r, at: 1 },
+    { id: "mr-b", name: "  New one  ", route: r, at: 5 },
+    { id: "mr-b", name: "Repeat", route: r, at: 9 },
+    { id: "mr-c", name: "", route: r, at: 3 },
+    { id: "mr-d", name: "Broken", route: { pts: [] }, at: 4 },
+    { id: "../x", name: "Bad id", route: r, at: 6 },
+    "junk"
+  ]);
+  assert.deepEqual(list.map((x) => x.name), ["New one", "Old one"]);
+  assert.equal(list[0].route.len, r.len);
+  assert.deepEqual(C.cleanSavedRoutes("nope"), []);
+  const many = Array.from({ length: 60 }, (_, i) => ({ id: `mr-${i}`, name: `R${i}`, route: r, at: i }));
+  const kept = C.cleanSavedRoutes(many);
+  assert.equal(kept.length, 50); assert.equal(kept[0].name, "R59");
+});

@@ -215,6 +215,7 @@
     <section id="tracker" class="view" role="region" aria-labelledby="tab-tracker" hidden>
       <div class="section-head"><div><p class="eyebrow">ONLY WITH CONSENT</p><h2>📍 Tracker</h2></div></div>
       <div id="tracker-list"></div>
+      <div id="my-routes"></div>
       <div id="walk-history"></div>
       <div class="panel note"><h3>How it works</h3>
         <p>Nothing is shared until you both make a location-sharing agreement <em>and</em> each of you switches on sharing
@@ -667,6 +668,19 @@
     <div id="walk-body"></div>
   </dialog>
 
+  <!-- A route kept on this phone (2.19.1): its name -->
+  <dialog id="route-name-dialog" aria-labelledby="route-name-title">
+    <form method="dialog" id="route-name-form" novalidate>
+      <div class="dialog-head"><div><p class="eyebrow">MY ROUTES</p><h2 id="route-name-title">Name the route</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
+      <div class="walk-map" id="route-name-map"></div>
+      <p class="muted tiny" id="route-name-info"></p>
+      <label for="route-name">Name</label>
+      <input id="route-name" maxlength="60" autocomplete="off" placeholder="e.g. River loop" aria-describedby="err-route-name">
+      <p class="field-error" id="err-route-name" role="alert"></p>
+      <div class="dialog-actions"><span class="spacer"></span><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="route-name-save">Save</button></div>
+    </form>
+  </dialog>
+
   <dialog id="handin-dialog" aria-labelledby="handin-title">
     <form method="dialog" id="handin-form" novalidate>
       <div class="dialog-head"><div><p class="eyebrow">HAND IN</p><h2 id="handin-title">Task</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
@@ -805,7 +819,14 @@
         <option value="attention">Attention, time or care</option>
         <option value="reward">A reward</option>
         <option value="task">A task or routine change</option>
+        <option value="route">🗺️ A walking route I made</option>
       </select>
+      <div id="request-route-row" hidden>
+        <label for="request-route">Which route?</label>
+        <select id="request-route"></select>
+        <div class="route-pick-map" id="request-route-map"></div>
+        <p class="muted tiny" id="request-route-none">No routes yet. Make one in Tracker → 🗺️ My routes: record it by walking, or import a GPX file.</p>
+      </div>
       <div id="request-reward-row" hidden>
         <label for="request-reward">Reward</label>
         <select id="request-reward" aria-describedby="err-request"></select>

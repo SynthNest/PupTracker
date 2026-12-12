@@ -3181,3 +3181,36 @@ route), the task form closing before the permission was given.
 **Not verified:** a real Samsung outdoors (GPS quality, the buzz, battery use for an hour's walk); the "Hand in" from
 an old partner app (covered in Node). Both phones need 2.19.0; an older partner app shows a route task as a proof task
 and its ticks on it earn nothing on the owner's phone.
+
+## 91. v2.19.1 Routes a pup makes and sends for a task ("My routes") (2026-12-11)
+**Asked:** a way for whoever does the tasks to make a route on their own, save it, and send it to whoever sets them,
+so a walk task can be made with it.
+**Rules (core.js):** a "task" request may carry `route` (normalizeRoute) with the route's name in `title` (≤ 60,
+`LIMITS.routeName`); `sendRequest` needs a valid route and a name and writes the text for people and older apps
+("🗺️ A walking route for a task: “Park loop” (1.1 km): why", `routeRequestText`). validateRequestRecord (route only on
+"task" requests, must normalize), cleanRequest, mergeRequest (the route never changes; an older app's copy without it
+doesn't drop it). `capRouteRequests`: only the newest `LIMITS.routeRequests` (30) requests keep their route, applied in
+validateData and mergeShared so both phones cut alike and syncs don't grow. Approving does nothing by itself.
+`cleanSavedRoutes` for the phone-only list (≤ `LIMITS.savedRoutes` 50, newest first, broken/nameless/repeat ids
+dropped).
+**UI (app.js, index.html, styles.css):** Tracker → `#my-routes` card (`pup_routes` in localStorage, never synced):
+🔴 Record (WalkService record mode with `target: "mine"`, kept through leaving the app via walkState), 📂 GPX
+(`gpxTarget`), name dialog `#route-name-dialog` (`askRouteName`, the GPX `<name>` as a guess), rows with 📤 Send (where
+this person can send requests), 🐾 Make a task (where they set tasks), ✏️ Rename, 🗑️. Request dialog kind "route" (sent
+as kind "task" + route) with `#request-route` and a map. Request card: the map; for the receiver "🐾 Make a task" (the
+existing "Add as task" flow, now with the route and name; adding the task approves the request) and "💾 Keep in My
+routes". A GPX shared into the app by someone who sets no tasks goes to My routes. finishWalk/useRecording ignore a
+second call while finishing.
+**Tests:** 3 new core tests (send/validate/sync/make the task; an older owner app, backups, a broken route, the 30-route
+cap on both phones; My routes cleaning). Node 149, JVM 181, lint 0 errors / 24 warnings.
+**Verified:** in a browser with a made-up owner/pup (pup: My routes with Send and no Make a task, request with the map;
+owner: Make a task → form with route and name → task added, request approved, synced back; owner's My routes: Make a
+task, rename with an empty-name check, delete); on the emulators (A/B API 33, private test relay): B recorded a route
+into My routes (also after leaving the app and coming back mid-recording), named it, sent it with a message; A got it
+with the map, kept it in My routes, made a 7-pt task from it; the task reached B and the request showed approved on
+both. A imported a GPX into My routes through the real file picker (name read from the file). Test data removed.
+**Testing note:** text typed with `adb shell input text` into a field focused only by script (no keyboard shown) can
+make the WebView close the open dialog and leave a grey veil until the app restarts. Tapping the field first (the
+keyboard opens) types normally; the back button closes dialogs cleanly. Focus fields with a real tap in UI tests.
+**Not verified:** an owner-pup pair on real phones (the emulators are equals; the owner-pup screens were checked in
+the browser).

@@ -364,6 +364,16 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] relay.log on the PC: "remote control: restart asked from 1.2.x.x", then the relay starting again. Addresses in
       the log are cut short.
 
+## 4zy. Routes a pup makes and sends (2.19.1, both phones need it)
+- [ ] Pup: Tracker → 🗺️ My routes → **🔴 Record**, walk a short loop, **Stop and use it** → name it → it's listed
+      with its map. **📂 GPX** with a file does the same (the name comes from the file if it has one).
+- [ ] ✏️ Rename and 🗑️ Delete work. On the pup's phone there's no "Make a task".
+- [ ] **📤 Send** → the request form opens with "A walking route I made" and the route → add a message → Send.
+- [ ] Owner: the request shows the route's map, **🐾 Make a task** and **💾 Keep in My routes**. Make a task → the form
+      has the route and the name → Add → the request is approved and the pup gets the walk task.
+- [ ] An owner still on 2.19.0 sees the request as text ("🗺️ A walking route for a task: …") and can answer it, but
+      gets no route with it.
+
 ## 4zx. Walking routes (2.19.0, both phones need it)
 - [ ] Owner: Add task → 🗺️ Walking route → **Record by walking it** → Start recording. Walk a short loop outside (the
       notification says "Recording a route"), tap the notification → **Stop and use it**: the task form comes back with
