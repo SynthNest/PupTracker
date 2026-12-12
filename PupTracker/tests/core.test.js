@@ -3586,3 +3586,28 @@ test("the one who sets tasks pauses a task directly, the same as approving a pau
   syncBoth(owner, pup, at("2026-03-01T09:09"));
   assert.equal(C.completeTask(pup, t.id, P("2026-03-02T10:00")).ok, false, "locked until then");
 });
+
+test("routine reminders never come on another day the routine runs (a long lead read like a nudge for today's) (2.20.3)", () => {
+  const { owner, pup } = ownerPup();
+  const plain = [{ title: "Meds", points: 5 }, { title: "Teeth", points: 5 }];
+  C.saveRoutine(owner, null, ROUTINE({ by: "10:30", steps: plain }), O("2026-03-01T06:05"));
+  syncBoth(owner, pup, at("2026-03-01T06:06"));
+  C.syncRoutineTasks(pup, P("2026-03-01T06:07"));
+  Object.assign(pup.settings, { notifications: true, countdown: false, leadMinutes: 1440 });
+  for (const t of stepsOn(pup, "2026-03-01")) assert.ok(C.completeTask(pup, t.id, P("2026-03-01T08:00")).ok);
+  const rt = (st, from, to) => C.computeReminders(st, at(from)).filter((r) => r.id.startsWith("rt-") && r.at < at(to));
+  assert.deepEqual(rt(pup, "2026-03-01T08:05", "2026-03-02T00:00"), [], "nothing today for tomorrow's daily routine");
+  // Tomorrow's own reminders still come (at the deadline, the lead being too long).
+  C.syncRoutineTasks(pup, P("2026-03-02T06:00"));
+  assert.ok(rt(pup, "2026-03-02T06:01", "2026-03-03T00:00").some((r) => r.at === at("2026-03-02T10:30")));
+  // Countdown mode with a long lead still saved: the same.
+  Object.assign(pup.settings, { countdown: true });
+  assert.deepEqual(rt(pup, "2026-03-01T08:05", "2026-03-02T00:00"), []);
+  // A routine on Mondays and Wednesdays: "1 day before" on Tuesday is still fine.
+  const { owner: o2, pup: p2 } = ownerPup();
+  C.saveRoutine(o2, null, ROUTINE({ by: "10:30", days: [1, 3], steps: plain }), O("2026-03-01T06:05"));
+  syncBoth(o2, p2, at("2026-03-03T06:00"));
+  C.syncRoutineTasks(p2, P("2026-03-03T06:01"));
+  Object.assign(p2.settings, { notifications: true, countdown: false, leadMinutes: 1440 });
+  assert.ok(rt(p2, "2026-03-03T06:02", "2026-03-04T00:00").some((r) => r.at === at("2026-03-03T10:30")), "Tuesday reminder for Wednesday");
+});

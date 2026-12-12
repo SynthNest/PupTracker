@@ -3298,3 +3298,15 @@ sent "⏸️ Pause “Shower” until Dec 15: …"; the owner's **Pause it** rem
 ⏸️ on a task refused today and moved it to the 17th ("Opens Thu"); ⏸️ on Meds paused the step; Bring it back now
 returned Shower; the pup's view showed the pause without any ⏸️ or Bring back buttons.
 **Not verified:** on the emulators (they're paired as equals) or real phones.
+
+## 95. v2.20.3 No "routine due" reminder right after finishing it (2026-12-12)
+**Reported:** a pup finished her morning routine and still got a reminder that the routine was coming up.
+**Cause:** `computeReminders` reminds about a routine per day with steps open, and tomorrow's steps already exist
+(`syncRoutineTasks` sets out today and tomorrow). With a long lead ("1 day before", or a 1-day lead still saved while
+countdown mode is on, which adds leads over an hour), tomorrow's reminder fired exactly at today's deadline ("You have a
+routine due in 1 day") and read like a nudge for the routine just done. **Fix:** routine reminders get `skipAt`: never at
+a time on another day that the routine also runs (a daily routine only reminds on its own day; a Mon/Wed routine may
+still remind on Tuesday). Test (fails on 2.20.2): daily routine with a 1-day lead, finished early → nothing that day,
+tomorrow's still comes; countdown with the saved lead; Mon/Wed keeps the Tuesday reminder. Node 155. Only the
+reminder list changed; the Android scheduling is unchanged. Not checked on an emulator.
+**Open question for the owner:** if the reminder said "in 30 min" / "in 1 hour" rather than "in 1 day", this wasn't it.
