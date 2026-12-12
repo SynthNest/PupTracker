@@ -410,6 +410,11 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] Tracker → 🚶 Walks lists them. With an older app on the other phone, a route task shows as a normal proof task
       there, and ticking it from the old app doesn't earn points on the owner's phone.
 
+## 4zzb. Routine reminders after finishing (2.20.3)
+- [ ] Settings → Reminders → "1 day before". Finish today's routine early: no "routine due in 1 day" notification comes
+      at today's routine time. Tomorrow's routine still reminds on its own day. A routine on, say, Mondays only can
+      still remind the day before.
+
 ## 4zza. Pausing tasks and routine steps (2.20.2, the owner's phone needs it)
 - [ ] Pup: 🙋 on a routine step (e.g. Shower) → "Pause it for a while" is available (with a note that it changes the
       routine) → Back on a day → Send. The step shows "🙋 Asked to pause it until …".

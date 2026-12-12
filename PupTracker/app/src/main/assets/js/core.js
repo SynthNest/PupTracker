@@ -2181,6 +2181,7 @@
         if (at <= now) continue;
         at = applyQuietHours(at, dueMs, s, now);
         if (at === null || at <= now || seen.has(at)) continue;
+        if (u.skipAt && u.skipAt(at)) continue;
         seen.add(at);
         const minutesBefore = Math.round((dueMs - at) / 60000);
         const who2 = forOther ? memberNameOf(state, u.who) : "";
@@ -2226,6 +2227,9 @@
         const late = list.filter((t) => !handedInOnTime(state, t)).length;
         remind({
           id: `rt-${rt.id.slice(3)}-${key.replace(/-/g, "")}`, dueMs: toMillis(list[0].due), proof: true, who: missTarget(state, list[0]),
+          // Never on another day the routine runs too (2.20.3): with a long lead ("1 day before"), tomorrow's reminder
+          // came at today's deadline and read like a nudge for the routine just finished.
+          skipAt: (ms) => { const k = dateKey(new Date(ms)); return k !== key && routineScheduled(rt, k); },
           title: `${rt.emoji} ${rt.title}`, what: `${left} step${left === 1 ? "" : "s"} left`, generic: "a routine", count: late, handedIn: !late
         });
       }
