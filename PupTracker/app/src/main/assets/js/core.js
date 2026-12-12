@@ -37,7 +37,7 @@
     checkinNote: 200, checkins: 1000, noteText: 200, notes: 500, praiseMax: 50,
     agreementTitle: 70, agreementDetails: 400, agreements: 200,
     penaltyMax: 50, consequenceReason: 200, consequences: 500, openConsequences: 3,
-    requestText: 200, requests: 500, openRequests: 10, deductionsPerDay: 3, tickets: 300, ticketNote: 200, taskNote: 200, taskNotes: 600, routePoints: 400, walks: 200, walkTrack: 600,
+    requestText: 200, requests: 500, openRequests: 10, deductionsPerDay: 3, tickets: 300, ticketNote: 200, taskNote: 200, taskNotes: 600, routePoints: 400, walks: 200, walkTrack: 600, routeRequests: 30, routeName: 60, savedRoutes: 50,
     photo: 60000, clicks: 20, alerts: 40, alertText: 160,
     proofPhotosMax: 5, proofNote: 200, submissions: 1000,
     routineTitle: 40, routines: 30, routineSteps: 10,
@@ -3815,6 +3815,37 @@
     return d ? `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.m - 1]} ${d.d}` : key;
   }
 
+  /** What a route sent for a task says (2.19.1). Older apps show just this text (they don't keep the route). */
+  function routeRequestText(name, len, why) {
+    const dist = len >= 1000 ? `${(len / 1000).toFixed(1)} km` : `${Math.round(len)} m`;
+    return cleanText(`🗺️ A walking route for a task: “${name}” (${dist})${why ? `: ${why}` : ""}`, LIMITS.requestText);
+  }
+
+  /** Routes kept on this phone ("My routes", 2.19.1), never synced: bad or repeated entries are dropped, newest first. */
+  function cleanSavedRoutes(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [], seen = new Set();
+    for (const x of list) {
+      if (!isObj(x) || typeof x.id !== "string" || !ID_RE.test(x.id) || seen.has(x.id)) continue;
+      const route = normalizeRoute(x.route), name = cleanText(x.name, LIMITS.routeName);
+      if (!route || !name) continue;
+      seen.add(x.id);
+      out.push({ id: x.id, name, route, at: Number.isFinite(x.at) ? x.at : 0 });
+    }
+    return out.sort((a, b) => b.at - a.at).slice(0, LIMITS.savedRoutes);
+  }
+
+  /**
+   * Only the newest LIMITS.routeRequests requests keep their route (2.19.1), so routes sent over months don't make
+   * every sync bigger. Both phones cut the same way; the request itself and its words stay.
+   */
+  function capRouteRequests(list) {
+    const withRoute = list.filter((q) => q.route).sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1));
+    if (withRoute.length <= LIMITS.routeRequests) return list;
+    const keep = new Set(withRoute.slice(0, LIMITS.routeRequests).map((q) => q.id));
+    return list.map((q) => (q.route && !keep.has(q.id) ? (({ route, ...rest }) => rest)(q) : q));
+  }
+
   /** What a request about one task says (2.18.6): the change, the task and why. Older apps show just this text. */
   function taskChangeText(change, title, until, why) {
     const head = change === "remove" ? `🗑️ Take “${title}” off for good`
@@ -3870,6 +3901,14 @@
       if (pendingTaskRequest(state, t.id)) return no("_", "There's already a request about this task. Wait for the answer, or withdraw it first.");
       about = { taskId: t.id, change: i.change, ...(until ? { until } : {}) };
       text = taskChangeText(i.change, t.title, until, cleanText(i.text, LIMITS.requestText));
+    }
+    if (i.kind === "task" && !i.taskId && i.route !== undefined) { // a walking route they made, for a task (2.19.1)
+      const route = normalizeRoute(i.route);
+      if (!route) return no("route", "That route isn't valid. Record or import it again.");
+      title = cleanText(i.title, LIMITS.routeName);
+      if (!title) return no("title", "Give the route a name.");
+      about = { route };
+      text = routeRequestText(title, route.len, cleanText(i.text, LIMITS.requestText));
     }
     if (i.kind === "reward") {
       const rw = state.rewards.find((x) => x.id === i.rewardId && !x.deleted);
@@ -4242,6 +4281,7 @@
     if (q.taskId !== undefined && (typeof q.taskId !== "string" || !ID_RE.test(q.taskId))) fail(errors, `${path}.taskId`, "invalid");
     if (q.change !== undefined && !TASK_CHANGES.includes(q.change)) fail(errors, `${path}.change`, "unsupported value");
     if (q.until !== undefined && (typeof q.until !== "string" || !parseDateKey(q.until))) fail(errors, `${path}.until`, "invalid");
+    if (q.route !== undefined && (q.kind !== "task" || !normalizeRoute(q.route))) fail(errors, `${path}.route`, "invalid");
   }
 
   function cleanRequest(q) {
@@ -4250,7 +4290,8 @@
       rewardId: q.rewardId, title: cleanText(q.title, LIMITS.rewardTitle), cost: q.cost, status: q.status,
       reply: cleanText(q.reply, LIMITS.requestText), updatedAt: q.updatedAt, updatedBy: String(q.updatedBy || q.by), deleted: q.deleted,
       ...(q.later ? { later: true } : {}),
-      ...(q.taskId && q.change ? { taskId: q.taskId, change: q.change, ...(q.until ? { until: q.until } : {}) } : {})
+      ...(q.taskId && q.change ? { taskId: q.taskId, change: q.change, ...(q.until ? { until: q.until } : {}) } : {}),
+      ...(q.route ? { route: normalizeRoute(q.route) } : {})
     };
   }
 
@@ -4376,7 +4417,7 @@
         notes: trimNewest(notes.map(cleanNote), LIMITS.notes),
         agreements: agreements.map(cleanAgreement),
         consequences: trimNewest(consequences.map(cleanConsequence), LIMITS.consequences),
-        requests: trimNewest(requests.map(cleanRequest), LIMITS.requests),
+        requests: capRouteRequests(trimNewest(requests.map(cleanRequest), LIMITS.requests)),
         tickets: trimNewest(tickets.map(cleanTicket), LIMITS.tickets),
         taskNotes: trimNewest(taskNotes.map(cleanTaskNote), LIMITS.taskNotes),
         walks: trimNewest(walks.map(cleanWalk), LIMITS.walks),
@@ -4788,7 +4829,10 @@
     const w = a.status === "withdrawn" && answered(b) ? b : b.status === "withdrawn" && answered(a) ? a : newer(a, b);
     // Which task it's about never changes (2.18.6); an older app answering it drops those fields, so keep them.
     const about = a.taskId ? a : b.taskId ? b : null;
-    return about && !w.taskId ? { ...w, taskId: about.taskId, change: about.change, ...(about.until ? { until: about.until } : {}) } : w;
+    const out = about && !w.taskId ? { ...w, taskId: about.taskId, change: about.change, ...(about.until ? { until: about.until } : {}) } : w;
+    // A route sent with it never changes either (2.19.1); an older app's copy has none.
+    const route = a.route || b.route;
+    return route && !out.route ? { ...out, route } : out;
   }
 
   /** A ticket only changes in its holder's hands (2.14): a change made by anyone else never wins. Its facts never change. */
@@ -4840,7 +4884,7 @@
     const notes = trimNewest(mergeById(local.notes || [], remote.notes || [], newer), LIMITS.notes);
     const agreements = mergeById(local.agreements || [], remote.agreements || [], mergeAgreement).sort(byCreation);
     const consequences = trimNewest(mergeById(local.consequences || [], remote.consequences || [], newer), LIMITS.consequences);
-    const requests = trimNewest(mergeById(local.requests || [], remote.requests || [], mergeRequest), LIMITS.requests);
+    const requests = capRouteRequests(trimNewest(mergeById(local.requests || [], remote.requests || [], mergeRequest), LIMITS.requests));
     const submissions = trimNewest(mergeById(local.submissions || [], remote.submissions || [], newer), LIMITS.submissions);
     const routines = mergeById(local.routines || [], remote.routines || [], newer).sort(byCreation);
     const goals = mergeById(local.goals || [], remote.goals || [], newer).sort(byCreation);
@@ -4945,7 +4989,7 @@
     canHandIn, canSkipProof, submitProof, reviewProof, withdrawProof, proofToReview, proofKeepIds, proofMediaIds, settleHandIns,
     COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,
     canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel, pendingTaskRequest, openCopyOf, TASK_CHANGES,
-    ROUTE_CORRIDORS, WALK, makeRoute, normalizeRoute, parseGpx, analyzeWalk, cleanFixes, trackLength, walkCounts, saveWalk, walkById, geoDist, projector, simplifyPath, fitPath, compass, toE5,
+    ROUTE_CORRIDORS, WALK, makeRoute, normalizeRoute, parseGpx, analyzeWalk, cleanFixes, trackLength, walkCounts, saveWalk, walkById, geoDist, projector, simplifyPath, fitPath, compass, toE5, cleanSavedRoutes, routeRequestText,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
     defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, seriesOpensAt, routineStartFrom, alignToRepeat, dueSetAt, setOutLate,
     createState, defaultSettings, defaultProfile, touchMember,

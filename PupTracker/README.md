@@ -235,6 +235,13 @@ server and no third-party service**.
     anywhere. **Open in Google Maps** (asked first) hands the route's points to the maps app for walking directions;
     Google Maps may pick slightly different streets between them, and the app's own check is what counts.
   - Tracker → **🚶 Walks** lists the latest walks with their maps.
+  - **My routes (2.19.1):** anyone can keep routes on their phone (Tracker → 🗺️ My routes): **🔴 Record** one by
+    walking it or **📂 GPX** to import one, then name it. A pup sends one with **📤 Send** (or Requests → 🙋 Ask → "A
+    walking route I made", with an optional message); the owner sees the route on the request and taps **🐾 Make a
+    task** (the task form opens with the route and its name; adding the task answers the request) or **💾 Keep in My
+    routes**. Whoever sets tasks can also make a task straight from a kept route. A GPX file shared to Pup Tracker by
+    someone who doesn't set tasks goes to My routes. Kept routes stay on that phone only (up to 50); a sent route
+    travels with its request.
 - **Training goals** (Progress → Training goals; set by the owner): something to work towards in stages, in order, each worth some points.
   - The owner marks the next stage done when the pup gets there (on your own or as equals, anyone can). The points go to the pup. **Undo last** takes them off again.
   - Editing keeps the stages already done; the stages still to do can be renamed, reordered, added or removed.

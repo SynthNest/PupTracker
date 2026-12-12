@@ -85,7 +85,7 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect (2.19.0): Node 146+ pass, JVM 181+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+Expect (2.19.1): Node 149+ pass, JVM 181+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
 `app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
 `RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
 stopped before believing a failure. Never claim a test passed without running it.
@@ -171,6 +171,8 @@ exe the way people start it too: double-click / no options (2.9.0 crashed only t
   without `seriesId`) makes loading fail; the app then keeps the data aside and starts fresh with a **new device id**,
   which silently breaks the pairing (happened in 2.14 testing). Remove your test records afterwards.
 - Pretend Samsung (debug builds): boolean `testSamsung`=true in shared prefs `pup_update`.
+- Typing with `adb shell input text`: tap the field first (`input tap` at its position) so the keyboard opens. Typing
+  into a field focused only by JS can close the open dialog and leave a grey veil until the app restarts (2.19.1).
 - Clock tests: `adb root`, `settings put global auto_time 0`, `date @<epoch>`; restore `auto_time 1`, `adb unroot`.
 
 ## Gotchas learned the hard way

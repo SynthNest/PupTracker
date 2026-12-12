@@ -810,7 +810,7 @@ body[data-motion="off"] .rt-here-ring{animation:none}
 .walk-stop-row{justify-content:space-between;margin-top:6px}
 .walk-mini{display:block;width:96px;height:72px;flex:none;border-radius:calc(10px * var(--round));background:var(--sunk);border:1px solid var(--line);overflow:hidden}
 .walk-mini.wide{width:100%;height:auto;aspect-ratio:16/10;margin:6px 0}
-.walk-mini .route-svg.small .rt-line{stroke-dasharray:none;stroke-width:2px;stroke:var(--accent)}
+.walk-mini .route-svg.small .rt-line,.route-pick-map .route-svg.small .rt-line,.request-route-map .route-svg.small .rt-line{stroke-dasharray:none;stroke-width:2px;stroke:var(--accent)}
 .walk-history .walk-row{display:flex;gap:12px;align-items:center;width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line);padding:10px 0;color:var(--ink);font:inherit;cursor:pointer}
 .walk-history .walk-row:first-of-type{border-top:0}
 .walk-row-text{display:flex;flex-direction:column;gap:2px;min-width:0}
@@ -818,3 +818,12 @@ body[data-motion="off"] .rt-here-ring{animation:none}
 .walk-running{display:flex;align-items:center;gap:8px;padding:8px 10px;margin:4px 0 8px;border-radius:calc(12px * var(--round));background:var(--accent-wash);font-weight:700}
 .walk-running .task-action{margin-left:auto}
 .walk-review{margin:8px 0}
+
+/* My routes (2.19.1) */
+.my-routes .walk-row{cursor:default}
+.my-routes .walk-mini{cursor:pointer;padding:0;font:inherit}
+.my-routes .task-actions{margin-top:4px;flex-wrap:wrap}
+.my-routes .card-head .row-actions{display:flex;gap:6px;flex-wrap:wrap}
+.route-pick-map,.request-route-map{display:block;width:160px;height:120px;margin:8px 0;border-radius:calc(10px * var(--round));background:var(--sunk);border:1px solid var(--line);overflow:hidden}
+.route-pick-map:empty{display:none}
+.route-pick-map svg,.request-route-map svg{display:block;width:100%;height:100%}

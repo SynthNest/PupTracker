@@ -332,6 +332,7 @@
   function renderTracker() {
     const box = $("#tracker-list");
     if (!box) return;
+    renderMyRoutes();
     renderWalkHistory();
     const now = Date.now(), ls = locState();
     const watching = new Set(ls.watching || []);
@@ -1283,7 +1284,8 @@
   $("#route-auto").addEventListener("change", routeAutoHint);
   $("#route-corridor").addEventListener("change", () => { if (routeDraft) { routeDraft.corridor = Number($("#route-corridor").value); $("#route-preview").innerHTML = routeSvg(routeDraft, {}); } });
   $("#route-remove").addEventListener("click", () => { routeDraft = null; renderRouteField(); });
-  $("#route-gpx").addEventListener("click", () => callNative("openGpx"));
+  let gpxTarget = "task";          // where an opened GPX file goes: the task form, or My routes (2.19.1)
+  $("#route-gpx").addEventListener("click", () => { gpxTarget = "task"; callNative("openGpx"); });
   $("#route-record").addEventListener("click", async () => {
     if (!await ask("Record a route?", "Walk the route once with the phone. Pup Tracker follows the GPS (also with the screen off) and makes the route from it. When you're back, tap Stop and use it.", "Start recording")) return;
     // Keep what's in the form; it comes back when the route is done.
@@ -1326,7 +1328,7 @@
   /** A GPX file shared with (or opened in) Pup Tracker: start a task with it. */
   function useSharedGpx(text) {
     const st = canManage() ? state : allRels().find((x) => withRel(x, canManage));
-    if (!st) { toast("Only the one who sets tasks can add a walking route."); return; }
+    if (!st) { routeFromGpx(text, (route) => keepNewRoute(route, gpxName(text))); return; } // kept, to send (2.19.1)
     state = st;
     routeFromGpx(text, (route) => { selectTab("tasks", false, true); openTaskDialog(null, { route }); toast("Route imported 🗺️ Fill in the task and add it."); });
   }
@@ -1475,7 +1477,7 @@
 
   async function finishWalk(stop) {
     const u = walkUi;
-    if (!u) return;
+    if (!u || u.finishing) return; // a second tap while it's finishing does nothing
     u.finishing = true;
     stopWalkTimer();
     callNative("walkStop");
@@ -1494,23 +1496,25 @@
 
   async function useRecording() {
     const u = walkUi;
-    if (!u) return;
+    if (!u || u.finishing) return; // a second tap while it's finishing does nothing
     u.finishing = true;
     stopWalkTimer();
     callNative("walkStop");
     await new Promise((r) => setTimeout(r, 400));
     const fixes = C.cleanFixes(nativeJson("walkFixes", 0) || u.fixes);
     const r = C.makeRoute(fixes.map((f) => [f.lat, f.lng]), { src: "rec" });
+    const mine = u.target === "mine";
     if (r.error) {
       await ask("Can't make a route from that", `${r.error} Walk a bit further next time (at least 50 m), outside where the GPS works.`, "OK", { alertOnly: true });
       callNative("walkClear");
       $("#walk-dialog").close(); walkUi = null;
-      reopenTaskForm(null);
+      if (!mine) reopenTaskForm(null);
       return;
     }
     callNative("walkClear");
     walkUi = null;
     $("#walk-dialog").close();
+    if (mine) { keepNewRoute(r.route, ""); return; }
     reopenTaskForm(r.route);
     toast(`Route recorded: ${km(r.route.len)} 🗺️`);
   }
@@ -1555,8 +1559,7 @@
       case "walk-rec-cancel":
         if (!await ask("Cancel the recording?", "What was recorded is thrown away.", "Cancel it", { danger: true })) return;
         walkUi.finishing = true; stopWalkTimer(); callNative("walkStop"); setTimeout(() => callNative("walkClear"), 400);
-        walkUi = null; $("#walk-dialog").close();
-        reopenTaskForm(null);
+        { const mine = walkUi.target === "mine"; walkUi = null; $("#walk-dialog").close(); if (!mine) reopenTaskForm(null); }
         break;
       case "walk-handin": {
         const w = walkUi.walk;
@@ -1579,8 +1582,8 @@
     if (!st.mode) return;
     if ($("#walk-dialog").open && walkUi) return;
     if (st.mode === "record") {
-      if (st.running) { if (show) openWalkDialog({ phase: "record", mode: "record" }); }
-      else if (st.count > 0) openWalkDialog({ phase: "record-ended", mode: "record", ended: st.stop });
+      if (st.running) { if (show) openWalkDialog({ phase: "record", mode: "record", target: st.target || "" }); }
+      else if (st.count > 0) openWalkDialog({ phase: "record-ended", mode: "record", ended: st.stop, target: st.target || "" });
       else callNative("walkClear");
       return;
     }
@@ -1599,6 +1602,112 @@
     const w = C.walkById(state, walkId);
     openWalkDialog({ phase: "saved", mode: "walk", taskId: w.taskId, walk: w });
   }
+
+  // --- My routes (2.19.1): routes kept on this phone, to send to whoever sets tasks, or to make a task with
+
+  const ROUTES_KEY = "pup_routes";
+  function myRoutes() { try { return C.cleanSavedRoutes(JSON.parse(localStorage.getItem(ROUTES_KEY) || "[]")); } catch (e) { return []; } }
+  function storeRoutes(list) {
+    try { localStorage.setItem(ROUTES_KEY, JSON.stringify(list)); return true; } catch (e) { toast("Couldn't keep the route: the phone's storage is full."); return false; }
+  }
+  function myRoute(id) { return myRoutes().find((x) => x.id === id) || null; }
+  /** The name in a GPX file, if it has one. */
+  function gpxName(text) { const m = /<name>\s*(?:<!\[CDATA\[)?([^<\]]{1,60})/i.exec(text || ""); return m ? m[1].trim() : ""; }
+
+  /** Asks for a route's name, showing the route: the name, or null when cancelled. */
+  function askRouteName(route, name, title) {
+    const d = $("#route-name-dialog");
+    if (d.open) return Promise.resolve(null);
+    $("#route-name-title").textContent = title || "Name the route";
+    $("#route-name-map").innerHTML = routeSvg(route, {});
+    $("#route-name-info").textContent = `${km(route.len)} · about ${minutes(route.len / 1.3 * 1000)} at a walk${route.src === "gpx" ? " · from a GPX file" : ""}`;
+    $("#route-name").value = name || ""; $("#err-route-name").textContent = "";
+    return new Promise((resolve) => {
+      const form = $("#route-name-form");
+      const finish = (v) => { form.onsubmit = null; d.removeEventListener("close", onClose); if (d.open) d.close(); resolve(v); };
+      const onClose = () => finish(null);
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        const v = $("#route-name").value.trim();
+        if (!v) { $("#err-route-name").textContent = "Give it a name."; $("#route-name").focus(); return; }
+        finish(v.slice(0, 60));
+      };
+      d.addEventListener("close", onClose);
+      openDialog(d);
+      $("#route-name").focus();
+    });
+  }
+
+  /** A new route (recorded or imported) into My routes, once it has a name. */
+  async function keepNewRoute(route, guess) {
+    const list = myRoutes();
+    if (list.length >= C.LIMITS.savedRoutes) { await ask("My routes is full", `It keeps up to ${C.LIMITS.savedRoutes} routes. Delete one you don't need, then try again.`, "OK", { alertOnly: true }); return; }
+    const name = await askRouteName(route, guess, "Keep this route");
+    if (!name) { toast("Route not kept"); return; }
+    list.unshift({ id: C.newId("mr"), name, route, at: Date.now() });
+    if (!storeRoutes(list)) return;
+    renderMyRoutes();
+    const who = allRels().find((st) => withRel(st, canSendRequest));
+    toast(who ? `Kept in My routes 🗺️ Tap 📤 Send to send it to ${withRel(who, () => personName(R().owner || state.partner.deviceId))}.` : "Kept in Tracker → My routes 🗺️");
+  }
+
+  function renderMyRoutes() {
+    const box = $("#my-routes");
+    if (!box) return;
+    const list = myRoutes();
+    if (!list.length && !(native && !headless)) { box.innerHTML = ""; return; }
+    const canSend = allRels().some((st) => withRel(st, canSendRequest)), canTask = allRels().some((st) => withRel(st, canManage));
+    const tools = native && !headless ? `<div class="row-actions"><button type="button" class="secondary small" data-my-route-record>🔴 Record</button><button type="button" class="secondary small" data-my-route-gpx>📂 GPX</button></div>` : "";
+    box.innerHTML = `<div class="panel card walk-history my-routes"><div class="card-head"><h3>🗺️ My routes</h3>${tools}</div>
+      ${list.length ? list.map((x) => `<div class="walk-row">
+        <button type="button" class="walk-mini" data-my-route-edit="${esc(x.id)}" aria-label="See or rename ${esc(x.name)}">${routeSvg(x.route, { small: true })}</button>
+        <span class="walk-row-text"><b>${esc(x.name)}</b><span class="muted tiny">${esc(km(x.route.len))} · about ${esc(minutes(x.route.len / 1.3 * 1000))} · ${esc(fmtWhen(x.at))}</span>
+          <span class="task-actions">${canSend ? `<button type="button" class="task-action accent" data-my-route-send="${esc(x.id)}">📤 Send</button>` : ""}${canTask ? `<button type="button" class="task-action accent" data-my-route-task="${esc(x.id)}">🐾 Make a task</button>` : ""}<button type="button" class="task-action" data-my-route-edit="${esc(x.id)}">✏️ Rename</button><button type="button" class="task-action" data-my-route-delete="${esc(x.id)}" aria-label="Delete ${esc(x.name)}">🗑️</button></span></span>
+      </div>`).join("") : `<p class="muted tiny">Record a route by walking it, or import a GPX file from a walking app. It's kept here on this phone${canSend ? ", and 📤 Send gives it to whoever sets your tasks, so they can make a walk task with it" : ""}.</p>`}</div>`;
+  }
+
+  document.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-my-route-record]")) {
+      if (!await ask("Record a route?", "Walk the route once with the phone. Pup Tracker follows the GPS (also with the screen off). When you're back, tap Stop and use it, and give the route a name.", "Start recording")) return;
+      startWalkNative({ mode: "record", target: "mine", title: "New route" }, () => openWalkDialog({ phase: "record", mode: "record", target: "mine" }));
+      return;
+    }
+    if (e.target.closest("[data-my-route-gpx]")) { gpxTarget = "mine"; callNative("openGpx"); return; }
+    const ed = e.target.closest("[data-my-route-edit]");
+    if (ed) {
+      const x = myRoute(ed.dataset.myRouteEdit);
+      if (!x) return;
+      const name = await askRouteName(x.route, x.name, x.name);
+      if (!name || name === x.name) return;
+      const list = myRoutes(), y = list.find((r) => r.id === x.id);
+      if (y) { y.name = name; storeRoutes(list); renderMyRoutes(); toast("Renamed ✏️"); }
+      return;
+    }
+    const del = e.target.closest("[data-my-route-delete]");
+    if (del) {
+      const x = myRoute(del.dataset.myRouteDelete);
+      if (!x || !await ask(`Delete “${x.name}”?`, "It's removed from this phone. Tasks and requests already made with it keep their route.", "Delete", { danger: true })) return;
+      storeRoutes(myRoutes().filter((r) => r.id !== x.id)); renderMyRoutes(); toast("Deleted");
+      return;
+    }
+    const sd = e.target.closest("[data-my-route-send]");
+    if (sd) {
+      const st = canSendRequest() ? state : allRels().find((r) => withRel(r, canSendRequest));
+      if (!st) return;
+      state = st;
+      openRequestDialog("route", "", "", sd.dataset.myRouteSend);
+      return;
+    }
+    const mk = e.target.closest("[data-my-route-task]");
+    if (mk) {
+      const x = myRoute(mk.dataset.myRouteTask);
+      const st = canManage() ? state : allRels().find((r) => withRel(r, canManage));
+      if (!x || !st) return;
+      state = st;
+      openTaskDialog(null, { route: JSON.parse(JSON.stringify(x.route)) });
+      $("#task-title").value = x.name;
+    }
+  });
 
   /** The Tracker page's walks: the latest few in every relationship, with their maps. */
   function renderWalkHistory() {
@@ -1816,14 +1925,16 @@
     const me = state.deviceId, toMe = q.to === me;
     const buttons = [];
     if (toMe && q.status === "pending") {
-      const yes = q.kind !== "task" ? "Approve" : !q.taskId ? "Add as task" : q.change === "remove" ? "Take it off" : q.change === "pause" ? "Pause it" : "Approve and edit";
+      const yes = q.kind !== "task" ? "Approve" : q.route ? "🐾 Make a task" : !q.taskId ? "Add as task" : q.change === "remove" ? "Take it off" : q.change === "pause" ? "Pause it" : "Approve and edit";
       buttons.push(`<button class="primary small" data-request="${esc(q.id)}" data-act="approve">${yes}</button>`);
       buttons.push(`<button class="task-action" data-request="${esc(q.id)}" data-act="decline">Decline</button>`);
     }
+    if (toMe && q.route && native) buttons.push(`<button class="task-action" data-request="${esc(q.id)}" data-act="keep-route">💾 Keep in My routes</button>`);
     if (!toMe && q.status === "pending") buttons.push(`<button class="task-action" data-request="${esc(q.id)}" data-act="withdraw">Withdraw</button>`);
     const head = toMe ? `From ${esc(personName(q.by))}` : `To ${esc(personName(q.to))}`;
     return `<article class="agreement request ${q.status}">
-      <h4>${q.taskId ? "" : `<span aria-hidden="true">${REQ_ICON[q.kind]}</span> `}${esc(C.requestLabel(q))}</h4>
+      <h4>${q.taskId || q.route ? "" : `<span aria-hidden="true">${REQ_ICON[q.kind]}</span> `}${esc(C.requestLabel(q))}</h4>
+      ${q.route ? `<div class="request-route-map">${routeSvg(q.route, { small: true })}</div>` : ""}
       ${q.kind === "reward" && q.text ? `<p class="agreement-details">${esc(q.text)}</p>` : ""}
       ${q.reply ? `<p class="agreement-details">Reply: “${esc(q.reply)}”</p>` : ""}
       <p class="task-meta">${relDot()}${head} · ${esc(fmtWhen(q.at))}${q.kind === "reward" ? ` · ${q.cost} pts` : ""}${q.later ? " · 🎟️ for later" : ""} · ${esc(REQ_STATUS[q.status])}</p>
@@ -3486,9 +3597,22 @@
       + list.map((t) => `<option value="${esc(t.id)}"${t.step ? ` data-step="1"` : ""}>${esc(t.label)}</option>`).join("");
   }
   relPickHooks["request-form"] = () => { fillRequestRewards(); fillRequestTasks(); syncRequestKind(); };
-  function openRequestDialog(kind, rewardId, taskId) {
+  function fillRequestRoutes(routeId) {
+    const list = myRoutes();
+    $("#request-route").innerHTML = list.map((x) => `<option value="${esc(x.id)}">${esc(x.name)} (${esc(km(x.route.len))})</option>`).join("");
+    $("#request-route").hidden = !list.length;
+    $("#request-route-none").hidden = !!list.length;
+    if (routeId && list.some((x) => x.id === routeId)) $("#request-route").value = routeId;
+  }
+  function showRequestRoute() {
+    const x = $("#request-kind").value === "route" ? myRoute($("#request-route").value) : null;
+    $("#request-route-map").innerHTML = x ? routeSvg(x.route, { small: true }) : "";
+  }
+  $("#request-route").addEventListener("change", showRequestRoute);
+
+  function openRequestDialog(kind, rewardId, taskId, routeId) {
     relPicker($("#request-form"), canSendRequest, { editing: !!rewardId || !!taskId });
-    fillRequestRewards(); fillRequestTasks();
+    fillRequestRewards(); fillRequestTasks(); fillRequestRoutes(routeId);
     $("#request-kind").value = kind || "permission";
     if (rewardId) $("#request-reward").value = rewardId;
     $("#request-task").value = taskId && $(`#request-task option[value="${CSS.escape(taskId)}"]`) ? taskId : "";
@@ -3504,6 +3628,8 @@
     const k = $("#request-kind").value;
     $("#request-reward-row").hidden = k !== "reward";
     $("#request-task-row").hidden = k !== "task";
+    $("#request-route-row").hidden = k !== "route";
+    showRequestRoute();
     const opt = $("#request-task").selectedOptions[0];
     const about = k === "task" && !!$("#request-task").value, step = !!(opt && opt.dataset.step);
     $("#request-change-row").hidden = !about;
@@ -3512,9 +3638,9 @@
     if (step) $("#request-change").value = "change";
     const change = $("#request-change").value;
     $("#request-until-row").hidden = !about || change !== "pause";
-    $("#request-text-label").textContent = about ? (change === "change" ? "What should change?" : "Why? (optional)")
+    $("#request-text-label").textContent = k === "route" ? "Anything to add? (optional)" : about ? (change === "change" ? "What should change?" : "Why? (optional)")
       : k === "reward" ? "Message (optional)" : k === "attention" ? "What would you like? (optional)" : k === "task" ? "Which task or change?" : "What would you like to do?";
-    $("#request-text").placeholder = about ? (change === "change" ? "e.g. Can it be 15 minutes instead of 30?" : change === "pause" ? "e.g. I'm away this week" : "e.g. It doesn't fit my days any more")
+    $("#request-text").placeholder = k === "route" ? "e.g. A loop by the river, about 30 minutes" : about ? (change === "change" ? "e.g. Can it be 15 minutes instead of 30?" : change === "pause" ? "e.g. I'm away this week" : "e.g. It doesn't fit my days any more")
       : k === "permission" ? "e.g. May I stay up until 11 tonight?" : k === "task" ? "e.g. Add a short walk every morning" : k === "attention" ? "e.g. Cuddles and a movie" : "";
   }
   $("#request-kind").addEventListener("change", syncRequestKind);
@@ -3524,7 +3650,12 @@
   $("#request-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const kind = $("#request-kind").value, taskId = kind === "task" ? $("#request-task").value : "";
-    const res = C.sendRequest(state, { kind, rewardId: $("#request-reward").value, text: $("#request-text").value, later: $("#request-later").checked,
+    let res;
+    if (kind === "route") { // a route they made, for a task (2.19.1): travels as a "task" request with the route
+      const x = myRoute($("#request-route").value);
+      if (!x) { $("#err-request").textContent = "Choose a route, or make one in Tracker → My routes first."; return; }
+      res = C.sendRequest(state, { kind: "task", route: x.route, title: x.name, text: $("#request-text").value }, ctx());
+    } else res = C.sendRequest(state, { kind, rewardId: $("#request-reward").value, text: $("#request-text").value, later: $("#request-later").checked,
       ...(taskId ? { taskId, change: $("#request-change").value, until: $("#request-until").value } : {}) }, ctx());
     if (!res.ok) { $("#err-request").textContent = res.errors[0].message; return; }
     $("#request-dialog").close();
@@ -3542,6 +3673,7 @@
     if (!q) return;
     const act = b.dataset.act;
     if (act === "withdraw") { if (C.withdrawRequest(state, q.id, ctx()).ok) { save(); renderAll(); toast("Withdrawn"); } return; }
+    if (act === "keep-route" && q.route) { keepNewRoute(JSON.parse(JSON.stringify(q.route)), q.title || ""); return; }
     if (act === "approve" && q.kind === "task" && q.taskId && C.TASK_CHANGES.includes(q.change)) {
       // About one task (2.18.6): approving does what it asks.
       const t = C.openCopyOf(state, q.taskId) || state.tasks.find((x) => x.id === q.taskId);
@@ -3561,9 +3693,9 @@
     }
     if (act === "approve" && q.kind === "task") {
       // Turn the suggestion into a real task: the owner checks the details first.
-      openTaskDialog(null, { fixed: true });
+      openTaskDialog(null, { fixed: true, ...(q.route ? { route: JSON.parse(JSON.stringify(q.route)) } : {}) });
       taskFromRequestId = q.id;
-      $("#task-title").value = q.text.slice(0, 70);
+      $("#task-title").value = q.route && q.title ? q.title : q.text.slice(0, 70);
       return;
     }
     let answer = {};
@@ -6102,7 +6234,8 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
         onMediaReady(data);
         break;
       case "gpxOpened":
-        if (data.ok) routeFromGpx(String(data.content || ""), (route) => { routeDraft = route; renderRouteField(); toast(`Route imported: ${km(route.len)} 🗺️`); });
+        if (data.ok && gpxTarget === "mine") routeFromGpx(String(data.content || ""), (route) => keepNewRoute(route, gpxName(String(data.content || ""))));
+        else if (data.ok) routeFromGpx(String(data.content || ""), (route) => { routeDraft = route; renderRouteField(); toast(`Route imported: ${km(route.len)} 🗺️`); });
         else if (data.error) ask("Couldn't open that file", data.error, "OK", { alertOnly: true });
         break;
       case "gpxShared": {
