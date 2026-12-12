@@ -26,8 +26,14 @@ server and no third-party service**.
   - **Ask about a task (2.18.6):** 🙋 on any of the pup's open tasks (or Requests → A task or routine change → Which
     task?) asks to **pause it until a day** (up to 90 days), **change it**, or **take it off for good**. Approving does
     it on the owner's phone: a paused task moves to that day and can't be ticked before then (a repeating one's next copy
-    falls on or after it); taking it off deletes it (points earned stay); "change" opens the task's editor. Routine
-    steps can only be asked to change (they change with their routine). Older apps see the request as text.
+    falls on or after it); taking it off deletes it (points earned stay); "change" opens the task's editor. Older apps see the
+    request as text.
+  - **Routine steps (2.20.2)** can be asked to pause or taken off too. The change is made to the routine: a paused step
+    isn't set out until the day it's back (the routine card says "⏸️ Shower is paused until …"), the rest of the routine
+    and its streak go on; taking a step off removes it from the routine (not the only step: delete the routine instead).
+  - **Pausing directly (2.20.2):** whoever sets the tasks has ⏸️ on every open task and routine step: pick the day it's
+    back (up to 90 days). It works exactly like approving a pause request. On a routine, **Bring it back now** ends a
+    step's pause early.
   - On your own, you can do everything. Paired phones with the same role keep equal controls.
   - **Roles are locked while paired:** once the phones are owner and pup, neither phone can switch roles. The role picker is greyed out, and a backup or "Reset to demo data" can't change a role either. To change roles, unlink and pair again (pairing always needs both phones and a code). Unlinking, or a phone that isn't paired, goes back to "Just me".
 - **Clicker:**

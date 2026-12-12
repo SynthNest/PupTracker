@@ -3024,11 +3024,11 @@ test("requests about one task (2.18.6): pause until a day, take off for good, or
   syncBoth(owner, pup, at("2026-03-01T10:17"));
   assert.ok(C.answerRequest(owner, c.request.id, true, {}, O("2026-03-01T10:18")).ok);
   assert.equal(owner.tasks.find((t) => t.id === tidy.id).deleted, false);
-  // Routine steps: only "change".
+  // Routine steps can ask to pause or be taken off too (2.20.2; see the step-pause test).
   C.saveRoutine(owner, null, ROUTINE(), O("2026-03-01T07:00"));
   syncBoth(owner, pup, at("2026-03-01T10:20"));
   const step = pup.tasks.find((t) => t.routineId && !t.deleted);
-  assert.ok(step, "the routine made its steps"); assert.match(ask({ taskId: step.id, change: "pause", until: "2026-03-03" }, "2026-03-01T10:21").errors[0].message, /change with their routine/);
+  assert.ok(step, "the routine made its steps"); assert.ok(ask({ taskId: step.id, change: "pause", until: "2026-03-03" }, "2026-03-01T10:21").ok);
 });
 
 test("requests about one task survive an older owner app, a backup, and refuse bad fields", () => {
@@ -3514,4 +3514,75 @@ test("step-goal tasks: counted on the pup's phone, handed in or counting by them
   assert.ok(back.data.walks.some((w) => w.kind === "steps"));
   const rep = C.addTask(owner, { ...task("Daily 5k"), repeat: { freq: "daily" }, steps: { goal: 5000 } }, O("2026-03-02T09:00")).task;
   assert.equal(C.updateTask(owner, rep.id, { ...task("Daily 5k"), repeat: { freq: "daily" }, steps: null }, O("2026-03-02T09:01")).task.steps, undefined);
+});
+
+
+// ------------------------------------------------------------------ pausing (2.20.2)
+test("pausing a routine step: asked by the pup or done by the owner; the routine and its streak go on without it", () => {
+  const { owner, pup } = ownerPup();
+  const r = C.saveRoutine(owner, null, ROUTINE(), O("2026-03-01T07:00")).routine;
+  syncBoth(owner, pup, at("2026-03-01T07:01"));
+  const water = pup.tasks.find((t) => t.routineId && !t.deleted && t.title === "Water" && t.due.startsWith("2026-03-01"));
+  // The pup asks to pause "Water" until the 4th; nothing changes until the owner approves.
+  const q = C.sendRequest(pup, { kind: "task", taskId: water.id, change: "pause", until: "2026-03-04", text: "Sore hand" }, P("2026-03-01T07:10"));
+  assert.ok(q.ok); assert.match(q.request.text, /Pause “Water” until/);
+  assert.equal(C.sendRequest(pup, { kind: "task", taskId: water.id, change: "pause", until: "2026-03-05" }, P("2026-03-01T07:11")).ok, false, "one at a time");
+  assert.ok(C.pendingTaskRequest(pup, water.id));
+  syncBoth(owner, pup, at("2026-03-01T07:12"));
+  assert.equal(C.answerRequest(pup, q.request.id, true, {}, P("2026-03-01T07:13")).ok, false, "the pup can't approve it");
+  assert.ok(C.answerRequest(owner, q.request.id, true, {}, O("2026-03-01T07:14")).ok);
+  syncBoth(owner, pup, at("2026-03-01T07:15"));
+  for (const s of [owner, pup]) {
+    assert.equal(s.routines[0].steps.find((x) => x.title === "Water").pausedUntil, "2026-03-04");
+    assert.deepEqual(stepsOn(s, "2026-03-01").map((t) => t.title), ["Make the bed"], "today's Water went away");
+    const b = C.routineBoard(s, at("2026-03-01T08:00"))[0];
+    assert.deepEqual(b.paused.map((x) => x.title), ["Water"]);
+  }
+  // Doing the rest keeps the streak; Water comes back on the 4th by itself.
+  C.completeTask(pup, stepsOn(pup, "2026-03-01")[0].id, P("2026-03-01T08:00"));
+  syncBoth(owner, pup, at("2026-03-01T08:01"));
+  assert.equal(C.routineBoard(owner, at("2026-03-01T08:02"))[0].streak.current, 1);
+  C.syncRoutineTasks(owner, O("2026-03-03T07:00"));
+  assert.deepEqual(stepsOn(owner, "2026-03-04").map((t) => t.title).sort(), ["Make the bed", "Water"]);
+  assert.deepEqual(stepsOn(owner, "2026-03-03").map((t) => t.title), ["Make the bed"]);
+  // Editing the routine keeps the pause; the owner can bring it back early or pause directly.
+  const edited = C.saveRoutine(owner, r.id, { ...ROUTINE({ title: "Morning!" }), steps: owner.routines[0].steps.map((x) => ({ id: x.id, title: x.title, points: x.points, proof: x.proof })) }, O("2026-03-03T07:05"));
+  assert.equal(edited.routine.steps.find((x) => x.title === "Water").pausedUntil, "2026-03-04");
+  assert.ok(C.pauseRoutineStep(owner, r.id, edited.routine.steps[1].id, "", O("2026-03-03T07:06")).ok);
+  assert.deepEqual(stepsOn(owner, "2026-03-03").map((t) => t.title).sort(), ["Make the bed", "Water"], "back today");
+  assert.equal(C.pauseRoutineStep(pup, r.id, edited.routine.steps[1].id, "2026-03-10", P("2026-03-03T07:07")).ok, false, "only the owner");
+  const bed = stepsOn(owner, "2026-03-03").find((t) => t.title === "Make the bed");
+  assert.match(C.pauseTask(owner, bed.id, "2026-03-03", O("2026-03-03T07:08")).errors[0].message, /after today/);
+  assert.match(C.pauseTask(owner, bed.id, "2026-09-01", O("2026-03-03T07:08")).errors[0].message, /at most 90/);
+  assert.ok(C.pauseTask(owner, bed.id, "2026-03-06", O("2026-03-03T07:09")).ok);
+  assert.equal(owner.routines[0].steps.find((x) => x.title === "Make the bed").pausedUntil, "2026-03-06");
+  // Taking a step off for good, by request: gone from the routine; the only step can't be.
+  syncBoth(owner, pup, at("2026-03-03T07:10"));
+  const w2 = stepsOn(pup, "2026-03-03").find((t) => t.title === "Water");
+  const off = C.sendRequest(pup, { kind: "task", taskId: w2.id, change: "remove" }, P("2026-03-03T07:11")).request;
+  syncBoth(owner, pup, at("2026-03-03T07:12"));
+  assert.ok(C.answerRequest(owner, off.id, true, {}, O("2026-03-03T07:13")).ok);
+  assert.deepEqual(owner.routines[0].steps.map((x) => x.title), ["Make the bed"]);
+  syncBoth(owner, pup, at("2026-03-03T07:14"));
+  const bedNow = pup.tasks.find((t) => t.routineId && !t.deleted && t.title === "Make the bed");
+  const lastOff = bedNow ? C.sendRequest(pup, { kind: "task", taskId: bedNow.id, change: "remove" }, P("2026-03-03T07:15")) : null;
+  if (lastOff && lastOff.ok) { syncBoth(owner, pup, at("2026-03-03T07:16")); assert.match(C.answerRequest(owner, lastOff.request.id, true, {}, O("2026-03-03T07:17")).errors[0].message, /only step/); }
+  // Pauses survive a backup and a sync with an older app's routine (which keeps the step without the date).
+  const back = C.parseBackup(JSON.stringify(C.serializeBackup(owner, 1)), O("2026-03-03T08:00"));
+  assert.ok(back.ok);
+  const bad = JSON.parse(JSON.stringify(C.syncPayload(owner, at("2026-03-03T08:00"))));
+  bad.data.routines[0].steps[0].pausedUntil = "soon";
+  assert.equal(C.validateSyncPayload(bad).ok, false, "a broken pause date is refused");
+});
+
+test("the one who sets tasks pauses a task directly, the same as approving a pause request", () => {
+  const { owner, pup } = ownerPup();
+  const t = C.addTask(owner, { ...task("Run"), repeat: { freq: "daily" } }, O("2026-03-01T09:05")).task;
+  syncBoth(owner, pup, at("2026-03-01T09:06"));
+  assert.equal(C.pauseTask(pup, t.id, "2026-03-05", P("2026-03-01T09:07")).ok, false, "a pup can't pause their own tasks");
+  const res = C.pauseTask(owner, t.id, "2026-03-05", O("2026-03-01T09:08"));
+  assert.ok(res.ok);
+  assert.equal(res.task.due.slice(0, 10), "2026-03-05"); assert.equal(res.task.notBefore, "2026-03-05T00:00");
+  syncBoth(owner, pup, at("2026-03-01T09:09"));
+  assert.equal(C.completeTask(pup, t.id, P("2026-03-02T10:00")).ok, false, "locked until then");
 });

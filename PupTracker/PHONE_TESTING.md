@@ -410,6 +410,16 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] Tracker → 🚶 Walks lists them. With an older app on the other phone, a route task shows as a normal proof task
       there, and ticking it from the old app doesn't earn points on the owner's phone.
 
+## 4zza. Pausing tasks and routine steps (2.20.2, the owner's phone needs it)
+- [ ] Pup: 🙋 on a routine step (e.g. Shower) → "Pause it for a while" is available (with a note that it changes the
+      routine) → Back on a day → Send. The step shows "🙋 Asked to pause it until …".
+- [ ] Owner: **Pause it** → "The routine goes on without this step…" → the step disappears from today on both phones,
+      the routine card says "⏸️ Shower is paused until …", and finishing the other steps keeps the streak.
+- [ ] Owner: **Bring it back now** → the step is back today. On the day it's due back it returns by itself.
+- [ ] Owner: ⏸️ on a normal task → Back on (today is refused) → Pause → "Opens …" and it can't be ticked before then.
+      ⏸️ on a routine step pauses that step the same way. The pup has no ⏸️ buttons.
+- [ ] A routine step asked "Take it off for good" → approving removes it from the routine (the only step can't be).
+
 ## 4zw. Asking about a task (2.18.6, both phones need it)
 - [ ] As the pup, 🙋 on a task → Pause it, Back on a day → Send: the task shows "🙋 Asked to pause it until …". On the
       owner's phone the request says "⏸️ Pause “…” until …" with **Pause it**; approving moves the task to that day
