@@ -427,6 +427,19 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zze. Waiting requests, short pauses, whole routines, forgiving (2.21.0, both phones need it)
+Needs an active "Missed tasks" agreement.
+- [ ] Sub: 🙋 on a task due soon → Pause → Send. The owner doesn't answer. After the deadline the task is still open on
+      both phones ("It isn't missed while this waits"), no points came off, no "missed" notification came.
+- [ ] Owner: **Pause it** after the deadline → it moves as asked. Or **Decline** → the sub has an hour; then it's missed.
+- [ ] Pause for "Some hours and minutes" (asked, and with the owner's ⏸️): the preview shows the new time; a daily
+      task is back at its usual time tomorrow.
+- [ ] Routine card: 🙋 (sub) / ⏸️ (owner) pauses the whole routine, for hours today or until a day. The card says "The
+      whole routine is paused until …"; **Bring it back now** works; the streak is as it was.
+- [ ] Owner: Forgive → **Open it again** (points back, can be done late) and **Count as done** (points back plus the
+      task's points, listed under Completed, locked for the sub).
+- [ ] A missed task shows "leaves this list in … h" and is gone a day later on both phones; the points stay off.
+
 ## 4zzb. Routine reminders after finishing (2.20.3)
 - [ ] Settings → Reminders → "1 day before". Finish today's routine early: no "routine due in 1 day" notification comes
       at today's routine time. Tomorrow's routine still reminds on its own day. A routine on, say, Mondays only can

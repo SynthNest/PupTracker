@@ -1534,7 +1534,7 @@ test("routines: the owner sets one up; each day's steps become tasks on both pho
   assert.ok(C.completeTask(pup, board[0].steps[0].id, P("2026-03-01T07:05")).ok);
   assert.equal(C.completeTask(pup, board[0].steps[1].id, P("2026-03-01T07:05")).reason, "proof", "a step can need proof");
   // One countdown for the whole routine, without a Done button.
-  const rem = C.computeReminders(pup, at("2026-03-01T07:06")).filter((x) => x.task.startsWith("rt-"));
+  const rem = C.computeReminders(pup, at("2026-03-01T07:06")).filter((x) => x.task && x.task.startsWith("rt-"));
   assert.ok(rem.length >= 2 && rem.every((x) => x.proof === true));
   assert.equal(new Set(rem.map((x) => x.task)).size, 2, "today's and tomorrow's");
   // Editing: a step removed goes from today's list unless something happened to it.
@@ -3610,4 +3610,284 @@ test("routine reminders never come on another day the routine runs (a long lead 
   C.syncRoutineTasks(p2, P("2026-03-03T06:01"));
   Object.assign(p2.settings, { notifications: true, countdown: false, leadMinutes: 1440 });
   assert.ok(rt(p2, "2026-03-03T06:02", "2026-03-04T00:00").some((r) => r.at === at("2026-03-03T10:30")), "Tuesday reminder for Wednesday");
+});
+
+// ------------------------------------------------------------------ waiting requests, short pauses, forgiving as done (2.21.0)
+const balance = (s) => C.foldLedger(s.ledger, "d-b").balance;
+const dueOf = (s, id) => s.tasks.find((t) => t.id === id).due;
+/** An owner and pup with a missed agreement (−5, 12 points) and a task due 20:00 on 1 March. */
+function waitingSetup(extra) {
+  const { owner, pup } = missedSetup();
+  const t = C.addTask(owner, { ...task("Fetch"), ...extra }, O("2026-03-01T10:05")).task;
+  syncBoth(owner, pup, at("2026-03-01T10:06"));
+  return { owner, pup, t };
+}
+const askP = (pup, input, when) => C.sendRequest(pup, { kind: "task", change: "pause", ...input }, P(when));
+
+test("a request sent before the deadline and not answered: the task isn't missed, on either phone", () => {
+  const { owner, pup, t } = waitingSetup();
+  const q = askP(pup, { taskId: t.id, until: "2026-03-04" }, "2026-03-01T19:50").request;
+  syncBoth(owner, pup, at("2026-03-01T19:51"));
+  for (const s of [owner, pup]) assert.ok(!C.computeReminders(s, at("2026-03-01T19:55")).some((x) => x.kind === "missed" && x.task === t.id), "no missed notice is set");
+  assert.deepEqual(C.processMissed(pup, P("2026-03-01T20:05")), []);
+  assert.deepEqual(C.processMissed(owner, O("2026-03-02T08:00")), [], "still waiting the next morning");
+  assert.equal(balance(owner), 12);
+  // Approved long after the deadline: it moves as asked, nothing was lost, and the new deadline counts as usual.
+  assert.ok(C.answerRequest(owner, q.id, true, {}, O("2026-03-02T08:05")).ok);
+  syncBoth(owner, pup, at("2026-03-02T08:06"));
+  assert.equal(dueOf(pup, t.id), "2026-03-04T20:00");
+  assert.deepEqual(C.processMissed(pup, P("2026-03-02T12:00")), []);
+  assert.equal(C.processMissed(pup, P("2026-03-04T20:01")).length, 1);
+});
+
+test("a request answered 'no' after the deadline leaves an hour to do it; withdrawing or asking late doesn't help", () => {
+  const { owner, pup, t } = waitingSetup();
+  const q = askP(pup, { taskId: t.id, minutes: 60 }, "2026-03-01T19:50").request;
+  syncBoth(owner, pup, at("2026-03-01T19:51"));
+  C.answerRequest(owner, q.id, false, {}, O("2026-03-01T21:00"));
+  syncBoth(owner, pup, at("2026-03-01T21:01"));
+  assert.equal(C.computeReminders(pup, at("2026-03-01T21:02")).find((x) => x.kind === "missed").at, at("2026-03-01T22:00"), "the missed notice moves along");
+  assert.deepEqual(C.processMissed(pup, P("2026-03-01T21:59")), []);
+  assert.equal(askP(pup, { taskId: t.id, minutes: 60 }, "2026-03-01T21:30").ok, true); // asking again after the deadline...
+  const m = C.processMissed(pup, P("2026-03-01T22:00"));
+  assert.equal(m.length, 1, "...changes nothing"); assert.equal(m[0].at, at("2026-03-01T22:00")); assert.equal(balance(pup), 7);
+  // Withdrawn after the deadline: missed at once.
+  const b = waitingSetup();
+  const q2 = askP(b.pup, { taskId: b.t.id, minutes: 60 }, "2026-03-01T19:50").request;
+  C.withdrawRequest(b.pup, q2.id, P("2026-03-01T20:30"));
+  assert.equal(C.processMissed(b.pup, P("2026-03-01T20:31")).length, 1);
+  // A "no" before the deadline changes nothing about it.
+  const c = waitingSetup();
+  const q3 = askP(c.pup, { taskId: c.t.id, minutes: 60 }, "2026-03-01T19:00").request;
+  syncBoth(c.owner, c.pup, at("2026-03-01T19:01"));
+  C.answerRequest(c.owner, q3.id, false, {}, O("2026-03-01T19:30"));
+  assert.equal(C.processMissed(c.owner, O("2026-03-01T20:01")).length, 1);
+});
+
+test("the owner's phone counted it as missed before the request arrived: taken back, then settled by the answer", () => {
+  for (const daily of [false, true]) {
+    const { owner, pup, t } = waitingSetup(daily ? { repeat: { freq: "daily" } } : {});
+    const q = askP(pup, { taskId: t.id, until: "2026-03-04" }, "2026-03-01T19:50").request; // offline
+    assert.equal(C.processMissed(owner, O("2026-03-01T20:05")).length, 1);
+    assert.equal(balance(owner), 7);
+    syncBoth(owner, pup, at("2026-03-01T20:10"));
+    for (const [s, c] of [[owner, O], [pup, P]]) {
+      C.processMissed(s, c("2026-03-01T20:11"));
+      assert.equal(balance(s), 12, "the points are back");
+      assert.ok(C.visibleTasks(s).open.some((x) => x.id === t.id), "and it's open again");
+    }
+    syncBoth(owner, pup, at("2026-03-01T20:12"));
+    const no = structuredClone(owner); // two ways on from here
+    C.answerRequest(no, q.id, false, {}, O("2026-03-01T20:30"));
+    assert.deepEqual(C.processMissed(no, O("2026-03-01T21:29")), []);
+    assert.equal(C.processMissed(no, O("2026-03-01T21:30"))[0].id, "l-mx-" + t.id);
+    assert.equal(balance(no), 7, "declined and not done: missed once");
+    assert.deepEqual(C.processMissed(no, O("2026-03-01T21:31")).filter((e) => e.taskId === t.id), []);
+    assert.ok(C.forgiveMiss(no, t.id, O("2026-03-01T21:40")).ok);
+    assert.deepEqual(C.processMissed(no, O("2026-03-01T21:41")).filter((e) => e.taskId === t.id), [], "forgiven stays forgiven");
+    C.answerRequest(owner, q.id, true, {}, O("2026-03-01T20:30"));
+    assert.equal(dueOf(owner, t.id), "2026-03-04T20:00");
+    assert.equal(C.visibleTasks(owner).open.filter((x) => x.seriesId === t.seriesId).length, 1, "only one copy, also when the next one was made already");
+    assert.equal(C.processMissed(owner, O("2026-03-04T20:01")).filter((e) => e.taskId === t.id).length, 1, "the new deadline counts");
+  }
+});
+
+test("a request dated back can't undo an old miss, and only the person's own requests count", () => {
+  const { owner, pup, t } = waitingSetup();
+  C.processMissed(owner, O("2026-03-01T20:05"));
+  syncBoth(owner, pup, at("2026-03-01T20:06"));
+  const forged = { id: "rq-fake", at: at("2026-03-01T19:00"), by: "d-b", to: "d-a", kind: "task", text: "x", rewardId: "", title: "", cost: 0, taskId: t.id, change: "pause", until: "2026-03-09", status: "pending", reply: "", updatedAt: at("2026-03-01T19:00"), updatedBy: "d-b", deleted: false };
+  pup.requests.push(forged);
+  syncBoth(owner, pup, at("2026-03-03T10:00"));
+  C.processMissed(owner, O("2026-03-03T10:01"));
+  assert.equal(balance(owner), 7, "over a day later it stays missed");
+  // A forged answer (by the pup) doesn't excuse either.
+  const b = waitingSetup();
+  b.owner.requests.push({ ...forged, taskId: b.t.id, status: "approved", updatedAt: at("2026-03-01T20:00:30") + 60000 });
+  assert.equal(C.processMissed(b.owner, O("2026-03-01T20:05")).length, 1);
+});
+
+test("routine steps: held until their day is over, then excused; the streak doesn't break", () => {
+  const { owner, pup } = missedSetup();
+  const r = C.saveRoutine(owner, null, ROUTINE({ by: "20:00" }), O("2026-03-01T10:05")).routine;
+  syncBoth(owner, pup, at("2026-03-01T10:06"));
+  const [bed, water] = stepsOn(pup, "2026-03-01");
+  const q = askP(pup, { taskId: bed.id, until: "2026-03-05" }, "2026-03-01T19:00").request;
+  syncBoth(owner, pup, at("2026-03-01T19:01"));
+  const rem = C.computeReminders(pup, at("2026-03-01T19:30")).find((x) => x.kind === "missed" && x.id.includes("20260301"));
+  assert.match(rem.text, /−5 pts/, "only the other step counts in the notice");
+  assert.deepEqual(C.processMissed(owner, O("2026-03-01T20:01")).map((e) => e.taskId), [water.id], "the other step is missed as agreed");
+  assert.deepEqual(C.processMissed(owner, O("2026-03-01T23:59")), []);
+  assert.deepEqual(C.processMissed(owner, O("2026-03-02T00:01")), []);
+  assert.ok(owner.ledger.some((e) => e.id === "l-exc-" + bed.id), "its day is over: excused");
+  C.answerRequest(owner, q.id, false, {}, O("2026-03-02T09:00"));
+  assert.deepEqual(C.processMissed(owner, O("2026-03-02T11:00")), [], "a 'no' the next day doesn't cost yesterday's step");
+  assert.equal(C.processMissed(owner, O("2026-03-02T20:01")).length, 2, "today's count again");
+  assert.ok(r);
+});
+
+test("pausing for hours and minutes: the deadline moves, the next copy keeps its time", () => {
+  const { owner, pup, t } = waitingSetup({ repeat: { freq: "daily" } });
+  assert.match(askP(pup, { taskId: t.id, minutes: 4 }, "2026-03-01T19:00").errors[0].message, /at least 5 minutes/);
+  assert.match(askP(pup, { taskId: t.id, minutes: 1440 }, "2026-03-01T19:00").errors[0].message, /choose a day/);
+  assert.match(askP(pup, { taskId: t.id, minutes: "90" }, "2026-03-01T19:00").errors[0].message, /at least/);
+  const q = askP(pup, { taskId: t.id, minutes: 150, text: "Dinner ran late" }, "2026-03-01T19:00").request;
+  assert.equal(q.text, "⏸️ Pause “Fetch” for 2 h 30 min: Dinner ran late");
+  syncBoth(owner, pup, at("2026-03-01T19:01"));
+  assert.ok(C.answerRequest(owner, q.id, true, {}, O("2026-03-01T19:30")).ok);
+  syncBoth(owner, pup, at("2026-03-01T19:31"));
+  assert.equal(dueOf(pup, t.id), "2026-03-01T22:30");
+  assert.ok(!C.computeReminders(pup, at("2026-03-01T19:32")).some((x) => x.task === t.id && x.at < at("2026-03-01T21:30")));
+  assert.deepEqual(C.processMissed(pup, P("2026-03-01T20:01")), []);
+  const done = structuredClone(pup);
+  const res = C.completeTask(done, t.id, P("2026-03-01T20:05")); // sooner is fine
+  assert.ok(res.ok); assert.equal(res.next.due, "2026-03-02T20:00"); assert.equal(res.next.dueFrom, undefined);
+  assert.equal(C.processMissed(pup, P("2026-03-01T22:31")).length, 1, "the new deadline counts");
+  assert.ok(pup.tasks.some((x) => !x.deleted && x.seriesId === t.seriesId && x.due === "2026-03-02T20:00"));
+  // Approved after the deadline: counted from the answer. Twice, and past midnight, still keeps the usual time.
+  const b = waitingSetup({ repeat: { freq: "daily" } });
+  const q2 = askP(b.pup, { taskId: b.t.id, minutes: 120 }, "2026-03-01T19:50").request;
+  syncBoth(b.owner, b.pup, at("2026-03-01T19:51"));
+  assert.ok(C.answerRequest(b.owner, q2.id, true, {}, O("2026-03-01T21:15")).ok);
+  assert.equal(dueOf(b.owner, b.t.id), "2026-03-01T23:15");
+  assert.ok(C.delayTask(b.owner, b.t.id, 60, O("2026-03-01T21:16")).ok);
+  assert.equal(dueOf(b.owner, b.t.id), "2026-03-02T00:15");
+  assert.equal(C.completeTask(b.owner, b.t.id, O("2026-03-02T00:10")).next.due, "2026-03-02T20:00");
+  assert.equal(C.delayTask(b.pup, b.t.id, 60, P("2026-03-01T21:17")).ok, false, "a pup can't do it alone");
+  // Saved, synced and backed up with its usual time; a bad one is refused.
+  const back = JSON.parse(JSON.stringify(C.serializeBackup(b.owner, 1)));
+  assert.equal(C.parseBackup(JSON.stringify(back), O("2026-03-02T01:00")).data.tasks.find((x) => x.id === b.t.id).dueFrom, "2026-03-01T20:00");
+  back.data.tasks.find((x) => x.id === b.t.id).dueFrom = "soon";
+  assert.equal(C.parseBackup(JSON.stringify(back), O("2026-03-02T01:00")).ok, false);
+});
+
+test("an older app in between drops 'minutes' and 'routineId': the request keeps them", () => {
+  const { owner, pup, t } = waitingSetup();
+  const q = askP(pup, { taskId: t.id, minutes: 30 }, "2026-03-01T19:00").request;
+  const old = JSON.parse(JSON.stringify(C.syncPayload(pup, at("2026-03-01T19:01"))));
+  const oq = old.data.requests.find((x) => x.id === q.id);
+  delete oq.minutes; Object.assign(oq, { status: "declined", updatedAt: at("2026-03-01T19:05"), updatedBy: "d-a" });
+  const v = C.validateSyncPayload(old); assert.ok(v.ok);
+  C.applyMerge(pup, C.mergeShared(pup, v.data), at("2026-03-01T19:06"));
+  const mine = pup.requests.find((x) => x.id === q.id);
+  assert.equal(mine.status, "declined"); assert.equal(mine.minutes, 30);
+  const bad = JSON.parse(JSON.stringify(C.syncPayload(pup, at("2026-03-01T19:07"))));
+  bad.data.requests.find((x) => x.id === q.id).minutes = 1e9;
+  assert.equal(C.validateSyncPayload(bad).ok, false);
+  assert.ok(owner);
+});
+
+test("pausing a whole routine: until a day, or for some hours today; asked by the pup or done by the owner", () => {
+  const { owner, pup } = missedSetup();
+  const r = C.saveRoutine(owner, null, ROUTINE({ by: "20:00" }), O("2026-03-01T10:05")).routine;
+  syncBoth(owner, pup, at("2026-03-01T10:06"));
+  const bed = r.steps[0];
+  C.pauseRoutineStep(owner, r.id, bed.id, "2026-03-10", O("2026-03-01T10:07")); // one step is paused longer
+  assert.equal(C.pauseRoutine(pup, r.id, "2026-03-05", P("2026-03-01T10:08")).ok, false, "only whoever sets the tasks");
+  syncBoth(owner, pup, at("2026-03-01T10:09"));
+  const q = C.sendRequest(pup, { kind: "task", routineId: r.id, change: "pause", until: "2026-03-05", text: "Travelling" }, P("2026-03-01T11:00"));
+  assert.ok(q.ok, JSON.stringify(q.errors));
+  assert.equal(q.request.text, "⏸️ Pause “Morning (the whole routine)” until Mar 5: Travelling");
+  assert.match(C.sendRequest(pup, { kind: "task", routineId: r.id, change: "pause", minutes: 30 }, P("2026-03-01T11:01")).errors[0].message, /already a request/);
+  const water = stepsOn(pup, "2026-03-01")[0];
+  assert.equal(C.pendingTaskRequest(pup, water.id).id, q.request.id, "its steps show it too");
+  syncBoth(owner, pup, at("2026-03-01T11:02"));
+  assert.equal(owner.requests.find((x) => x.id === q.request.id).routineId, r.id);
+  assert.deepEqual(C.processMissed(owner, O("2026-03-01T20:05")), [], "not missed while the request waits");
+  assert.ok(C.answerRequest(owner, q.request.id, true, {}, O("2026-03-01T20:10")).ok);
+  syncBoth(owner, pup, at("2026-03-01T20:11"));
+  for (const s of [owner, pup]) {
+    const b = C.routineBoard(s, at("2026-03-01T20:12"))[0];
+    assert.equal(b.pausedAll, "2026-03-05"); assert.equal(b.steps.length, 0);
+    assert.deepEqual(b.paused.map((x) => x.title), ["Make the bed"], "the one paused longer is listed on its own");
+    assert.equal(stepsOn(s, "2026-03-02").length, 0);
+  }
+  // A step added meanwhile waits too; bringing the routine back leaves the longer pause.
+  C.saveRoutine(owner, r.id, { ...ROUTINE({ by: "20:00" }), steps: owner.routines[0].steps.concat([{ title: "Stretch", points: 1 }]) }, O("2026-03-02T09:00"));
+  assert.equal(C.routineBoard(owner, at("2026-03-02T09:01"))[0].pausedAll, "2026-03-05");
+  assert.ok(C.pauseRoutine(owner, r.id, "2026-03-07", O("2026-03-02T09:02")).ok, "another day");
+  assert.equal(C.routineBoard(owner, at("2026-03-02T09:03"))[0].pausedAll, "2026-03-07");
+  assert.ok(C.pauseRoutine(owner, r.id, "", O("2026-03-02T09:04")).ok);
+  assert.deepEqual(stepsOn(owner, "2026-03-02").map((t) => t.title).sort(), ["Stretch", "Water"]);
+  // For some hours: today's steps move together, stay on their day, and tomorrow is as usual.
+  syncBoth(owner, pup, at("2026-03-02T09:05"));
+  assert.match(C.delayRoutine(owner, r.id, 300, O("2026-03-02T09:06")).errors[0].message, /past midnight/);
+  assert.ok(C.delayRoutine(owner, r.id, 90, O("2026-03-02T09:07")).ok);
+  syncBoth(owner, pup, at("2026-03-02T09:08"));
+  for (const [s, c] of [[owner, O], [pup, P]]) {
+    C.syncRoutineTasks(s, c("2026-03-02T09:09"));
+    assert.deepEqual(stepsOn(s, "2026-03-02").map((t) => t.due), ["2026-03-02T21:30", "2026-03-02T21:30"], "upkeep leaves it");
+    assert.ok(stepsOn(s, "2026-03-03").every((t) => t.due === "2026-03-03T20:00"));
+  }
+  const ids = C.computeReminders(pup, at("2026-03-02T09:10")).filter((x) => x.task && x.task.startsWith("rt-") && x.at < at("2026-03-03T00:00"));
+  assert.ok(ids.length && ids.every((x) => C.activeNoticeIds(pup, at("2026-03-02T09:10")).includes(x.task)));
+  assert.equal(ids.find((x) => x.kind === "missed").at, at("2026-03-02T21:31"));
+  assert.equal(C.processMissed(pup, P("2026-03-02T21:31")).length, 2);
+  // Changing the routine's own time wins over the short pause.
+  const c = missedSetup();
+  const r2 = C.saveRoutine(c.owner, null, ROUTINE({ by: "20:00" }), O("2026-03-01T10:05")).routine;
+  C.delayRoutine(c.owner, r2.id, 60, O("2026-03-01T10:06"));
+  C.saveRoutine(c.owner, r2.id, { ...ROUTINE({ by: "22:30" }), steps: c.owner.routines[0].steps }, O("2026-03-01T10:07"));
+  assert.ok(stepsOn(c.owner, "2026-03-01").every((t) => t.due === "2026-03-01T22:30" && !t.dueFrom));
+});
+
+test("a short pause approved late: a routine stays on its day, and one approved the next day is excused", () => {
+  const { owner, pup } = missedSetup();
+  const r = C.saveRoutine(owner, null, ROUTINE({ by: "20:00" }), O("2026-03-01T10:05")).routine;
+  syncBoth(owner, pup, at("2026-03-01T10:06"));
+  const q = C.sendRequest(pup, { kind: "task", routineId: r.id, change: "pause", minutes: 120 }, P("2026-03-01T19:00")).request;
+  syncBoth(owner, pup, at("2026-03-01T19:01"));
+  const nextDay = structuredClone(owner);
+  assert.ok(C.answerRequest(owner, q.id, true, {}, O("2026-03-01T22:30")).ok);
+  assert.ok(stepsOn(owner, "2026-03-01").every((t) => t.due === "2026-03-01T23:59"));
+  assert.ok(C.answerRequest(nextDay, q.id, true, {}, O("2026-03-02T08:00")).ok);
+  assert.deepEqual(C.processMissed(nextDay, O("2026-03-02T09:30")), []);
+  assert.equal(balance(nextDay), 12);
+  assert.ok(stepsOn(nextDay, "2026-03-02").every((t) => t.due === "2026-03-02T20:00"), "today is as usual");
+});
+
+test("forgiving a missed task as done: points back, its own points too, locked; only the one who may forgive", () => {
+  const { owner, pup, t } = waitingSetup({ repeat: { freq: "daily" } });
+  C.processMissed(pup, P("2026-03-01T20:01"));
+  syncBoth(owner, pup, at("2026-03-01T20:02"));
+  assert.equal(balance(owner), 7);
+  assert.equal(C.forgiveMiss(pup, t.id, P("2026-03-01T20:03"), true).ok, false, "not the pup");
+  const res = C.forgiveMiss(owner, t.id, O("2026-03-01T20:04"), true);
+  assert.ok(res.ok && res.done); assert.equal(res.points, 5); assert.equal(res.earned, 10);
+  syncBoth(owner, pup, at("2026-03-01T20:05"));
+  for (const s of [owner, pup]) {
+    assert.equal(balance(s), 22);
+    assert.ok(C.isDone(s, t.id));
+    assert.equal(C.visibleTasks(s).missed.length, 0);
+    assert.equal(s.tasks.filter((x) => !x.deleted && x.seriesId === t.seriesId).length, 2, "one next copy");
+  }
+  assert.equal(C.forgiveMiss(owner, t.id, O("2026-03-01T20:06"), true).ok, false, "not twice");
+  // A forged one by the pup's phone is refused by the owner's.
+  const b = waitingSetup();
+  C.processMissed(b.owner, O("2026-03-01T20:01"));
+  syncBoth(b.owner, b.pup, at("2026-03-01T20:02"));
+  b.pup.ledger.push({ id: "l-fg-x", type: "forgive", taskId: b.t.id, title: "Forgiven", points: 5, at: at("2026-03-01T20:03"), by: "d-b", for: "d-b" },
+    { id: "l-x", type: "complete", taskId: b.t.id, title: "Fetch", points: 10, at: at("2026-03-01T20:04"), by: "d-b", for: "d-b", due: b.t.due });
+  syncBoth(b.owner, b.pup, at("2026-03-01T20:05"));
+  assert.equal(balance(b.owner), 7);
+});
+
+test("forgiving a routine step as done keeps the streak", () => {
+  const { owner, pup } = missedSetup();
+  const r = C.saveRoutine(owner, null, ROUTINE({ by: "20:00" }), O("2026-03-01T10:05")).routine;
+  syncBoth(owner, pup, at("2026-03-01T10:06"));
+  const [bed, water] = stepsOn(owner, "2026-03-01");
+  C.completeTask(owner, bed.id, O("2026-03-01T19:00"));
+  C.processMissed(owner, O("2026-03-01T20:01"));
+  assert.ok(C.forgiveMiss(owner, water.id, O("2026-03-01T20:10"), true).ok, "an owner may skip the proof");
+  assert.equal(C.routineStreak(owner, r, at("2026-03-01T20:11")).current, 1);
+});
+
+test("a missed task leaves the list after 24 hours; its points stay off", () => {
+  const { pup, t } = waitingSetup();
+  C.processMissed(pup, P("2026-03-01T20:01"));
+  assert.deepEqual(C.visibleTasks(pup, at("2026-03-02T20:00")).missed.map((x) => x.id), [t.id]);
+  const v = C.visibleTasks(pup, at("2026-03-02T20:01"));
+  assert.equal(v.missed.length, 0); assert.ok(!v.open.some((x) => x.id === t.id), "and it doesn't turn up as open");
+  assert.equal(balance(pup), 7);
 });

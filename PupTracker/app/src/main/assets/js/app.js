@@ -1103,9 +1103,10 @@
     // Asking about this task (2.18.6): whoever doesn't set the tasks can ask to pause, change or take it off.
     if (!done && !canManage() && state.partner && !headless) {
       const asked = C.pendingTaskRequest(state, t.id);
-      if (asked) proofMeta += `<span class="chip-wait">🙋 ${asked.change === "remove" ? "Asked to take it off" : asked.change === "pause" ? `Asked to pause it until ${esc(fmtUseBy(C.toMillis(asked.until + "T12:00")))}` : "Asked to change it"}</span> `;
+      if (asked) proofMeta += `<span class="chip-wait">🙋 ${asked.change === "remove" ? "Asked to take it off" : asked.change === "pause" ? `Asked to pause ${asked.routineId ? "the routine" : "it"} ${esc(pauseLength(asked))}` : "Asked to change it"}${earlier && C.askHold(state, t, Date.now()).wait ? ". It isn't missed while this waits" : ""}</span> `;
       else proofActions += `<button class="task-action" data-task-ask="${esc(t.id)}" aria-label="Ask about ${esc(t.title)}: pause, change or take it off" title="Ask to pause, change or take it off">🙋</button>`;
     }
+    if (t.dueFrom && !done) proofMeta += `<span class="chip-soft">⏸️ Paused: due ${esc(fmtDue(t.due))}</span> `;
     const titleEl = lead.startsWith("<input") ? `<label class="task-title" for="chk-${esc(t.id)}">` : `<span class="task-title"${lead.includes("data-handin") ? ` data-handin="${esc(t.id)}"` : lead.includes("data-walk=") ? ` data-walk="${esc(t.id)}"` : lead.includes("data-steps=") ? ` data-steps="${esc(t.id)}"` : ""}>`;
     // A routine step: its time and routine are shown on the routine card, and it's changed through the routine.
     const step = !!t.routineId;
@@ -1127,6 +1128,9 @@
       </div>` : ""}
     </article>`);
   }
+
+  /** How long a request asks to pause something: "until Fri, Mar 6" or "for 2 h 30 min". */
+  function pauseLength(q) { return q.minutes ? `for ${C.durationLabel(q.minutes)}` : `until ${fmtUseBy(C.toMillis(q.until + "T12:00"))}`; }
 
   /** What was said with a hand-in (its message) and, once approved, the approver's message, as lines under a task. */
   function taskNotes(sub, withReply) {
@@ -1677,38 +1681,85 @@
 
   // --- pausing a task or routine step directly (2.20.2): whoever sets the tasks
 
-  let pausingId = null;
-  function openPause(taskId) {
-    const home = relWhere((st) => st.tasks.some((x) => x.id === taskId && !x.deleted));
+  /** "Until a day" or "some hours and minutes" (2.21.0), in the pause dialog (p = "pause") and the request one ("request"). */
+  function pauseMinutes(p) {
+    const n = (id) => { const v = $(id).value.trim(); return v === "" ? 0 : Number(v); };
+    const h = n(`#${p}-hours`), m = n(`#${p}-minutes`);
+    return Number.isInteger(h) && Number.isInteger(m) && h >= 0 && m >= 0 ? h * 60 + m : NaN;
+  }
+  /** Set the fields up; `t` (may be missing): the task, or a step of the routine, to show the new deadline of. */
+  function resetPauseLength(p, t) {
+    const day = (n) => C.dateKey(new Date(Date.now() + n * 86400000));
+    $(`#${p}-until`).min = day(1); $(`#${p}-until`).max = day(C.TASK_PAUSE_MAX_DAYS); $(`#${p}-until`).value = day(3);
+    $(`#${p}-hours`).value = "1"; $(`#${p}-minutes`).value = "0";
+    $(`#${p}-how`).value = t && C.toMillis(t.due) - Date.now() < 86400000 ? "time" : "day";
+    showPauseLength(p, t);
+  }
+  function showPauseLength(p, t) {
+    const time = $(`#${p}-how`).value === "time", min = pauseMinutes(p);
+    $(`#${p}-time-row`).hidden = !time; $(`#${p}-day-row`).hidden = time;
+    const due = time && t && min >= 5 && min < 1440 ? C.delayedDue(t, min, Date.now()) : "";
+    $(`#${p}-preview`).textContent = !due ? "" : t.routineId && due.slice(0, 10) !== t.due.slice(0, 10) ? "That goes past midnight. Choose less time, or a day it should come back."
+      : `Due ${fmtDue(due)} instead of ${fmtDue(t.due)}. It can still be done sooner.`;
+  }
+
+  let pausing = null; // { taskId } or { routineId }
+  function pausingTask() {
+    if (!pausing) return null;
+    const st = dialogRel("#pause-dialog");
+    return pausing.taskId ? C.openCopyOf(st, pausing.taskId) : routineStepLeft(st, pausing.routineId);
+  }
+  /** A step of a routine still to do today, or null. */
+  function routineStepLeft(st, routineId) {
+    const b = C.routineBoard(st, Date.now()).find((x) => x.routine.id === routineId);
+    return (b && b.steps.find((t) => !b.folded.done.has(t.id) && !b.folded.failed.has(t.id))) || null;
+  }
+  function openPause(taskId, routineId) {
+    const home = relWhere((st) => (taskId ? st.tasks.some((x) => x.id === taskId && !x.deleted) : (st.routines || []).some((x) => x.id === routineId && !x.deleted)));
     if (!home) return;
     state = home;
-    const t = C.openCopyOf(state, taskId);
-    if (!t) { toast("That task is already done or gone."); return; }
-    pausingId = t.id;
-    const day = (n) => C.dateKey(new Date(Date.now() + n * 86400000));
-    $("#pause-title").textContent = `Pause “${t.title}”`;
-    $("#pause-hint").textContent = t.routineId
-      ? "This step isn't set out until the day it's back; the rest of the routine and its streak go on without it."
-      : "It moves to the day it's back and can't be ticked off before then. Nothing is missed or costs anything meanwhile.";
-    $("#pause-until").min = day(1); $("#pause-until").max = day(C.TASK_PAUSE_MAX_DAYS); $("#pause-until").value = day(3);
+    const t = taskId ? C.openCopyOf(state, taskId) : null, r = taskId ? null : state.routines.find((x) => x.id === routineId);
+    if (taskId && !t) { toast("That task is already done or gone."); return; }
+    pausing = t ? { taskId: t.id } : { routineId };
+    $("#pause-title").textContent = t ? `Pause “${t.title}”` : `Pause all of “${r.title}”`;
+    $("#pause-hint").textContent = r ? "The whole routine. For some hours: today's steps are due that much later. Until a day: no steps are set out before then. The streak waits."
+      : t.routineId ? "For some hours: this step is due that much later today. Until a day: it isn't set out before then; the rest of the routine and its streak go on without it."
+      : "For some hours: it's due that much later. Until a day: it moves there and can't be ticked off before then. Nothing is missed or costs anything meanwhile.";
     $("#err-pause").textContent = "";
     const d = $("#pause-dialog");
     d.dataset.rel = relOf(state);
+    resetPauseLength("pause", t || routineStepLeft(state, routineId));
     openDialog(d);
   }
+  for (const id of ["#pause-how", "#pause-hours", "#pause-minutes"]) $(id).addEventListener("input", () => showPauseLength("pause", pausingTask()));
   $("#pause-form").addEventListener("submit", (e) => {
     e.preventDefault();
     state = dialogRel("#pause-dialog");
-    const until = $("#pause-until").value;
-    const res = C.pauseTask(state, pausingId, until, ctx());
+    const until = $("#pause-until").value, min = pauseMinutes("pause"), time = $("#pause-how").value === "time";
+    const res = pausing.routineId
+      ? (time ? C.delayRoutine(state, pausing.routineId, min, ctx()) : until ? C.pauseRoutine(state, pausing.routineId, until, ctx()) : { ok: false, errors: [{ message: "Choose the day it should come back." }] })
+      : time ? C.delayTask(state, pausing.taskId, min, ctx()) : C.pauseTask(state, pausing.taskId, until, ctx());
     if (!res.ok) { $("#err-pause").textContent = res.errors[0].message; return; }
     $("#pause-dialog").close();
     const peer = state.partner && state.partner.deviceId; save(); renderAll(); if (peer) syncSoon([peer]);
-    toast(`Paused until ${fmtUseBy(C.toMillis(until + "T12:00"))} ⏸️`);
+    toast(time ? `Paused: due ${fmtDue(res.due || res.task.due)} ⏸️` : `Paused until ${fmtUseBy(C.toMillis(until + "T12:00"))} ⏸️`);
   });
   document.addEventListener("click", async (e) => {
     const pb = e.target.closest("[data-task-pause]");
     if (pb) { openPause(pb.dataset.taskPause); return; }
+    const pr = e.target.closest("[data-routine-pause]");
+    if (pr) { openPause("", pr.dataset.routinePause); return; }
+    const back = e.target.closest("[data-routine-resume]");
+    if (back) {
+      const st = relWhere((x) => (x.routines || []).some((y) => y.id === back.dataset.routineResume && !y.deleted));
+      if (!st) return;
+      state = st;
+      const done = C.pauseRoutine(state, back.dataset.routineResume, "", ctx());
+      if (!done.ok) { toast(done.errors[0].message); return; }
+      const p = state.partner && state.partner.deviceId; save(); renderAll(); if (p) syncSoon([p]);
+      toast("The routine is back ▶️");
+      return;
+    }
     const rb = e.target.closest("[data-step-resume]");
     if (!rb) return;
     const [rid, sid] = rb.dataset.stepResume.split(":");
@@ -2151,11 +2202,12 @@
   function missedRow(t, folded) {
     const e = folded.failed.get(t.id);
     const pts = e && e.points ? `−${Math.abs(e.points)} pts` : "0 pts";
+    const left = e ? Math.max(1, Math.ceil((e.at + C.MISSED_SHOW_MS - Date.now()) / 3600000)) : 0; // listed for a day (2.21.0)
     return tagRel(`<article class="task missed">
       <span class="task-lock" aria-hidden="true">⏰</span>
       <div class="task-main">
         <span class="task-title">${esc(t.title)}</span>
-        <div class="task-meta">${t.routineId ? "" : relChip()}<span class="chip-soft">Missed</span> was ${esc(fmtDue(t.due))}</div>
+        <div class="task-meta">${t.routineId ? "" : relChip()}<span class="chip-soft">Missed</span> was ${esc(fmtDue(t.due))}${left ? ` · leaves this list in ${left} h` : ""}</div>
       </div>
       <span class="points minus">${pts}</span>
       ${C.canForgive(state, state.deviceId) ? `<div class="task-actions"><button class="task-action" data-forgive="${esc(t.id)}" aria-label="Forgive ${esc(t.title)}">Forgive</button></div>` : ""}
@@ -2243,7 +2295,7 @@
         : "Tasks are reminders and agreements, not punishments. Either person can pause, reschedule or remove an item at any time.";
       const ma = C.missedAgreement(state, Date.now());
       if (ma && (iAmPup() || iAmOwner() || R().mode === "solo")) {
-        $("#tasks-foot").textContent = `Agreed: a task not done a minute after it's due is missed and locked${ma.points ? `, and costs ${ma.points} pts` : ""}. Never while paused or after a yellow or red check-in. ${C.canForgive(state, state.deviceId) ? "You can forgive a missed task." : `Only your ${ownerWord().toLowerCase()} can forgive one.`}`;
+        $("#tasks-foot").textContent = `Agreed: a task not done a minute after it's due is missed and locked${ma.points ? `, and costs ${ma.points} pts` : ""}. Never while paused, after a yellow or red check-in, or while a request about it waits. ${C.canForgive(state, state.deviceId) ? "You can forgive a missed task within 24 hours." : `Only your ${ownerWord().toLowerCase()} can forgive one, within 24 hours.`}`;
       }
     }
     const pupOnly = shownRels().every((st) => withRel(st, iAmPup));
@@ -2266,7 +2318,7 @@
     const me = state.deviceId, toMe = q.to === me;
     const buttons = [];
     if (toMe && q.status === "pending") {
-      const yes = q.kind !== "task" ? "Approve" : q.route ? "🐾 Make a task" : !q.taskId ? "Add as task" : q.change === "remove" ? "Take it off" : q.change === "pause" ? "Pause it" : "Approve and edit";
+      const yes = q.kind !== "task" ? "Approve" : q.route ? "🐾 Make a task" : !q.taskId && !q.routineId ? "Add as task" : q.change === "remove" ? "Take it off" : q.change === "pause" ? "Pause it" : "Approve and edit";
       buttons.push(`<button class="primary small" data-request="${esc(q.id)}" data-act="approve">${yes}</button>`);
       buttons.push(`<button class="task-action" data-request="${esc(q.id)}" data-act="decline">Decline</button>`);
     }
@@ -2274,7 +2326,7 @@
     if (!toMe && q.status === "pending") buttons.push(`<button class="task-action" data-request="${esc(q.id)}" data-act="withdraw">Withdraw</button>`);
     const head = toMe ? `From ${esc(personName(q.by))}` : `To ${esc(personName(q.to))}`;
     return `<article class="agreement request ${q.status}">
-      <h4>${q.taskId || q.route ? "" : `<span aria-hidden="true">${REQ_ICON[q.kind]}</span> `}${esc(C.requestLabel(q))}</h4>
+      <h4>${q.taskId || q.routineId || q.route ? "" : `<span aria-hidden="true">${REQ_ICON[q.kind]}</span> `}${esc(C.requestLabel(q))}</h4>
       ${q.route ? `<div class="request-route-map">${routeSvg(q.route, { small: true })}</div>` : ""}
       ${q.kind === "reward" && q.text ? `<p class="agreement-details">${esc(q.text)}</p>` : ""}
       ${q.reply ? `<p class="agreement-details">Reply: “${esc(q.reply)}”</p>` : ""}
@@ -2785,9 +2837,11 @@
       const f = C.foldLedger(state.ledger).failed.get(fg.dataset.forgive);
       if (!t || !f) return;
       const pts = Math.abs(f.points);
-      if (!await ask(`Forgive "${t.title}"?`, `${pts ? `The ${pts} points go back and ` : ""}the task opens again so it can still be done. It won't count as missed again.`, "Forgive")) return;
-      const r = C.forgiveMiss(state, t.id, ctx());
-      if (r.ok) { save(); renderAll(); toast(`Forgiven${pts ? `: +${pts} pts back` : ""} 💞`); } else toast(r.reason);
+      // Two ways (2.21.0): it opens again, or it counts as done and earns its points.
+      const how = await ask(`Forgive "${t.title}"?`, `${pts ? `The ${pts} points go back either way. ` : ""}“Open it again”: it can still be done, and won't count as missed again. “Count as done”: it's completed now${t.points ? ` and earns its ${t.points} points` : ""}.`, "Open it again", { extraLabel: "Count as done" });
+      if (!how) return;
+      const r = C.forgiveMiss(state, t.id, ctx(), how === "extra");
+      if (r.ok) { save(); renderAll(); toast(r.done ? `Forgiven and done: +${r.points + r.earned} pts 💞` : `Forgiven${pts ? `: +${pts} pts back` : ""} 💞`); } else toast(r.reason);
       return;
     }
     const del = e.target.closest("[data-delete]");
@@ -3712,7 +3766,7 @@
 
   const KIND_INFO = {
     rule: { title: "Rules and protocols", hint: "Counts only when both of you agree. Either of you can withdraw at any time." },
-    missed: { title: "Missed tasks", hint: "A task that isn't done a minute after it's due is marked missed and locked, and this many points come off (0–50, never below zero). Only tasks due after you both agree count. Never while the pup is paused or near a red check-in. Near a yellow one, the owner decides after you talk whether a task is still due (until then it's excused). Either of you can withdraw at any time, and the owner can forgive a missed task." },
+    missed: { title: "Missed tasks", hint: "A task that isn't done a minute after it's due is marked missed and locked, and this many points come off (0–50, never below zero). Only tasks due after you both agree count. Never while the pup is paused or near a red check-in. Near a yellow one, the owner decides after you talk whether a task is still due (until then it's excused). Not while a request to pause or change it, sent before the deadline, waits for an answer. Either of you can withdraw at any time, and the owner can forgive a missed task within 24 hours; after that it leaves the list." },
     selfclick: { title: "Self-click price", hint: "What one self-click costs the pup (0–50 points). The pup can then click themselves from the home screen. Both of you agree, and either can withdraw." },
     deduction: { title: "Point deductions", hint: "How many points the owner may take off at once, without asking, for a broken rule. Only works while the pup agrees, and never while either of you is paused or after a yellow or red check-in. At most 3 a day." },
     consequence: { title: "Agreed consequences", hint: "Something you both agree, in advance, can follow a broken rule. Only usable when both of you agree to it. The person receiving it can always decline." },
@@ -3941,10 +3995,20 @@
     }
     return list;
   }
+  /** The routines a request can ask to pause as a whole (2.21.0). */
+  function askableRoutines() {
+    return C.routineBoard(state, Date.now()).filter((b) => b.routine.active && !C.pendingRoutineRequest(state, b.routine.id)).map((b) => b.routine);
+  }
+  /** What the request form's chosen task or routine is due, for the pause's preview. */
+  function requestedTask() {
+    const v = $("#request-task").value;
+    return !v ? null : v.startsWith("r:") ? routineStepLeft(state, v.slice(2)) : C.openCopyOf(state, v);
+  }
   function fillRequestTasks() {
     const list = requestableTasks();
     $("#request-task").innerHTML = `<option value="">Something new (a new task, or another change)</option>`
-      + list.map((t) => `<option value="${esc(t.id)}"${t.step ? ` data-step="1"` : ""}>${esc(t.label)}</option>`).join("");
+      + list.map((t) => `<option value="${esc(t.id)}"${t.step ? ` data-step="1"` : ""}>${esc(t.label)}</option>`).join("")
+      + askableRoutines().map((r) => `<option value="r:${esc(r.id)}" data-routine="1">${esc(`${r.emoji} ${r.title}: the whole routine`)}</option>`).join("");
   }
   relPickHooks["request-form"] = () => { fillRequestRewards(); fillRequestTasks(); syncRequestKind(); };
   function fillRequestRoutes(routeId) {
@@ -3967,8 +4031,7 @@
     if (rewardId) $("#request-reward").value = rewardId;
     $("#request-task").value = taskId && $(`#request-task option[value="${CSS.escape(taskId)}"]`) ? taskId : "";
     $("#request-change").value = "pause";
-    const day = (n) => C.dateKey(new Date(Date.now() + n * 86400000));
-    $("#request-until").min = day(1); $("#request-until").max = day(90); $("#request-until").value = day(3);
+    resetPauseLength("request", requestedTask());
     $("#request-text").value = ""; $("#err-request").textContent = ""; $("#request-later").checked = false;
     syncRequestKind();
     openDialog($("#request-dialog"));
@@ -3981,20 +4044,24 @@
     $("#request-route-row").hidden = k !== "route";
     showRequestRoute();
     const opt = $("#request-task").selectedOptions[0];
-    const about = k === "task" && !!$("#request-task").value, step = !!(opt && opt.dataset.step);
+    const about = k === "task" && !!$("#request-task").value, step = !!(opt && opt.dataset.step), whole = !!(opt && opt.dataset.routine);
     $("#request-change-row").hidden = !about;
     // A routine step can be paused or taken off as well (2.20.2): the change is made to its routine.
-    for (const o of $("#request-change").options) o.disabled = false;
+    // A whole routine can be paused (2.21.0); changing one is better said in words.
+    if (whole) $("#request-change").value = "pause";
+    for (const o of $("#request-change").options) o.disabled = whole && o.value !== "pause";
     const change = $("#request-change").value;
     $("#request-step-hint").hidden = !about || !step;
     $("#request-until-row").hidden = !about || change !== "pause";
+    showPauseLength("request", requestedTask());
     $("#request-text-label").textContent = k === "route" ? "Anything to add? (optional)" : about ? (change === "change" ? "What should change?" : "Why? (optional)")
       : k === "reward" ? "Message (optional)" : k === "attention" ? "What would you like? (optional)" : k === "task" ? "Which task or change?" : "What would you like to do?";
     $("#request-text").placeholder = k === "route" ? "e.g. A loop by the river, about 30 minutes" : about ? (change === "change" ? "e.g. Can it be 15 minutes instead of 30?" : change === "pause" ? "e.g. I'm away this week" : "e.g. It doesn't fit my days any more")
       : k === "permission" ? "e.g. May I stay up until 11 tonight?" : k === "task" ? "e.g. Add a short walk every morning" : k === "attention" ? "e.g. Cuddles and a movie" : "";
   }
   $("#request-kind").addEventListener("change", syncRequestKind);
-  $("#request-task").addEventListener("change", syncRequestKind);
+  $("#request-task").addEventListener("change", () => { resetPauseLength("request", requestedTask()); syncRequestKind(); });
+  for (const id of ["#request-how", "#request-hours", "#request-minutes"]) $(id).addEventListener("input", () => showPauseLength("request", requestedTask()));
   $("#request-change").addEventListener("change", syncRequestKind);
   $("#request-open").addEventListener("click", () => openRequestDialog("permission"));
   $("#request-form").addEventListener("submit", (e) => {
@@ -4006,7 +4073,8 @@
       if (!x) { $("#err-request").textContent = "Choose a route, or make one in Tracker → My routes first."; return; }
       res = C.sendRequest(state, { kind: "task", route: x.route, title: x.name, text: $("#request-text").value }, ctx());
     } else res = C.sendRequest(state, { kind, rewardId: $("#request-reward").value, text: $("#request-text").value, later: $("#request-later").checked,
-      ...(taskId ? { taskId, change: $("#request-change").value, until: $("#request-until").value } : {}) }, ctx());
+      ...(taskId ? { ...(taskId.startsWith("r:") ? { routineId: taskId.slice(2) } : { taskId }), change: $("#request-change").value,
+        ...($("#request-change").value === "pause" && $("#request-how").value === "time" ? { minutes: pauseMinutes("request") } : { until: $("#request-until").value }) } : {}) }, ctx());
     if (!res.ok) { $("#err-request").textContent = res.errors[0].message; return; }
     $("#request-dialog").close();
     save(); renderAll(); toast(`Sent to ${memberName(res.request.to)} 🙋`);
@@ -4015,6 +4083,8 @@
     if (e.target.closest("[data-overview-requests]")) { selectTab("tasks"); $("#request-panel").scrollIntoView({ block: "start" }); return; }
     const ar = e.target.closest("[data-ask-reward]");
     if (ar) { openRequestDialog("reward", ar.dataset.askReward); return; }
+    const rq = e.target.closest("[data-routine-ask]");
+    if (rq) { const st = relWhere((s) => (s.routines || []).some((r) => r.id === rq.dataset.routineAsk)); if (st) withRel(st, () => openRequestDialog("task", "", "r:" + rq.dataset.routineAsk)); return; }
     const at = e.target.closest("[data-task-ask]");
     if (at) { const st = relWhere((s) => s.tasks.some((t) => t.id === at.dataset.taskAsk)); if (st) withRel(st, () => openRequestDialog("task", "", at.dataset.taskAsk)); return; }
     const b = e.target.closest("[data-request]");
@@ -4024,13 +4094,21 @@
     const act = b.dataset.act;
     if (act === "withdraw") { if (C.withdrawRequest(state, q.id, ctx()).ok) { save(); renderAll(); toast("Withdrawn"); } return; }
     if (act === "keep-route" && q.route) { keepNewRoute(JSON.parse(JSON.stringify(q.route)), q.title || ""); return; }
+    if (act === "approve" && q.kind === "task" && q.routineId) { // a whole routine (2.21.0)
+      const rt = (state.routines || []).find((x) => x.id === q.routineId && !x.deleted);
+      if (!await ask(`Pause all of “${rt ? rt.title : "this routine"}” ${pauseLength(q)}?`, q.minutes ? "What's left of it that day is due that much later, counted from its deadline, or from now if that's over." : "No steps are set out until then, and the streak waits. It comes back by itself that day.", "Pause it")) return;
+      const res = C.answerRequest(state, q.id, true, {}, ctx());
+      if (!res.ok) { await ask("Couldn't do that", res.errors[0].message, "OK", { alertOnly: true }); return; }
+      save(); renderAll(); toast("Paused ⏸️"); syncSoon([q.by]);
+      return;
+    }
     if (act === "approve" && q.kind === "task" && q.taskId && C.TASK_CHANGES.includes(q.change)) {
       // About one task (2.18.6): approving does what it asks.
       const t = C.openCopyOf(state, q.taskId) || state.tasks.find((x) => x.id === q.taskId);
       const title = t ? t.title : "this task";
       const step = !!(t && t.routineId);
       if (q.change === "remove" && !await ask(`Take “${title}” off for good?`, step ? "It's taken out of its routine for both of you. Points already earned stay." : "It's removed for both of you. Points already earned stay.", "Take it off")) return;
-      if (q.change === "pause" && !await ask(`Pause “${title}” until ${fmtUseBy(C.toMillis(q.until + "T12:00"))}?`, step ? "The routine goes on without this step until then, and its streak isn't affected. It comes back by itself that day." : "It comes back that day, and can't be ticked off before then.", "Pause it")) return;
+      if (q.change === "pause" && !await ask(`Pause “${title}” ${pauseLength(q)}?`, q.minutes ? `It's due ${t ? fmtDue(C.delayedDue(t, q.minutes, Date.now())) : "that much later"} instead, and can still be done sooner.` : step ? "The routine goes on without this step until then, and its streak isn't affected. It comes back by itself that day." : "It comes back that day, and can't be ticked off before then.", "Pause it")) return;
       const res = C.answerRequest(state, q.id, true, {}, ctx());
       if (!res.ok) { await ask("Couldn't do that", res.errors[0].message, "OK", { alertOnly: true }); return; }
       save(); renderAll();
@@ -5778,7 +5856,9 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     const r = b.routine, st = b.streak;
     const next = C.STREAK_BONUS.find(([d]) => st.current < d);
     let body;
+    const asked = canManage() || !state.partner ? null : C.pendingRoutineRequest(state, r.id);
     if (!r.active) body = `<p class="muted tiny">Resting for now. The streak waits.</p>`;
+    else if (b.pausedAll && !b.steps.length) body = "";
     else if (b.later) body = `<p class="muted tiny">🗓️ Starts ${esc(startsLabel(b.startsOn || r.start))}.</p>`;
     else if (!b.today) body = `<p class="muted tiny">Not today (${esc(daysLabel(r.days))}).</p>`;
     else if (!b.steps.length && b.startsOn) body = `<p class="muted tiny">Today's ${esc(fmtTime(r.by))} had already passed when this was set, so it starts ${esc(startsLabel(b.startsOn))}.</p>`;
@@ -5794,9 +5874,13 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
           <div class="task-meta">${relChip()}By ${esc(fmtTime(r.by))} · ${esc(daysLabel(r.days))}${b.today && b.steps.length ? ` · ${allDone ? "✨ " : ""}${b.done}/${b.steps.length} today` : ""}</div></div>
         <span class="routine-tools"><span class="streak-chip${st.current ? "" : " cold"}" title="Best: ${st.best} days" aria-label="${st.current} days in a row, best ${st.best}"><span class="flame" aria-hidden="true">🔥</span> ${st.current}</span>
         ${native && !headless ? `<button type="button" class="task-action speak-btn" data-speak-routine="${esc(r.id)}" data-rel="${esc(relOf(state))}" data-speak-key="r:${esc(r.id)}" aria-label="Read ${esc(r.title)} aloud" title="Read aloud">🔊</button>` : ""}
+        ${headless || !r.active || b.pausedAll ? "" : canManage() ? `<button type="button" class="task-action" data-routine-pause="${esc(r.id)}" aria-label="Pause all of ${esc(r.title)}" title="Pause the whole routine">⏸️</button>`
+          : state.partner && !asked ? `<button type="button" class="task-action" data-routine-ask="${esc(r.id)}" aria-label="Ask to pause all of ${esc(r.title)}" title="Ask to pause the whole routine">🙋</button>` : ""}
         ${canManage() ? `<button class="task-action" data-edit-routine="${esc(r.id)}" aria-label="Edit ${esc(r.title)}">Edit</button>` : ""}
         <button type="button" class="routine-fold" data-fold-routine="${esc(foldKey)}" aria-expanded="${folded ? "false" : "true"}" aria-label="${folded ? "Show" : "Hide"} the steps of ${esc(r.title)}"></button></span>
       </div>
+      ${b.pausedAll ? `<p class="muted tiny routine-off">⏸️ The whole routine is paused until ${esc(fmtUseBy(C.toMillis(b.pausedAll + "T12:00")))}. The streak waits.${canManage() ? ` <button type="button" class="link-button" data-routine-resume="${esc(r.id)}">Bring it back now</button>` : ""}</p>` : ""}
+      ${asked ? `<p class="muted tiny"><span class="chip-wait">🙋 Asked to pause the whole routine ${esc(pauseLength(asked))}</span></p>` : ""}
       ${folded ? "" : body}
       ${folded || !b.paused.length ? "" : `<div class="routine-paused">${b.paused.map((x) => `<p class="muted tiny">⏸️ <b>${esc(x.title)}</b> is paused until ${esc(fmtUseBy(C.toMillis(x.pausedUntil + "T12:00")))}.${canManage() ? ` <button type="button" class="link-button" data-step-resume="${esc(r.id)}:${esc(x.id)}">Bring it back now</button>` : ""}</p>`).join("")}</div>`}
       ${folded ? "" : allDone ? `<p class="routine-done">✨ All done today${st.current > 1 ? `: ${st.current} days in a row` : ""}!</p>` : ""}
@@ -6142,7 +6226,7 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     const er = e.target.closest("[data-edit-routine]");
     if (er) { const r = C.findRoutine(state, er.dataset.editRoutine); if (r) openRoutineDialog(r); return; }
     const fr = e.target.closest("[data-fold-routine]");
-    if (fr && !e.target.closest(".streak-chip")) {
+    if (fr && !e.target.closest(".streak-chip, [data-routine-pause], [data-routine-ask]")) {
       const key = fr.dataset.foldRoutine, card = fr.closest(".routine");
       setRoutineFold(key, !card.classList.contains("folded"));
       renderRoutines();
@@ -6758,6 +6842,9 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
   $("#update-check").addEventListener("click", () => { updateManual = true; updateMsg = "Checking…"; renderUpdates(); callNative("updateCheck"); });
   $("#update-install").addEventListener("click", startInstall);
   // Things that change with the clock alone: today's counts, letters becoming ready to open, a review falling due.
-  setInterval(() => { renderHeader(); renderLetters(); renderReviewPlan(); }, 60000);
+  setInterval(() => {
+    renderHeader(); renderLetters(); renderReviewPlan();
+    if (!$("#missed-section").hidden && !$("dialog[open]")) renderTasks(); // a missed task leaves the list after a day
+  }, 60000);
   setInterval(checkMissed, 15000);
 })();

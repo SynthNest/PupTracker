@@ -685,8 +685,22 @@
     <form method="dialog" id="pause-form" novalidate>
       <div class="dialog-head"><div><p class="eyebrow">PAUSE</p><h2 id="pause-title">Pause</h2></div><button type="button" class="icon-button" data-close aria-label="Close">✕</button></div>
       <p class="muted" id="pause-hint"></p>
-      <label for="pause-until">Back on</label>
-      <input type="date" id="pause-until" aria-describedby="err-pause">
+      <label for="pause-how">For how long?</label>
+      <select id="pause-how">
+        <option value="time">⏱️ Some hours and minutes</option>
+        <option value="day">📅 Until a day</option>
+      </select>
+      <div id="pause-time-row">
+        <div class="pause-time">
+          <label><input type="number" id="pause-hours" min="0" max="23" inputmode="numeric" value="1"> hours</label>
+          <label><input type="number" id="pause-minutes" min="0" max="59" step="5" inputmode="numeric" value="0"> minutes</label>
+        </div>
+        <p class="muted tiny" id="pause-preview" aria-live="polite"></p>
+      </div>
+      <div id="pause-day-row">
+        <label for="pause-until">Back on</label>
+        <input type="date" id="pause-until" aria-describedby="err-pause">
+      </div>
       <p class="field-error" id="err-pause" role="alert"></p>
       <div class="dialog-actions"><button type="button" class="secondary" data-close>Cancel</button><button type="submit" class="primary" id="pause-save">⏸️ Pause</button></div>
     </form>
@@ -876,8 +890,22 @@
             <option value="remove">🗑️ Take it off for good</option>
           </select>
           <div id="request-until-row">
-            <label for="request-until">Back on</label>
-            <input type="date" id="request-until">
+      <label for="request-how">For how long?</label>
+      <select id="request-how">
+        <option value="time">⏱️ Some hours and minutes</option>
+        <option value="day">📅 Until a day</option>
+      </select>
+      <div id="request-time-row">
+        <div class="pause-time">
+          <label><input type="number" id="request-hours" min="0" max="23" inputmode="numeric" value="1"> hours</label>
+          <label><input type="number" id="request-minutes" min="0" max="59" step="5" inputmode="numeric" value="0"> minutes</label>
+        </div>
+        <p class="muted tiny" id="request-preview" aria-live="polite"></p>
+      </div>
+            <div id="request-day-row">
+              <label for="request-until">Back on</label>
+              <input type="date" id="request-until">
+            </div>
           </div>
           <p class="muted tiny" id="request-step-hint" hidden>This is a routine step: a pause or a change is made to the routine, so every day's copy follows. The rest of the routine and its streak go on.</p>
         </div>

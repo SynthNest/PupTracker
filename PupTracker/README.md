@@ -34,6 +34,11 @@ server and no third-party service**.
   - **Pausing directly (2.20.2):** whoever sets the tasks has ⏸️ on every open task and routine step: pick the day it's
     back (up to 90 days). It works exactly like approving a pause request. On a routine, **Bring it back now** ends a
     step's pause early.
+  - **For some hours and minutes (2.21.0):** a pause (asked for or done directly) can also be 5 minutes to 23 h 59 min:
+    the deadline moves that much later, counted from the deadline, or from the answer if that's later. It can still be
+    done sooner, and a repeating task's next copy keeps its usual time. Routine steps stay on their day (until 23:59).
+  - **A whole routine (2.21.0):** ⏸️ (or 🙋 to ask) on the routine's card pauses all of it, for some hours today or until
+    a day. The streak waits. **Bring it back now** ends it early; a step paused for longer keeps its own pause.
   - On your own, you can do everything. Paired phones with the same role keep equal controls.
   - **Roles are locked while paired:** once the phones are owner and pup, neither phone can switch roles. The role picker is greyed out, and a backup or "Reset to demo data" can't change a role either. To change roles, unlink and pair again (pairing always needs both phones and a code). Unlinking, or a phone that isn't paired, goes back to "Just me".
 - **Clicker:**
@@ -200,7 +205,9 @@ server and no third-party service**.
   - Only tasks due after you both agreed count. Points never go below zero.
   - Never while the pup is paused, or within a day of their red check-in: those tasks are excused and stay open.
   - **After a yellow check-in** (2.10.3) yellow means "slow down and talk": the owner (as equals, the partner) gets a 💛 card in Tasks for each of the pup's tasks due within a day of it, and after talking taps **Still due** or **Can wait**. Undecided tasks are excused, as before; an excused one stays on the card for a week with **Let it go** or **Count as missed** (the agreed points come off and it locks, unless it was done since). The pup sees 💛 "Still due", "Can wait" or "<owner> will decide after you talk" on the task, and a notification when the owner decides. A new yellow means a new talk: its tasks come back to decide. Red still excuses everything.
-  - The owner can **Forgive** a missed task: the points come back, and it can still be done late. Either of you can withdraw the agreement at any time. On your own, you can agree with yourself.
+  - **Not while a request waits (2.21.0):** a task (or routine) with a request to pause, change or remove it, sent before the deadline and not answered yet, isn't missed. If the other phone had already counted it, that's taken back once the request arrives. A "no" (or "I'll change it") after the deadline leaves an hour to still do it; taking the request back, or asking after the deadline, changes nothing. A routine step that waited all day is excused when the day ends.
+  - **Missed tasks are listed for 24 hours (2.21.0)**, with how long is left. Without a decision they leave the list by themselves; the points stay off.
+  - The owner can **Forgive** a missed task: the points come back, and either it opens again so it can be done late, or (2.21.0) it counts as done and earns its points. Either of you can withdraw the agreement at any time. On your own, you can agree with yourself.
   - A tick made in time on one phone wins over a "missed" recorded on the other before they synced.
 - **Proof for tasks** (optional, per task): when setting up a task, ask for up to 5 **photos** and/or a **voice recording**, e.g. photos of the tidied room, or saying daily affirmations.
   - The pup can't just tick such a task. They tap 📸 to **hand it in**: take photos with the camera (or choose them), record their voice (up to 3 minutes, with playback), add a message. **Hand in** only works once everything asked for is there.

@@ -3396,3 +3396,32 @@ app made the relay update itself 9 s later, and 2.20.6 then waited 6 h before se
 after the relay restarts) the names go at once. A wrong code is still not retried for 6 h. JVM 190 (RemotePairTest
 timing flake once, clean on rerun), Node 155, lint 0 errors. Not run on emulators (the path was verified in §98; this
 only changes when it's retried).
+
+## 100. v2.21.0: waiting requests block a miss, short pauses, whole routines, forgive as done, missed list 24 h (2026-12-13)
+**Asked for:** a pause request was still unanswered when the task came due, and it was marked missed. Also: pause a whole
+routine, pause by hours and minutes, forgive a task as completed, missed tasks gone after 24 hours without a decision.
+
+**Design (core.js):**
+- `askHold(state, t, now)` → `{ wait, excuse, until }` from requests (`change` set) by the task's person, sent no later
+  than deadline + 1 min. Pending = wait. Answered after the deadline = an hour's grace (`ASK_GRACE_MS`), except an approved
+  pause that came too late to move it (excuse). Routine steps: once their day is over, excuse. Withdrawn or late requests
+  don't count. Used by `processMissed` and `computeReminders` (no missed notice while waiting; it moves to the grace's end).
+- The other phone may record `l-miss-<id>` before the request reaches it: `settleAsks` adds `l-exc-<id>` titled "Waiting for
+  an answer: …" (points back), only within 24 h of the deadline, so a request dated back can't undo an old miss. A later
+  real miss is then `l-mx-<id>` (the id `foldLedger` counts after an excuse, as for yellow). Forgiven stays forgiven.
+- Short pause: request field `minutes` (5-1439); task field `dueFrom` = the usual deadline, so the next copy keeps its
+  time (`usualDue`) and `syncRoutineTasks` leaves the day's step alone. Changing the routine's time clears it. Routine steps
+  never pass midnight (asking is refused; a late approval is cut to 23:59).
+- Whole routine: `pauseRoutine` sets `pausedUntil` on every step (so 2.20.2+ partners follow it), `routinePausedUntil`
+  derives "all paused"; request field `routineId`. `delayRoutine` moves what's left of today.
+- `forgiveMiss(…, asDone)`: forgive + complete one ms later. Only who may forgive; solo can't skip proof.
+- `visibleTasks(state, now).missed`: `MISSED_SHOW_MS` (24 h from the miss). Only the list changes; nothing is deleted.
+- Older partner apps: 2.20.7 accepts the new fields (checked with its own `validateSyncPayload`) but drops them. An older
+  owner app shows the request's words, and approving a short or whole-routine pause there changes nothing.
+
+**Verified:** Node 167 (12 new: both phones, offline order, forged and back-dated requests, old app in between, midnight,
+daily copies, streaks), JVM 190, lint 0 errors / 25 warnings. Browser preview at phone size: all dialogs and buttons.
+Two emulators (API 33, owner/pup through test relay 2.9.10, real clock): of three tasks due 11:31 only the one without
+a request was missed (118 -> 113 points on both); forgiven as done -> 128 on both; late "no" moved the missed notice to
+one hour after it; the 10-minute pause's missed notice came at 11:42 with the app killed; a whole routine paused until a
+day showed on the pup's phone. Not seen on a device: the 24 h list expiry (tested in Node) and Samsung phones.

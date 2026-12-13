@@ -100,6 +100,10 @@
   // 2.18.6: a "task" request may be about one task: take it off for good, change it, or pause it until a date.
   const TASK_CHANGES = ["remove", "change", "pause"];
   const TASK_PAUSE_MAX_DAYS = 90;
+  // A short pause (2.21.0): the deadline moves this many minutes later. A day or more is a pause until a day.
+  const TASK_DELAY_MIN = 5, TASK_DELAY_MAX = 1439;
+  const ASK_GRACE_MS = 3600000;         // time left to do a task whose request was answered after its deadline (2.21.0)
+  const MISSED_SHOW_MS = 24 * 3600000;  // how long a missed task is listed, waiting to be forgiven (2.21.0)
   const REQUEST_STATUS = ["pending", "approved", "declined", "withdrawn"];
   // pending -> accepted -> done; the receiver may decline at any point; the giver may let it go.
   const CONSEQUENCE_STATUS = ["pending", "accepted", "declined", "done", "cancelled"];
@@ -701,6 +705,9 @@
 
   function findTask(state, id) { return state.tasks.find((t) => t.id === id && !t.deleted) || null; }
 
+  /** When a task is due without a short pause (2.21.0: `dueFrom` keeps the deadline it had before). */
+  function usualDue(t) { return t.dueFrom || t.due; }
+
   /** When a task's deadline was set: when it was made, or when its deadline was last moved (2.13.3). */
   function dueSetAt(t) { return Number.isFinite(t.dueSetAt) ? t.dueSetAt : Number.isFinite(t.createdAt) ? t.createdAt : 0; }
 
@@ -753,7 +760,7 @@
     const startChanged = task.due.slice(0, 10) !== v.value.due.slice(0, 10) || (task.repeat && task.repeat.freq) !== v.value.repeat.freq;
     if (!startChanged && task.repeat && task.repeat.start && !(input.repeat && input.repeat.start)) v.value.repeat.start = task.repeat.start;
     const moved = v.value.due !== task.due;
-    if (moved) v.value.due = firstDueFrom(v.value, ctx.now);
+    if (moved) { v.value.due = firstDueFrom(v.value, ctx.now); delete task.dueFrom; }
     if (!v.value.notBefore) delete task.notBefore; // the lock was taken off
     if (input && input.route === null) delete task.route; // the route was taken off (2.19.0)
     if (input && input.steps === null) delete task.steps; // the step goal was taken off (2.20.0)
@@ -845,9 +852,9 @@
 
   /** A routine's next occurrence after this one is done or missed (unless it already exists). */
   function addNextOccurrence(state, task, ctx) {
-    const nd = nextDue(task, ctx.now);
+    const nd = nextDue({ ...task, due: usualDue(task) }, ctx.now); // a short pause (2.21.0) moved only this copy
     if (!nd || state.tasks.some((t) => !t.deleted && t.seriesId === task.seriesId && t.due === nd)) return null;
-    const { yellow, yellowAt, notBefore, ...base } = task; // a decision after a yellow, and a "can't be done before", were about this copy only
+    const { yellow, yellowAt, notBefore, dueFrom, ...base } = task; // a decision after a yellow, and a "can't be done before", were about this copy only
     const next = { ...base, id: newId("t"), due: nd, repeat: { ...task.repeat, days: (task.repeat.days || []).slice() }, dueSetAt: ctx.now, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
     state.tasks.push(next);
     return next;
@@ -967,15 +974,73 @@
     return { ok: true, missed: points > 0 || state.ledger.some((e) => e.id === "l-mx-" + t.id), points };
   }
 
+  // ------------------------------------------------------------ a request still waiting at the deadline (2.21.0)
+
+  /** Is this request (to pause, change or take off) about this task, or about its routine or series? */
+  function askCovers(state, q, t) {
+    if (q.routineId) return t.routineId === q.routineId && (!q.minutes || usualDue(t).slice(0, 10) === dateKey(new Date(q.at)));
+    if (!q.taskId) return false;
+    if (q.taskId === t.id) return true;
+    const about = !q.minutes && t.seriesId && state.tasks.find((x) => x.id === q.taskId); // a short pause is about one copy
+    return !!about && about.seriesId === t.seriesId;
+  }
+
+  /**
+   * What requests sent before a task's deadline mean for counting it as missed:
+   * - wait: one isn't answered yet, so the task isn't missed (a routine step waits until its day is over);
+   * - excuse: never missed: its pause was approved too late to move it, or its day ended before an answer;
+   * - until: answered after the deadline with "no" (or "I'll change it"): there's an hour left to still do it.
+   * A request sent after the deadline, or taken back, changes nothing.
+   */
+  function askHold(state, t, now) {
+    const out = { wait: false, excuse: false, until: 0 }, due = toMillis(t.due);
+    if (!Number.isFinite(due)) return out;
+    const missAt = due + MISS_GRACE_MS, d = new Date(due), who = missTarget(state, t);
+    const dayEnd = t.routineId ? new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime() : Infinity;
+    for (const q of state.requests || []) {
+      if (q.deleted || !q.change || !(q.at <= missAt) || q.by !== who || !askCovers(state, q, t)) continue;
+      if (q.status === "pending") { if (now >= dayEnd) out.excuse = true; else out.wait = true; }
+      else if ((q.status === "approved" || q.status === "declined") && q.updatedBy === q.to && q.updatedAt >= missAt) {
+        if (q.updatedAt >= dayEnd || (q.status === "approved" && q.change === "pause")) out.excuse = true;
+        else out.until = Math.max(out.until, q.updatedAt + ASK_GRACE_MS);
+      }
+    }
+    return out;
+  }
+
+  const ASK_EXCUSE = "Waiting for an answer: ";
+  /** Excused only because a request was waiting (not by a pause or check-in, and not forgiven): a "no" can still count. */
+  function excusedByAsk(state, taskId) {
+    return state.ledger.some((e) => e.id === "l-exc-" + taskId && String(e.title || "").startsWith(ASK_EXCUSE))
+      && !state.ledger.some((e) => e.taskId === taskId && (e.type === "forgive" || e.id === "l-mx-" + taskId));
+  }
+
+  /**
+   * A miss the other phone recorded before it heard about a request sent in time is taken back (points too). Only for
+   * a day after the deadline, so an old miss can't be undone with a request dated back.
+   */
+  function settleAsks(state, ctx) {
+    for (const [taskId, miss] of foldLedger(state.ledger).failed) {
+      if (miss.id !== "l-miss-" + taskId || ctx.now - miss.at > MISSED_SHOW_MS || state.ledger.some((e) => e.id === "l-exc-" + taskId)) continue;
+      const t = state.tasks.find((x) => x.id === taskId && !x.deleted);
+      if (!t) continue;
+      const h = askHold(state, t, ctx.now);
+      if (!h.wait && !h.excuse && !(h.until > ctx.now)) continue;
+      state.ledger.push({ id: "l-exc-" + taskId, type: "excuse", taskId, title: cleanText(ASK_EXCUSE + t.title, 140), points: 0, at: miss.at, by: ctx.by, for: forOf(miss), due: t.due });
+    }
+  }
+
   /**
    * One minute after the deadline, an unfinished task is missed: it is locked, the agreed points come off
    * (never below zero), and a routine moves on to its next occurrence. Only with an active "missed"
    * agreement, only for tasks due after it was agreed, and never while the person is paused or after
    * their yellow/red check-in (then the task is excused and stays open). Either phone may record it; the
    * ledger ids are fixed per task, so both phones end up with the same result. Returns the missed entries.
+   * Not while a request about it, sent before the deadline, waits for an answer (2.21.0, askHold).
    */
   function processMissed(state, ctx) {
     settleHandIns(state, ctx);
+    settleAsks(state, ctx);
     const a = missedAgreement(state, ctx.now);
     if (!a) return [];
     const since = agreedSince(state, a);
@@ -985,18 +1050,23 @@
       .sort((x, y) => toMillis(x.due) - toMillis(y.due));
     for (const t of due) {
       const folded = foldLedger(state.ledger);
-      if (folded.done.has(t.id) || folded.handled.has(t.id) || handedInOnTime(state, t)) continue;
+      const asked = folded.handled.has(t.id) && !folded.failed.has(t.id) && excusedByAsk(state, t.id);
+      if (folded.done.has(t.id) || (folded.handled.has(t.id) && !asked) || handedInOnTime(state, t)) continue;
       if (setOutLate(state, t)) continue; // its deadline was over before it was set: it couldn't be met (2.13.3)
       const who = missTarget(state, t);
       if (!who) continue;
-      const at = toMillis(t.due) + MISS_GRACE_MS;
-      const why = missExcused(state, who, at, ctx.now, t);
+      const hold = askHold(state, t, ctx.now);
+      if (hold.wait || hold.until > ctx.now || (asked && hold.excuse)) continue;
+      const at = Math.max(toMillis(t.due) + MISS_GRACE_MS, hold.until);
+      const why = hold.excuse ? "a request was waiting" : missExcused(state, who, at, ctx.now, t);
       if (why) {
+        if (asked) continue;
         state.ledger.push({ id: "l-exc-" + t.id, type: "excuse", taskId: t.id, title: cleanText(`Excused (${why}): ${t.title}`, 140), points: 0, at, by: ctx.by, for: who, due: t.due });
         continue;
       }
       const cost = Math.min(a.points, Math.max(0, foldLedger(state.ledger, who).balance));
-      const e = { id: "l-miss-" + t.id, type: "miss", taskId: t.id, title: cleanText(`⏰ Missed: ${t.title}`, 140), points: cost ? -cost : 0, at, by: ctx.by, for: who, due: t.due };
+      // After an excuse only an "l-mx-" miss counts (see foldLedger).
+      const e = { id: (asked ? "l-mx-" : "l-miss-") + t.id, type: "miss", taskId: t.id, title: cleanText(`⏰ Missed: ${t.title}`, 140), points: cost ? -cost : 0, at, by: ctx.by, for: who, due: t.due };
       state.ledger.push(e);
       addActivity(state, { at, by: who, type: "task-missed", ref: t.id, text: cost ? `${t.title} (−${cost} pts)` : t.title });
       addNextOccurrence(state, t, ctx);
@@ -1011,15 +1081,21 @@
     return r.mode === "owner-pup" ? r.owner === by : r.mode === "solo";
   }
 
-  /** Undo a miss: the points come back and the task can be done again (late). It won't be missed again. */
-  function forgiveMiss(state, taskId, ctx) {
+  /**
+   * Undo a miss: the points come back and the task can be done again (late). It won't be missed again. With `asDone`
+   * (2.21.0) it's ticked off at once instead and earns its points, as if it had been done.
+   */
+  function forgiveMiss(state, taskId, ctx, asDone) {
     if (!canForgive(state, ctx.by)) return { ok: false, reason: "Only the owner can forgive a missed task." };
     const f = foldLedger(state.ledger).failed.get(taskId);
     const task = state.tasks.find((t) => t.id === taskId);
     if (!f || !task) return { ok: false, reason: "That task isn't missed." };
-    state.ledger.push({ id: newId("l-fg"), type: "forgive", taskId, title: cleanText(`Forgiven: ${task.title}`, 140), points: f.points ? -f.points : 0, at: Math.max(ctx.now, f.at), by: ctx.by, for: forOf(f) });
+    if (asDone && needsProof(task) && !canSkipProof(state, ctx.by)) return { ok: false, reason: "This one needs proof. Forgive it so it opens again, then hand it in." };
+    const when = Math.max(ctx.now, f.at);
+    state.ledger.push({ id: newId("l-fg"), type: "forgive", taskId, title: cleanText(`Forgiven: ${task.title}`, 140), points: f.points ? -f.points : 0, at: when, by: ctx.by, for: forOf(f) });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-forgiven", ref: taskId, text: task.title });
-    return { ok: true, points: -f.points };
+    const done = asDone ? completeTask(state, taskId, { ...ctx, now: when + 1 }) : null;
+    return { ok: true, points: -f.points, done: !!(done && done.ok), earned: done && done.ok ? done.points : 0 };
   }
 
   // ------------------------------------------------------------ proof: photos / a voice recording
@@ -1660,9 +1736,11 @@
     }
     // A step's pause (2.20.2) stays when the routine is edited, unless the edit says otherwise.
     const rawById = new Map(((input && input.steps) || []).filter(isObj).map((x) => [x.id, x]));
+    const allPaused = routinePausedUntil(r, dateKey(new Date(ctx.now))); // a new step of a paused routine waits too (2.21.0)
     for (const st of v.value.steps) {
       const raw = rawById.get(st.id), old = (r.steps || []).find((o) => o.id === st.id);
       if ((!raw || !("pausedUntil" in raw)) && old && old.pausedUntil) st.pausedUntil = old.pausedUntil;
+      else if (!old && allPaused && !st.pausedUntil) st.pausedUntil = allPaused;
     }
     Object.assign(r, v.value, { updatedAt: Math.max(ctx.now, (r.updatedAt || 0) + 1), updatedBy: ctx.by });
     const start = routineStartFrom(input && input.start, r.start, ctx.now);
@@ -1695,6 +1773,12 @@
     return { ok: true };
   }
 
+  /** The day a whole routine is back (2.21.0): the earliest of its steps' pauses when every step is paused, else "". */
+  function routinePausedUntil(r, todayKey) {
+    const days = (r.steps || []).map((x) => x.pausedUntil || "");
+    return days.length && days.every((d) => d > todayKey) ? days.sort()[0] : "";
+  }
+
   /** Same id on both phones, so the step tasks they each make for a day merge into one. */
   function routineTaskId(r, key, step) { return `t-rt-${r.id.slice(3)}-${key.replace(/-/g, "")}-${step.id}`; }
 
@@ -1717,7 +1801,8 @@
     const keys = [0, 1].map((n) => dateKey(new Date(t.getFullYear(), t.getMonth(), t.getDate() + n)));
     const byId = new Map(state.tasks.map((x) => [x.id, x]));
     const handedIn = new Set((state.submissions || []).filter((x) => !x.deleted).map((x) => x.taskId));
-    const settled = (x) => folded.done.has(x.id) || folded.handled.has(x.id) || handedIn.has(x.id);
+    const settled = (x) => folded.done.has(x.id) || handedIn.has(x.id)
+      || (folded.handled.has(x.id) && (folded.failed.has(x.id) || !excusedByAsk(state, x.id)));
     let changed = false;
     for (const r of routines) {
       const want = new Map();
@@ -1734,6 +1819,7 @@
         const passed = toMillis(due) <= (r.updatedAt || 0);
         if (passed && (!ex || ((ex.deleted || (ex.createdAt || 0) >= toMillis(ex.due)) && !settled(ex)))) { want.delete(id); continue; }
         if (passed && ex && !settled(ex) && toMillis(ex.due) > toMillis(due)) fields.due = ex.due; // never moved into the past
+        if (ex && ex.dueFrom === due) fields.due = ex.due; // paused for some hours today (2.21.0)
         if (!ex) {
           const task = { id, ...fields, repeat: defaultRepeat("none", due), routineId: r.id, ...(r0.mode === "owner-pup" ? { assignee: r0.pup } : {}), seriesId: `s-${r.id}-${w.step.id}`, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
           state.tasks.push(task); byId.set(id, task); changed = true;
@@ -1743,6 +1829,7 @@
         // A step removed by hand (the owner skipped one day) stays removed, unless the routine changed since.
         if (ex.deleted && ex.updatedAt >= r.updatedAt) continue;
         const differs = ex.deleted || ex.title !== fields.title || ex.due !== fields.due || ex.points !== fields.points || ex.note !== fields.note || JSON.stringify(ex.proof) !== JSON.stringify(fields.proof);
+        if (differs && fields.due !== ex.due) delete ex.dueFrom; // the routine's time was changed: that counts
         if (differs) { Object.assign(ex, fields, { deleted: false, updatedAt: Math.max(ctx.now, ex.updatedAt + 1), updatedBy: ctx.by }); changed = true; }
       }
       for (const x of state.tasks) {
@@ -1870,8 +1957,9 @@
         const n = new Date(now), upTo = later ? 380 : 7;
         for (let i = 1; i <= upTo && !startsOn; i++) { const k = dateKey(new Date(n.getFullYear(), n.getMonth(), n.getDate() + i)); if (routineScheduled(r, k)) startsOn = k; }
       }
-      const paused = r.steps.filter((x) => x.pausedUntil && x.pausedUntil > todayKey);
-      return { routine: r, today, later, startsOn, steps, paused, done: steps.filter((t) => folded.done.has(t.id)).length, streak: routineStreak(state, r, now), folded };
+      const pausedAll = routinePausedUntil(r, todayKey); // the whole routine (2.21.0); `paused` then holds steps paused longer
+      const paused = r.steps.filter((x) => x.pausedUntil && x.pausedUntil > (pausedAll || todayKey));
+      return { routine: r, today, later, startsOn, steps, paused, pausedAll, done: steps.filter((t) => folded.done.has(t.id)).length, streak: routineStreak(state, r, now), folded };
     }).sort((a, b) => a.routine.by.localeCompare(b.routine.by) || a.routine.createdAt - b.routine.createdAt);
   }
   /** The step id a routine task was made from (the last part of its id). */
@@ -1904,7 +1992,8 @@
     const doneFrom = now === undefined ? -Infinity : activityCutoff({ activityKeep: state.settings && state.settings.doneKeep }, now);
     const done = live.filter((t) => !t.routineId && folded.done.has(t.id) && folded.done.get(t.id).at >= doneFrom)
       .sort((a, b) => folded.done.get(b.id).at - folded.done.get(a.id).at);
-    const missed = live.filter((t) => folded.failed.has(t.id))
+    // With `now`: a missed task is listed for a day, then it's gone from the list (2.21.0). Its points stay off.
+    const missed = live.filter((t) => folded.failed.has(t.id) && (now === undefined || now - folded.failed.get(t.id).at < MISSED_SHOW_MS))
       .sort((a, b) => folded.failed.get(b.id).at - folded.failed.get(a.id).at);
     return { open, done, missed, folded };
   }
@@ -2170,9 +2259,23 @@
     // One thing to be reminded of: a task, or a routine's steps for one day.
     const remind = (u) => {
       const dueMs = u.dueMs;
-      if (!Number.isFinite(dueMs) || dueMs + MISS_GRACE_MS <= now) return;
+      if (!Number.isFinite(dueMs)) return;
       // The person doing the task gets the countdown; an owner gets a single reminder when the pup's task is due.
       const forOther = r.mode === "owner-pup" && u.who !== state.deviceId;
+      const missedNote = (at) => {
+        const pts = missed.points * (u.count || 1);
+        out.push({
+          id: `${u.id}_miss`, task: u.id, kind: "missed", at,
+          title: detailed ? `⏰ Missed: ${u.title}` : "Pup Tracker",
+          text: forOther ? `${memberNameOf(state, u.who)} missed ${u.count ? "routine steps" : "a task"}${pts ? ` (−${pts} pts)` : ""}.` : `${u.count ? "Routine steps were" : "A task was"} missed${pts ? `: −${pts} pts` : ""}. ${u.count ? "They're" : "It's"} locked now.`
+        });
+      };
+      // A request about it sent in time (2.21.0): no "missed" while it waits; an hour's grace after a late "no".
+      const hold = u.hold;
+      if (dueMs + MISS_GRACE_MS <= now) {
+        if (missed && u.who && dueMs >= since && hold.until > now && !hold.wait && !hold.excuse && !u.handedIn) missedNote(hold.until);
+        return;
+      }
       const offsets = forOther ? [0] : s.countdown ? COUNTDOWN.concat(lead > 60 ? [lead] : []) : [lead];
       const seen = new Set();
       for (const off of offsets) {
@@ -2199,18 +2302,13 @@
       // With a missed-task agreement: say so a minute after the deadline (the app records it when it next runs).
       const ut = state.tasks.find((t) => t.id === u.id);
       if (missed && u.who && dueMs >= since && !(ut && setOutLate(state, ut)) && !missExcused(state, u.who, dueMs + MISS_GRACE_MS, now, ut) && !u.handedIn) {
-        const pts = missed.points * (u.count || 1);
-        out.push({
-          id: `${u.id}_miss`, task: u.id, kind: "missed", at: dueMs + MISS_GRACE_MS,
-          title: detailed ? `⏰ Missed: ${u.title}` : "Pup Tracker",
-          text: forOther ? `${memberNameOf(state, u.who)} missed ${u.count ? "routine steps" : "a task"}${pts ? ` (−${pts} pts)` : ""}.` : `${u.count ? "Routine steps were" : "A task was"} missed${pts ? `: −${pts} pts` : ""}. ${u.count ? "They're" : "It's"} locked now.`
-        });
+        if (!hold.wait && !hold.excuse) missedNote(dueMs + MISS_GRACE_MS);
       }
     };
     for (const t of open) {
       // Handed in and waiting to be checked: no more nudges for it.
       if (pendingSubmission(state, t.id)) continue;
-      remind({ id: t.id, dueMs: toMillis(t.due), proof: needsProof(t), who: missTarget(state, t), title: t.title, handedIn: handedInOnTime(state, t) });
+      remind({ id: t.id, dueMs: toMillis(t.due), proof: needsProof(t), who: missTarget(state, t), title: t.title, handedIn: handedInOnTime(state, t), hold: askHold(state, t, now) });
     }
     // Routine steps: one countdown per routine and day, not one per step.
     for (const rt of state.routines || []) {
@@ -2218,15 +2316,16 @@
       const days = new Map();
       for (const t of state.tasks) {
         if (t.deleted || t.routineId !== rt.id || folded.done.has(t.id) || folded.failed.has(t.id) || pendingSubmission(state, t.id)) continue;
-        const k = String(t.due).slice(0, 10);
+        const k = routineNoticeId(t); // steps paused for some hours (2.21.0) have their own time
         if (!days.has(k)) days.set(k, []);
         days.get(k).push(t);
       }
-      for (const [key, list] of days) {
-        const left = list.length;
-        const late = list.filter((t) => !handedInOnTime(state, t)).length;
+      for (const [id, list] of days) {
+        const left = list.length, key = String(list[0].due).slice(0, 10);
+        const holds = list.map((t) => askHold(state, t, now)), free = holds.findIndex((h) => !h.wait && !h.excuse);
+        const late = list.filter((t, i) => !handedInOnTime(state, t) && !holds[i].wait && !holds[i].excuse).length;
         remind({
-          id: `rt-${rt.id.slice(3)}-${key.replace(/-/g, "")}`, dueMs: toMillis(list[0].due), proof: true, who: missTarget(state, list[0]),
+          id, hold: holds[Math.max(0, free)], dueMs: toMillis(list[0].due), proof: true, who: missTarget(state, list[0]),
           // Never on another day the routine runs too (2.20.3): with a long lead ("1 day before"), tomorrow's reminder
           // came at today's deadline and read like a nudge for the routine just finished.
           skipAt: (ms) => { const k = dateKey(new Date(ms)); return k !== key && routineScheduled(rt, k); },
@@ -2243,6 +2342,11 @@
     return checkin ? [checkin, ...out.slice(0, LIMITS.reminders - 1)] : out.slice(0, LIMITS.reminders);
   }
 
+  /** The reminder a routine step belongs to: its routine's of that day, or one with its own time after a short pause. */
+  function routineNoticeId(t) {
+    return `rt-${t.routineId.slice(3)}-${String(t.due).slice(0, 10).replace(/-/g, "")}${t.dueFrom ? "-" + t.due.slice(11, 16).replace(":", "") : ""}`;
+  }
+
   /**
    * Notification ids that should stay on screen (and keep their snoozes): open tasks, a routine's day with steps
    * still to do, letters to this person not opened yet, and the agreement review while it's due.
@@ -2253,7 +2357,7 @@
     const groups = new Set();
     for (const t of state.tasks) {
       if (t.deleted || !t.routineId || folded.done.has(t.id) || folded.failed.has(t.id)) continue;
-      groups.add(`rt-${t.routineId.slice(3)}-${String(t.due).slice(0, 10).replace(/-/g, "")}`);
+      groups.add(routineNoticeId(t));
     }
     ids.push(...groups);
     for (const l of state.letters || []) if (!l.deleted && l.to === state.deviceId && !l.openedAt) ids.push("lt-" + l.id.slice(3));
@@ -3949,10 +4053,16 @@
     return list.map((q) => (q.route && !keep.has(q.id) ? (({ route, ...rest }) => rest)(q) : q));
   }
 
+  /** "45 min", "2 h", "2 h 30 min". */
+  function durationLabel(minutes) {
+    const h = Math.floor(minutes / 60), m = minutes % 60;
+    return h ? (m ? `${h} h ${m} min` : `${h} h`) : `${m} min`;
+  }
+
   /** What a request about one task says (2.18.6): the change, the task and why. Older apps show just this text. */
-  function taskChangeText(change, title, until, why) {
+  function taskChangeText(change, title, until, why, minutes) {
     const head = change === "remove" ? `🗑️ Take “${title}” off for good`
-      : change === "pause" ? `⏸️ Pause “${title}” until ${shortDate(until)}` : `✏️ Change “${title}”`;
+      : change === "pause" ? `⏸️ Pause “${title}” ${minutes ? `for ${durationLabel(minutes)}` : `until ${shortDate(until)}`}` : `✏️ Change “${title}”`;
     return cleanText(why ? `${head}: ${why}` : head, LIMITS.requestText);
   }
 
@@ -3972,8 +4082,14 @@
   /** The request about this task still waiting (2.18.6), or null. */
   function pendingTaskRequest(state, taskId) {
     const t = state.tasks.find((x) => x.id === taskId);
-    return (state.requests || []).find((q) => !q.deleted && q.status === "pending" && q.taskId
+    const whole = t && t.routineId ? pendingRoutineRequest(state, t.routineId) : null; // about its whole routine (2.21.0)
+    return whole || (state.requests || []).find((q) => !q.deleted && q.status === "pending" && q.taskId
       && (q.taskId === taskId || (t && t.seriesId && (state.tasks.find((x) => x.id === q.taskId) || {}).seriesId === t.seriesId))) || null;
+  }
+
+  /** The request to pause this whole routine still waiting (2.21.0), or null. */
+  function pendingRoutineRequest(state, routineId) {
+    return (state.requests || []).find((q) => !q.deleted && q.status === "pending" && q.routineId === routineId) || null;
   }
 
   function sendRequest(state, input, ctx) {
@@ -3985,23 +4101,36 @@
     if (!REQUEST_KINDS.includes(i.kind)) return no("kind", "Choose what you're asking for.");
     let text = cleanText(i.text, LIMITS.requestText);
     let rewardId = "", title = "", cost = 0, about = null;
-    if (i.kind === "task" && i.taskId) { // about one task (2.18.6)
+    if (i.kind === "task" && i.routineId) { // pausing a whole routine (2.21.0)
+      const rt = findRoutine(state, i.routineId);
+      if (!rt) return no("routineId", "That routine is gone.");
+      if (i.change !== "pause") return no("change", "Choose what should happen to it.");
+      const why = i.minutes !== undefined ? delayRoutineError(state, rt, i.minutes, ctx.now) : pauseUntilError(null, i.until, ctx.now);
+      if (why) return no("until", why);
+      if (pendingRoutineRequest(state, rt.id)) return no("_", "There's already a request about this routine. Wait for the answer, or withdraw it first.");
+      about = { routineId: rt.id, change: "pause", ...(i.minutes !== undefined ? { minutes: i.minutes } : { until: i.until }) };
+      text = taskChangeText("pause", `${rt.title} (the whole routine)`, i.until, cleanText(i.text, LIMITS.requestText), i.minutes);
+    } else if (i.kind === "task" && i.taskId) { // about one task (2.18.6)
       const folded = foldLedger(state.ledger);
       const t = openCopyOf(state, i.taskId, folded);
       if (!t) return no("taskId", "That task is already done or gone.");
       if (!TASK_CHANGES.includes(i.change)) return no("change", "Choose what should happen to it.");
-      let until = "";
-      if (i.change === "pause") { // a routine step can be paused too (2.20.2)
+      let until = "", minutes = 0;
+      if (i.change === "pause" && i.minutes !== undefined) { // for some hours and minutes (2.21.0)
+        const why = delayError(t, i.minutes, ctx.now);
+        if (why) return no("until", why);
+        minutes = i.minutes;
+      } else if (i.change === "pause") { // a routine step can be paused too (2.20.2)
         const why = pauseUntilError(t, i.until, ctx.now);
         if (why) return no("until", why);
         until = i.until;
       }
       if (i.change === "change" && !text) return no("text", "Say what should change.");
       if (pendingTaskRequest(state, t.id)) return no("_", "There's already a request about this task. Wait for the answer, or withdraw it first.");
-      about = { taskId: t.id, change: i.change, ...(until ? { until } : {}) };
-      text = taskChangeText(i.change, t.title, until, cleanText(i.text, LIMITS.requestText));
+      about = { taskId: t.id, change: i.change, ...(until ? { until } : {}), ...(minutes ? { minutes } : {}) };
+      text = taskChangeText(i.change, t.title, until, cleanText(i.text, LIMITS.requestText), minutes);
     }
-    if (i.kind === "task" && !i.taskId && i.route !== undefined) { // a walking route they made, for a task (2.19.1)
+    if (i.kind === "task" && !i.taskId && !i.routineId && i.route !== undefined) { // a walking route they made, for a task (2.19.1)
       const route = normalizeRoute(i.route);
       if (!route) return no("route", "That route isn't valid. Record or import it again.");
       title = cleanText(i.title, LIMITS.routeName);
@@ -4038,6 +4167,22 @@
    */
   function applyTaskChange(state, q, ctx) {
     if (!canManage(state, ctx.by)) return "Only the one who sets the tasks can do that.";
+    if (q.routineId) { // the whole routine (2.21.0)
+      if (!findRoutine(state, q.routineId)) return "";
+      if (q.minutes) {
+        for (const x of openSteps(state, q.routineId, dateKey(new Date(q.at)))) delayDue(state, x, q.minutes, ctx, true);
+        return "";
+      }
+      if (!(toMillis(`${q.until}T00:00`) > ctx.now)) return "";
+      const res = pauseRoutine(state, q.routineId, q.until, ctx);
+      return res.ok ? "" : res.errors[0].message;
+    }
+    if (q.change === "pause" && q.minutes) { // for some hours and minutes (2.21.0), from its deadline, or from now if later
+      const x = openCopyOf(state, q.taskId);
+      if (!x || x.id !== q.taskId) return "That task is already done or gone.";
+      delayDue(state, x, q.minutes, ctx, true);
+      return "";
+    }
     // A routine step (2.20.2): the change is made to the routine, so every day's copy follows.
     const asked = state.tasks.find((x) => x.id === q.taskId);
     if (asked && asked.routineId) {
@@ -4101,6 +4246,91 @@
     return { ok: true, task: t };
   }
 
+  /** Why a task can't be paused for `minutes` (2.21.0), or "". */
+  function delayError(t, minutes, now) {
+    if (!Number.isInteger(minutes) || minutes < TASK_DELAY_MIN) return `Choose at least ${TASK_DELAY_MIN} minutes.`;
+    if (minutes > TASK_DELAY_MAX) return "For a day or more, choose a day instead.";
+    if (t && t.routineId && delayedDue(t, minutes, now).slice(0, 10) !== String(t.due).slice(0, 10)) return "That goes past midnight. Choose less time, or a day it should come back.";
+    return "";
+  }
+  function delayRoutineError(state, r, minutes, now) {
+    const steps = openSteps(state, r.id, dateKey(new Date(now)));
+    if (!steps.length) return delayError(null, minutes, now) || "Nothing of it is left to do today. Choose a day instead.";
+    return steps.map((t) => delayError(t, minutes, now)).find(Boolean) || "";
+  }
+  /** The deadline after a short pause: `minutes` after the one it has, or after now if that's over. */
+  function delayedDue(t, minutes, now) {
+    return formatLocal(new Date(Math.max(toMillis(t.due), Math.ceil(now / 60000) * 60000) + minutes * 60000));
+  }
+  /** A routine's steps of one day that aren't done or missed. */
+  function openSteps(state, routineId, day) {
+    const f = foldLedger(state.ledger);
+    return state.tasks.filter((t) => !t.deleted && t.routineId === routineId && String(t.due).startsWith(day) && !f.done.has(t.id) && !f.failed.has(t.id));
+  }
+  /**
+   * Move a task's deadline `minutes` later (2.21.0). It can still be done sooner, and a repeating task's next copy
+   * keeps its usual time (`dueFrom`). A routine step stays on its day: until 23:59 (`cap`, an approved request); once
+   * that day is over nothing moves, and askHold excuses it.
+   */
+  function delayDue(state, t, minutes, ctx, cap) {
+    let due = delayedDue(t, minutes, ctx.now);
+    const day = String(t.due).slice(0, 10);
+    if (t.routineId && due.slice(0, 10) !== day) {
+      due = `${day}T23:59`;
+      if (!cap || toMillis(due) <= ctx.now) return false;
+    }
+    t.dueFrom = usualDue(t);
+    t.due = due;
+    t.dueSetAt = ctx.now; t.updatedAt = nextStamp(t.updatedAt, ctx.now); t.updatedBy = ctx.by;
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "task-edited", ref: t.id, text: `${t.title}: paused for ${durationLabel(minutes)}` });
+    return true;
+  }
+  /** Pause a task or routine step for some hours and minutes (2.21.0), by whoever sets the tasks, without being asked. */
+  function delayTask(state, taskId, minutes, ctx) {
+    const no = (message) => ({ ok: false, errors: [{ field: "until", message }] });
+    if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
+    const t = openCopyOf(state, taskId);
+    if (!t) return no("That task is already done or gone.");
+    const why = delayError(t, minutes, ctx.now);
+    if (why) return no(why);
+    delayDue(state, t, minutes, ctx);
+    return { ok: true, task: t };
+  }
+  /** Pause what's left of a routine today for some hours and minutes (2.21.0). */
+  function delayRoutine(state, routineId, minutes, ctx) {
+    const no = (message) => ({ ok: false, errors: [{ field: "until", message }] });
+    if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
+    const r = findRoutine(state, routineId);
+    if (!r) return no("That routine is gone.");
+    const why = delayRoutineError(state, r, minutes, ctx.now);
+    if (why) return no(why);
+    const steps = openSteps(state, r.id, dateKey(new Date(ctx.now)));
+    for (const t of steps) delayDue(state, t, minutes, ctx);
+    return { ok: true, routine: r, due: steps[0].due };
+  }
+
+  /**
+   * Pause a whole routine until a day (2.21.0): every step is paused (so a partner's app from 2.20.2 on follows it
+   * too); a step already paused for longer keeps its own day. until "" brings back what the whole pause covers.
+   */
+  function pauseRoutine(state, routineId, until, ctx) {
+    const no = (message) => ({ ok: false, errors: [{ field: "until", message }] });
+    if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
+    const r = findRoutine(state, routineId);
+    if (!r) return no("That routine is gone.");
+    const was = routinePausedUntil(r, dateKey(new Date(ctx.now)));
+    if (until) {
+      const why = pauseUntilError(null, until, ctx.now);
+      if (why) return no(why);
+      // Changing the day of a whole pause changes the steps that had that day; a step's own longer pause stays.
+      for (const st of r.steps) if (!st.pausedUntil || st.pausedUntil === was || st.pausedUntil < until) st.pausedUntil = until;
+    } else for (const st of r.steps) if (st.pausedUntil === was) delete st.pausedUntil;
+    r.updatedAt = Math.max(ctx.now, r.updatedAt + 1); r.updatedBy = ctx.by;
+    addActivity(state, { at: ctx.now, by: ctx.by, type: "routine-edited", ref: r.id, text: until ? `${r.title} paused until ${shortDate(until)}` : `${r.title} is back` });
+    syncRoutineTasks(state, ctx);
+    return { ok: true, routine: r };
+  }
+
   /**
    * Pause one step of a routine until a day (2.20.2): it isn't set out before then (today's copy goes away unless
    * something happened to it), the rest of the routine and its streak go on. until "" brings it back now.
@@ -4125,12 +4355,20 @@
   /** Move a task to the day it comes back and lock it until then (a repeating one's next copy on or after that day). */
   function moveTaskTo(state, t, until, ctx) {
     const from = toMillis(`${until}T00:00`);
-    const time = (t.due || "").slice(11, 16) || "09:00";
+    const usual = usualDue(t), time = (usual || "").slice(11, 16) || "09:00"; // not the time of a short pause before this
     let due = t.due;
     if (!(toMillis(t.due) >= from)) {
-      due = t.repeat && t.repeat.freq !== "none" ? (nextDue(t, from - 1) || `${until}T${time}`) : `${until}T${time}`;
+      due = t.repeat && t.repeat.freq !== "none" ? (nextDue({ ...t, due: usual }, from - 1) || `${until}T${time}`) : `${until}T${time}`;
     }
     const nb = `${until}T00:00`;
+    // Its next copy may be there already (this one was counted as missed before the request arrived): one is enough.
+    const f = foldLedger(state.ledger);
+    if (t.seriesId) for (const x of state.tasks) {
+      if (x === t || x.deleted || x.seriesId !== t.seriesId || f.done.has(x.id) || f.failed.has(x.id)) continue;
+      if (!(toMillis(x.due) > toMillis(usual) && toMillis(x.due) <= toMillis(due))) continue;
+      x.deleted = true; x.updatedAt = nextStamp(x.updatedAt, ctx.now); x.updatedBy = ctx.by;
+    }
+    if (due !== t.due) delete t.dueFrom;
     t.due = due;
     if (!t.notBefore || toMillis(t.notBefore) < from) t.notBefore = nb;
     t.dueSetAt = ctx.now; t.updatedAt = nextStamp(t.updatedAt, ctx.now); t.updatedBy = ctx.by;
@@ -4141,7 +4379,7 @@
   function answerRequest(state, id, approve, input, ctx) {
     const q = (state.requests || []).find((x) => x.id === id && !x.deleted);
     if (!q || q.to !== ctx.by || q.status !== "pending") return { ok: false, errors: [{ field: "_", message: "This request has already been answered." }] };
-    if (approve && q.kind === "task" && q.taskId && TASK_CHANGES.includes(q.change)) {
+    if (approve && q.kind === "task" && (q.taskId || q.routineId) && TASK_CHANGES.includes(q.change)) {
       const why = applyTaskChange(state, q, ctx);
       if (why) return { ok: false, errors: [{ field: "_", message: why }] };
     }
@@ -4211,6 +4449,7 @@
     if (t.yellow !== undefined && !YELLOW_CHOICES.includes(t.yellow)) fail(errors, `${path}.yellow`, "unsupported value");
     if (t.yellowAt !== undefined && (!Number.isFinite(t.yellowAt) || t.yellowAt < 0)) fail(errors, `${path}.yellowAt`, "invalid timestamp");
     if (t.dueSetAt !== undefined && (!Number.isFinite(t.dueSetAt) || t.dueSetAt < 0)) fail(errors, `${path}.dueSetAt`, "invalid timestamp");
+    if (t.dueFrom !== undefined && (typeof t.dueFrom !== "string" || !parseLocal(t.dueFrom))) fail(errors, `${path}.dueFrom`, "invalid");
     return v.value;
   }
 
@@ -4240,7 +4479,7 @@
 
   function cleanTask(t) {
     const v = validateTaskInput(t, { strict: true }).value;
-    return { id: t.id, ...v, ...(t.assignee ? { assignee: t.assignee } : {}), ...(t.routineId ? { routineId: t.routineId } : {}), ...(t.yellow ? { yellow: t.yellow, yellowAt: t.yellowAt || 0 } : {}), ...(Number.isFinite(t.dueSetAt) ? { dueSetAt: t.dueSetAt } : {}), seriesId: t.seriesId, createdAt: t.createdAt, updatedAt: t.updatedAt, updatedBy: t.updatedBy, deleted: t.deleted };
+    return { id: t.id, ...v, ...(t.assignee ? { assignee: t.assignee } : {}), ...(t.routineId ? { routineId: t.routineId } : {}), ...(t.yellow ? { yellow: t.yellow, yellowAt: t.yellowAt || 0 } : {}), ...(Number.isFinite(t.dueSetAt) ? { dueSetAt: t.dueSetAt } : {}), ...(t.dueFrom ? { dueFrom: t.dueFrom } : {}), seriesId: t.seriesId, createdAt: t.createdAt, updatedAt: t.updatedAt, updatedBy: t.updatedBy, deleted: t.deleted };
   }
 
   function validateLedgerEntry(e, path, errors) {
@@ -4454,7 +4693,14 @@
     if (q.taskId !== undefined && (typeof q.taskId !== "string" || !ID_RE.test(q.taskId))) fail(errors, `${path}.taskId`, "invalid");
     if (q.change !== undefined && !TASK_CHANGES.includes(q.change)) fail(errors, `${path}.change`, "unsupported value");
     if (q.until !== undefined && (typeof q.until !== "string" || !parseDateKey(q.until))) fail(errors, `${path}.until`, "invalid");
+    if (q.routineId !== undefined && (typeof q.routineId !== "string" || !ID_RE.test(q.routineId))) fail(errors, `${path}.routineId`, "invalid");
+    if (q.minutes !== undefined && (!Number.isInteger(q.minutes) || q.minutes < TASK_DELAY_MIN || q.minutes > TASK_DELAY_MAX)) fail(errors, `${path}.minutes`, "invalid");
     if (q.route !== undefined && (q.kind !== "task" || !normalizeRoute(q.route))) fail(errors, `${path}.route`, "invalid");
+  }
+
+  /** What a request about a task (2.18.6) or a whole routine (2.21.0) is about; these fields never change. */
+  function requestAbout(q) {
+    return { ...(q.routineId ? { routineId: q.routineId } : { taskId: q.taskId }), change: q.change, ...(q.until ? { until: q.until } : {}), ...(q.minutes ? { minutes: q.minutes } : {}) };
   }
 
   function cleanRequest(q) {
@@ -4463,7 +4709,7 @@
       rewardId: q.rewardId, title: cleanText(q.title, LIMITS.rewardTitle), cost: q.cost, status: q.status,
       reply: cleanText(q.reply, LIMITS.requestText), updatedAt: q.updatedAt, updatedBy: String(q.updatedBy || q.by), deleted: q.deleted,
       ...(q.later ? { later: true } : {}),
-      ...(q.taskId && q.change ? { taskId: q.taskId, change: q.change, ...(q.until ? { until: q.until } : {}) } : {}),
+      ...((q.taskId || q.routineId) && q.change ? requestAbout(q) : {}),
       ...(q.route ? { route: normalizeRoute(q.route) } : {})
     };
   }
@@ -5002,8 +5248,9 @@
     const answered = (x) => x.status === "approved" || x.status === "declined";
     const w = a.status === "withdrawn" && answered(b) ? b : b.status === "withdrawn" && answered(a) ? a : newer(a, b);
     // Which task it's about never changes (2.18.6); an older app answering it drops those fields, so keep them.
-    const about = a.taskId ? a : b.taskId ? b : null;
-    const out = about && !w.taskId ? { ...w, taskId: about.taskId, change: about.change, ...(about.until ? { until: about.until } : {}) } : w;
+    // (2.20.7 and older keep taskId but drop "minutes", so the fuller copy's fields are put back.)
+    const about = [a, b].filter((x) => (x.taskId || x.routineId) && x.change).sort((x, y) => (y.minutes ? 1 : 0) - (x.minutes ? 1 : 0))[0] || null;
+    const out = about ? { ...w, ...requestAbout(about) } : w;
     // A route sent with it never changes either (2.19.1); an older app's copy has none.
     const route = a.route || b.route;
     return route && !out.route ? { ...out, route } : out;
@@ -5163,6 +5410,7 @@
     canHandIn, canSkipProof, submitProof, reviewProof, withdrawProof, proofToReview, proofKeepIds, proofMediaIds, settleHandIns,
     COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,
     canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel, pendingTaskRequest, openCopyOf, TASK_CHANGES, pauseTask, pauseRoutineStep, TASK_PAUSE_MAX_DAYS,
+    pauseRoutine, delayTask, delayRoutine, delayedDue, durationLabel, pendingRoutineRequest, askHold, MISSED_SHOW_MS, ASK_GRACE_MS,
     ROUTE_CORRIDORS, WALK, makeRoute, normalizeRoute, parseGpx, analyzeWalk, cleanFixes, trackLength, walkCounts, saveWalk, walkById, geoDist, projector, simplifyPath, fitPath, compass, toE5, cleanSavedRoutes, routeRequestText, STEPS, normalizeStepGoal, saveStepCount, walkSteps,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
     defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, seriesOpensAt, routineStartFrom, alignToRepeat, dueSetAt, setOutLate,
