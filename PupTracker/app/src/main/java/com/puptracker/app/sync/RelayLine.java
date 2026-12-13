@@ -120,6 +120,27 @@ public final class RelayLine {
     }
 
     public boolean isConnected() { synchronized (lock) { return connected; } }
+
+    private long connections; // counts connections made, so a retry can wait for a new one (2.20.4)
+
+    /** Which connection the line is on now (-1 while it's down), for {@link #awaitNewConnection}. */
+    public long connection() { synchronized (lock) { return connected ? connections : -1; } }
+
+    /**
+     * Wait up to ms for a connection other than `old` (one that just failed to answer). The old one still looks
+     * connected for a moment after it's dropped, so awaitConnected would return at once and a retry would go nowhere.
+     */
+    public boolean awaitNewConnection(long old, long ms) {
+        long until = System.currentTimeMillis() + ms;
+        synchronized (lock) {
+            while (!closed && !(connected && connections != old)) {
+                long left = until - System.currentTimeMillis();
+                if (left <= 0) return false;
+                try { lock.wait(Math.min(left, 250)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+            }
+            return connected && connections != old;
+        }
+    }
     public String problem() { synchronized (lock) { return problem; } }
     public long lastHeard() { return lastHeard; }
     /** The ping interval this line asks the relay for now (see pingNow). */
@@ -568,6 +589,7 @@ public final class RelayLine {
         synchronized (lock) {
             out = new java.io.BufferedOutputStream(o, 16 << 10);
             connected = true;
+            connections++;
             failures = 0;
             problem = "";
             sClaims = SyncProtocol.concat(claims.toArray(new byte[0][]));

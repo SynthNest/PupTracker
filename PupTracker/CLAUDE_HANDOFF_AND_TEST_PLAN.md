@@ -3310,3 +3310,27 @@ still remind on Tuesday). Test (fails on 2.20.2): daily routine with a 1-day lea
 tomorrow's still comes; countdown with the saved lead; Mon/Wed keeps the Tuesday reminder. Node 155. Only the
 reminder list changed; the Android scheduling is unchanged. Not checked on an emulator.
 **Open question for the owner:** if the reminder said "in 30 min" / "in 1 hour" rather than "in 1 day", this wasn't it.
+
+## 96. v2.20.4 + relay 2.9.8: syncing on mobile data (2026-12-12)
+**Reported:** partners showed "Couldn't reach your partner on Wi-Fi or over the internet…" though "Connected through the
+relay ✓"; a friend's phone synced fine as soon as it moved from mobile data to Wi-Fi. The relay itself was healthy
+(log clean, three phones on lines; the owner's phone over IPv6 at home, two partners over mobile IPv4). Emulators on the
+real relay (opened by the owner for the test) synced normally, also with Wi-Fi off (emulated mobile).
+**Found (emulator, rooted, `ip6tables` DROP on the line's local port = a carrier forgetting the connection silently):**
+1. `postLetter`'s retry "on the fresh connection" (2.5.15) called `awaitConnected`, which returned at once because the
+   dead connection still looked connected; both tries failed in the same millisecond ("letter not posted: no answer"
+   twice), and the sync went the long way (queued for a meeting, which can't happen on mobile networks). Fix:
+   `RelayLine.connection()` / `awaitNewConnection(old, ms)` (a counter per connection); the retry waits up to 20 s
+   (`RECONNECT_WAIT_MS`, was 12) for a different connection. Verified: one "no answer", the line back ~2 s later, the
+   retry delivered, the page said "Sent to Wren's phone ✓".
+2. Relay: a line its phone had replaced (silently dropped by the network, the phone connected again) kept counting
+   against `maxLinesPerAddress` (10) until its read timeout (ping interval + 150 s, up to ~27 min), so a phone whose
+   mobile connection was dropped repeatedly could be refused as "full" — and "relay is full" makes the phone wait 5 min.
+   Fix (relay 2.9.8): `Line.replaced` set in `claim` when another line takes all its inboxes; replaced lines don't
+   count and are closed when a line comes from the same address (or the relay is full). Test
+   `linesLeftOverByASilentlyDroppedConnectionDontLockThePhoneOut` (fails on 2.9.7, passes now; other phones from one
+   address are still limited).
+3. Page: a partner whose last sync failed is synced again (at most once a minute) when the relay line comes back or the
+   partner appears on it, so "Couldn't reach…" doesn't stay up while the way is open again. Verified on the emulator.
+Tests: JVM 187 (2 new), Node 155, lint 0 errors. **Not verified:** on real phones on mobile data; whether these were the
+whole cause (the owner's exact failure wasn't reproduced; the line was healthy when looked at).

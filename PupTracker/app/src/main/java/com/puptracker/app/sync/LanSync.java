@@ -3012,6 +3012,7 @@ public final class LanSync {
             if (blob.length > MAX_LETTER) return -1;
             for (RelayLine l : ls) {
                 for (int attempt = 0; attempt < 2; attempt++) {
+                    long conn = l.connection();
                     try {
                         int st = l.post(inbox, pass, slot != Mailbox.SLOT_NOW, slot, blob, POST_WAIT_MS);
                         if (st > 0) best = Math.max(best, 0) | st;
@@ -3023,7 +3024,10 @@ public final class LanSync {
                         Log.w(TAG, "letter not posted: " + e.getMessage());
                         // The connection was dead though it looked open (the line starts over by itself): once more on
                         // the fresh one, instead of leaving the letter for the next sync (2.5.15).
-                        if (attempt > 0 || !l.awaitConnected(RECONNECT_WAIT_MS)) break;
+                        // Wait for a new connection: the dead one still looks open for a moment (2.20.4: the retry used
+                        // to go straight back onto it, so a sync on mobile data whose connection a carrier had dropped
+                        // failed both times).
+                        if (attempt > 0 || !l.awaitNewConnection(conn, RECONNECT_WAIT_MS)) break;
                     }
                 }
             }
@@ -3239,7 +3243,7 @@ public final class LanSync {
 
     private static final long REDELIVER_MS = 45_000;
     private static final long POST_WAIT_MS = 20_000;     // the relay answers a letter within a second or two
-    private static final long RECONNECT_WAIT_MS = 12_000;
+    private static final long RECONNECT_WAIT_MS = 20_000;     // mobile data can take a while to connect again (2.20.4)
     private volatile boolean letterMissed; // a letter couldn't be taken: the relay still keeps it
     private final Map<RelayLine, Integer> redeliverTries = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.Set<RelayLine> redelivering = Collections.synchronizedSet(new java.util.HashSet<RelayLine>());

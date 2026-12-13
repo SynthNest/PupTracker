@@ -216,6 +216,7 @@
   }
 
   const dirty = new Set(); // partners with changes to send
+  const syncFailed = new Set(), retriedAt = new Map(); // partners whose last sync failed, and when it was tried again
   /** Persist, refresh reminders and (if paired) queue a background sync. */
   function save(opts) {
     const noSync = !!(opts && opts.noSync);
@@ -6632,6 +6633,7 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
         } else if (data.ok) msg = "Synced just now."; // over the internet, our data went across in the partner's sync
         else msg = data.error || "Couldn't reach your partner. Are both phones on the same Wi-Fi with the app open?";
         if (peer) syncMsg.set(peer, msg);
+        if (peer) { if (data.ok) syncFailed.delete(peer); else syncFailed.add(peer); }
         refreshSyncStatus();
         if (dirty.size) queueAutoSync(); // changes made while this one ran
         break;
@@ -6649,9 +6651,16 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
       case "relayAdmin":
         onRelayAdmin(data);
         break;
-      case "lineChanged":
+      case "lineChanged": {
         refreshSyncStatus();
+        // The relay connection is back (or the partner just came on it): try again for partners whose last sync
+        // failed, instead of leaving "Couldn't reach…" up while the way through is open again (2.20.4).
+        const back = String(data.ok) === "true" ? Array.from(syncFailed) : String(data.online) === "1" && syncFailed.has(String(data.peer)) ? [String(data.peer)] : [];
+        const now = Date.now(), again = back.filter((id) => now - (retriedAt.get(id) || 0) > 60000 && !syncBusy.has(id));
+        again.forEach((id) => retriedAt.set(id, now));
+        if (again.length) setTimeout(() => syncSoon(again), 1500);
         break;
+      }
       case "relaysAdopted":
         // The partner's relay computer, saved on this phone too (one less thing to set up).
         refreshSyncStatus(); renderRemote();

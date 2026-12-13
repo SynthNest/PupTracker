@@ -410,6 +410,13 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] Tracker → 🚶 Walks lists them. With an older app on the other phone, a route task shows as a normal proof task
       there, and ticking it from the old app doesn't earn points on the owner's phone.
 
+## 4zzc. Syncing on mobile data (2.20.4, relay 2.9.8)
+- [ ] Partner on mobile data (not Wi-Fi), app open: make a change on either phone. It says "Sent to …'s phone ✓"
+      (sometimes after up to ~20 s while a dropped connection is replaced), not "Couldn't reach your partner…".
+- [ ] Leave both phones a while (10+ min, screens off), then make a change: same result.
+- [ ] If "Couldn't reach…" does show, it should change by itself to "Sent…" within a minute or two once the relay
+      line is back. The relay window shows Relay 2.9.8 once it updated.
+
 ## 4zzb. Routine reminders after finishing (2.20.3)
 - [ ] Settings → Reminders → "1 day before". Finish today's routine early: no "routine due in 1 day" notification comes
       at today's routine time. Tomorrow's routine still reminds on its own day. A routine on, say, Mondays only can

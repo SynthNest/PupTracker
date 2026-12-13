@@ -260,6 +260,10 @@ once, and 30 seconds for a new connection to say whose it is. Besides the
 - Connections are limited: 400 in all, 40 and 60 new a minute per address (or IPv6 /64). Since relay 2.9.7 a full relay
   makes room by dropping its oldest connection that hasn't yet shown it's a phone (no key proven, no line or meet-up),
   so strangers holding silent connections from many addresses can't keep phones out.
+- Always-on lines: at most 10 per address. Since relay 2.9.8 a line whose phone has connected again on a newer line
+  (mobile networks often drop a quiet connection without a word, and the relay only notices at its read timeout)
+  doesn't count and is closed when that phone connects again, so a phone on mobile data is never turned away as "full"
+  by its own dead connections.
 - What's on disk: letters are sealed by the phones; `inboxes.txt` has only random ids and hashes; the log cuts
   addresses short. `relay-key.txt` and `admin-code.txt` are plain text (the relay has to read them by itself when it
   starts); with them someone could use the relay, see its counts and restart it, never read a letter. Whoever can sign

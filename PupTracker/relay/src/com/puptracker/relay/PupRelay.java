@@ -600,6 +600,9 @@ public final class PupRelay {
         final java.util.Set<String> mine = new java.util.HashSet<>(), watching = new java.util.HashSet<>(); // guarded by lock
         volatile long lastHeard = System.currentTimeMillis(), lastPing = System.currentTimeMillis();
         long minute; int posts;
+        // Its phone connected again on another line and took all its inboxes there (2.9.8): this one is left over,
+        // usually because a mobile network forgot it without a word, and only waits for its read timeout.
+        boolean replaced; // guarded by lock
         final int id = lineIds.incrementAndGet(); // for the verbose log
         Line(Socket s, String addr, long pingMs) throws IOException { this.s = s; this.out = new java.io.BufferedOutputStream(s.getOutputStream(), 16 << 10); this.addr = addr; this.pingMs = pingMs; }
         // Writes go through a queue and this line's own writer thread, so a phone that stops reading can't hold up
@@ -766,16 +769,25 @@ public final class PupRelay {
         int minutes = Math.max(1, Math.min(30, rest[rest.length - 1] & 0xff));
         Line line = new Line(s, addrKey(s.getInetAddress()), minutes * pingMinuteMs);
         if (isInternetV4(s.getInetAddress())) lastLineFromInternetV4 = System.currentTimeMillis();
+        List<Line> leftOver = new ArrayList<>();
         synchronized (lock) {
-            int fromHere = 0;
-            for (Line l : lines) if (l.addr.equals(line.addr)) fromHere++;
-            if (lines.size() >= maxLines || fromHere >= maxLinesPerAddress) {
+            // Lines another line of the same phone has taken over don't count, and go now (2.9.8): on mobile data a
+            // phone whose connections were dropped silently over and over filled the limit with them and was then
+            // turned away as "full" for minutes at a time.
+            int fromHere = 0, stale = 0;
+            for (Line l : lines) {
+                if (l.replaced) { stale++; if (l.addr.equals(line.addr) || lines.size() >= maxLines) leftOver.add(l); }
+                else if (l.addr.equals(line.addr)) fromHere++;
+            }
+            if (lines.size() - stale >= maxLines || fromHere >= maxLinesPerAddress) {
                 vlog("line refused from " + masked(line.addr) + ": full (" + lines.size() + " lines, " + fromHere + " from there)");
                 refuse(s, NO_FULL);
                 return;
             }
+            lines.removeAll(leftOver);
             lines.add(line);
         }
+        for (Line l : leftOver) { vlog("line " + l.id + " closed: its phone is on another line now"); closeQuietly(l.s); }
         proven();
         vlog("line " + line.id + " opened from " + masked(line.addr) + ", pings every " + minutes + " min");
         ensurePinger();
@@ -909,9 +921,13 @@ public final class PupRelay {
             for (String old : line.mine) if (!now.contains(old) && owners.get(old) == line) { owners.remove(old); presence(old, false, tell); }
             line.mine.clear();
             line.mine.addAll(now);
+            if (!now.isEmpty()) line.replaced = false;
             for (String inbox : now) {
                 Line before = owners.put(inbox, line);
-                if (before != null && before != line) before.mine.remove(inbox); // the same phone, reconnected
+                if (before != null && before != line) { // the same phone, reconnected
+                    before.mine.remove(inbox);
+                    if (before.mine.isEmpty()) before.replaced = true;
+                }
                 if (before == null) presence(inbox, true, tell);
                 for (Kept k : kept.values()) if (k.inbox.equals(inbox)) deliver.add(k);
                 if (note != null) note.append(' ').append(shortInbox(inbox)).append(before != null && before != line ? "(from line " + before.id + ")" : "");
@@ -1272,7 +1288,7 @@ public final class PupRelay {
     // relay → phone: 'O' | length(2) | JSON | HMAC(key, "PUPADMOK1" | challenge | command | JSON)
     //                or 'X' reason (ADMIN_WRONG, ADMIN_CANT, ADMIN_UNKNOWN)
 
-    public static final String VERSION = "2.9.7";
+    public static final String VERSION = "2.9.8";
     public static final byte[] ADMIN_MAGIC = "PUPADMN1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_KEY_LABEL = "PUPADMINKEY1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_ASK_LABEL = "PUPADMIN1".getBytes(StandardCharsets.US_ASCII);

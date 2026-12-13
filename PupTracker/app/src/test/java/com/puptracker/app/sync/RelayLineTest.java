@@ -635,4 +635,62 @@ public class RelayLineTest {
         b.redeliver();
         assertNull("taken letters don't come again", hb.letters.poll(500, TimeUnit.MILLISECONDS));
     }
+
+    /**
+     * Mobile data (2.9.8): a carrier drops a phone's connection without a word, the phone connects again, and the relay
+     * still holds the old one until its read times out. Those left-over lines used to count against the limit per
+     * address, so after a few the phone was turned away as "full". Now a line whose phone took its inboxes to a newer
+     * line doesn't count, and goes when that phone connects again.
+     */
+    @Test public void linesLeftOverByASilentlyDroppedConnectionDontLockThePhoneOut() throws Exception {
+        relay.maxLinesPerAddress = 3;
+        byte[] claim = Mailbox.interest(key, idB);
+        List<Socket> zombies = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            // A phone's line that the network forgot: it said hello and claimed B's inbox, then went silent (never closed).
+            Socket z = new Socket(InetAddress.getLoopbackAddress(), port);
+            zombies.add(z);
+            java.io.DataOutputStream o = new java.io.DataOutputStream(z.getOutputStream());
+            o.write(RelayLine.MAGIC); o.write(8);
+            InputStream in = z.getInputStream();
+            assertEquals('H', in.read());
+            o.write('S'); o.writeInt(claim.length); o.write(claim); o.flush();
+            final int n = i + 1;
+            waitFor(() -> relay.knownInboxes() >= 1);
+            Thread.sleep(150);
+            // Never more than the newest one plus the old one it's replacing.
+            assertTrue("lines open: " + relay.lines() + " after " + n, relay.lines() <= 2);
+        }
+        // B's phone connects for real now: let in, gets a letter for it.
+        Heard h = new Heard();
+        RelayLine b = line(idB, idA, h);
+        RelayLine a = line(idA, idB, new Heard());
+        int st = a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "hi"), 5000);
+        assertTrue((st & RelayLine.NOW) != 0);
+        assertNotNull(h.letters.poll(5, TimeUnit.SECONDS));
+        // Different phones from one address are still limited as before.
+        relay.maxLinesPerAddress = 2;
+        Heard h3 = new Heard();
+        RelayLine c = new RelayLine("test", () -> Collections.singletonList(new InetSocketAddress(InetAddress.getLoopbackAddress(), port)), 8, h3);
+        c.setInterest(Collections.singletonList(Mailbox.interest(key, "phoneC_3")), Collections.<byte[]>emptyList());
+        open.add(c);
+        c.start();
+        assertNull("a third phone from the same address is still turned away", h3.states.poll(3, TimeUnit.SECONDS));
+        for (Socket z : zombies) z.close();
+    }
+
+    /** 2.20.4: a retry after a letter got no answer waits for a new connection, not the dead one that still looks open. */
+    @Test public void awaitNewConnectionWaitsForAnotherConnection() throws Exception {
+        Heard h = new Heard();
+        RelayLine l = line(idA, idB, h);
+        long first = l.connection();
+        assertTrue(first >= 0);
+        assertTrue(l.awaitConnected(100)); // what the retry used to wait for: true at once
+        assertFalse("the same connection isn't a new one", l.awaitNewConnection(first, 600));
+        int p = port;
+        relay.close();
+        startRelay(p, null);
+        assertTrue(l.awaitNewConnection(first, 20_000));
+        assertTrue(l.connection() > first);
+    }
 }
