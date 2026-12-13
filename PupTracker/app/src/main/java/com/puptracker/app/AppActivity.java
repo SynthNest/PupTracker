@@ -215,6 +215,17 @@ public class AppActivity extends Activity {
         intent.removeExtra(Intent.EXTRA_TEXT); // handled once, not again after a rotation
     }
 
+    private android.content.SharedPreferences filePrefs() { return getSharedPreferences("pup_files", MODE_PRIVATE); }
+
+    /** The next GPX import opens in the folder this one came from (2.21.1). */
+    private void rememberGpxFolder(Uri uri) {
+        try {
+            if (!android.provider.DocumentsContract.isDocumentUri(this, uri)) return;
+            String folder = GpxFolder.of(uri.getAuthority(), android.provider.DocumentsContract.getDocumentId(uri));
+            if (!folder.isEmpty()) filePrefs().edit().putString("gpx_folder", folder).apply();
+        } catch (RuntimeException ignored) { } // an odd provider: keep the old folder
+    }
+
     private volatile String sharedGpx; // a GPX file shared or opened with the app (2.19.0), read on a worker thread
 
     /** "Share → Pup Tracker" / "Open with" for a GPX route: read it (at most 10 MB) for the page, which only parses it. */
@@ -432,6 +443,7 @@ public class AppActivity extends Activity {
                 }, "proof-photo").start();
             } else if (requestCode == REQ_GPX) {
                 if (resultCode != RESULT_OK || uri == null) { d.put("ok", false); sendEvent("gpxOpened", d); return; }
+                rememberGpxFolder(uri);
                 new Thread(() -> {
                     String text = readText(uri);
                     JSONObject r = new JSONObject();
@@ -988,6 +1000,9 @@ public class AppActivity extends Activity {
             runOnUiThread(() -> {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                         .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/gpx+xml", "application/gpx", "application/xml", "text/xml", "application/octet-stream"});
+                // Where the last GPX was, or Downloads (2.21.1); Android ignores it if the folder is gone.
+                if (Build.VERSION.SDK_INT >= 26) i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                        android.provider.DocumentsContract.buildDocumentUri(GpxFolder.STORAGE, filePrefs().getString("gpx_folder", GpxFolder.FIRST)));
                 try { startActivityForResult(i, REQ_GPX); } catch (ActivityNotFoundException ignored) { }
             });
         }

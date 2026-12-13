@@ -252,7 +252,8 @@ server and no third-party service**.
     walking it or **📂 GPX** to import one, then name it. A pup sends one with **📤 Send** (or Requests → 🙋 Ask → "A
     walking route I made", with an optional message); the owner sees the route on the request and taps **🐾 Make a
     task** (the task form opens with the route and its name; adding the task answers the request) or **💾 Keep in My
-    routes**. Whoever sets tasks can also make a task straight from a kept route. A GPX file shared to Pup Tracker by
+    routes**. Whoever sets tasks can also make a task straight from a kept route, or pick one in the task
+    form ("Use one of My routes…", 2.21.1). Importing opens the folder the last GPX came from, or Downloads the first time. A GPX file shared to Pup Tracker by
     someone who doesn't set tasks goes to My routes. Kept routes stay on that phone only (up to 50); a sent route
     travels with its request.
   - **Steps on walks (2.20.0):** the phone's own step counter (a low-power chip that counts with the screen off) counts

@@ -331,6 +331,8 @@ body.typing #toast{bottom:calc(20px + var(--safe-bottom))}
 .mini-head{font-size:15px;margin:14px 0 6px}
 .button-row{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}
 .button-row button{flex:1 1 140px}
+#route-mine{flex:1 1 100%;margin:0}
+#route-mine[hidden]{display:none}
 .proof-photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:8px}
 .proof-photos:empty{display:none}
 .proof-thumb{position:relative;aspect-ratio:1;border-radius:12px;overflow:hidden;background:var(--sunk);border:1px solid var(--line)}

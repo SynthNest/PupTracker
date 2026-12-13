@@ -3425,3 +3425,13 @@ Two emulators (API 33, owner/pup through test relay 2.9.10, real clock): of thre
 a request was missed (118 -> 113 points on both); forgiven as done -> 128 on both; late "no" moved the missed notice to
 one hour after it; the 10-minute pause's missed notice came at 11:42 with the app killed; a whole routine paused until a
 day showed on the pup's phone. Not seen on a device: the 24 h list expiry (tested in Node) and Samsung phones.
+
+## 101. v2.21.1: GPX picker opens where the GPX files are (2026-12-13)
+**Asked for:** both GPX buttons opened "some random folder" (Android's Recent or last used place). `openGpx` now passes
+`EXTRA_INITIAL_URI` (API 26+): the folder of the last picked GPX, first time Downloads. `GpxFolder.of` (pure,
+`GpxFolderTest`) gets the folder from the picked document's id; prefs `pup_files` / `gpx_folder`, phone-only. Files picked
+through "Recent"/"Downloads" have ids without a path (`msf:…`): then Downloads itself. Cloud providers: the old folder stays. The
+task form also got a list of My routes (`#route-mine`), since "where the routes are saved" can mean those.
+**Verified:** emulator API 33: opens in Download first; after picking in Documents/Walks the task form's import opens
+there; picked from Recent -> Download; a deleted folder falls back to Recent. JVM 192, Node 167, lint 0 errors.
+Not checked on Samsung's picker.

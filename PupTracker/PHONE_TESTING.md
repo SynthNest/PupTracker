@@ -427,6 +427,11 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zzf. GPX files open in the right folder (2.21.1)
+- [ ] Tracker → My routes → 📂 GPX: the file picker opens in Downloads the first time. Pick a GPX from another folder: next
+      time, there and in the task form's **Import GPX**, it opens in that folder (Samsung's picker too).
+- [ ] Task form → Walking route → "Use one of My routes…" (shown once a route is kept) fills in the route and a name.
+
 ## 4zze. Waiting requests, short pauses, whole routines, forgiving (2.21.0, both phones need it)
 Needs an active "Missed tasks" agreement.
 - [ ] Sub: 🙋 on a task due soon → Pause → Send. The owner doesn't answer. After the deadline the task is still open on

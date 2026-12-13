@@ -1321,6 +1321,9 @@
     $("#route-hint").hidden = has;
     $("#route-record").hidden = !native;
     $("#route-gpx").hidden = !native;
+    const mine = myRoutes(); // routes kept in Tracker → My routes can be used here too (2.21.1)
+    $("#route-mine").hidden = !mine.length;
+    $("#route-mine").innerHTML = `<option value="">🗺️ Use one of My routes…</option>` + mine.map((x) => `<option value="${esc(x.id)}">${esc(x.name)} (${esc(km(x.route.len))})</option>`).join("");
     $("#route-nonative").hidden = !!native || has;
     $("#route-record").textContent = has ? "🔴 Record again" : "🔴 Record by walking it";
     $("#err-route").textContent = "";
@@ -1341,6 +1344,14 @@
   $("#route-auto").addEventListener("change", routeAutoHint);
   $("#route-corridor").addEventListener("change", () => { if (routeDraft) { routeDraft.corridor = Number($("#route-corridor").value); $("#route-preview").innerHTML = routeSvg(routeDraft, {}); } });
   $("#route-remove").addEventListener("click", () => { routeDraft = null; renderRouteField(); });
+  $("#route-mine").addEventListener("change", () => {
+    const x = myRoute($("#route-mine").value);
+    if (!x) return;
+    routeDraft = JSON.parse(JSON.stringify(x.route));
+    renderRouteField();
+    if (!$("#task-title").value.trim()) $("#task-title").value = x.name;
+    toast(`Using “${x.name}” 🗺️`);
+  });
   let gpxTarget = "task";          // where an opened GPX file goes: the task form, or My routes (2.19.1)
   $("#route-gpx").addEventListener("click", () => { gpxTarget = "task"; callNative("openGpx"); });
   $("#route-record").addEventListener("click", async () => {
