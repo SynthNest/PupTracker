@@ -844,6 +844,22 @@ body[data-motion="off"] .rt-here-ring{animation:none}
 .unit-row{display:flex;align-items:center;gap:8px;margin:8px 0 0;font-size:13px;color:var(--muted)}
 .unit-row select{width:auto;flex:none}
 
+/* The GPX files on this phone (2.23.0) */
+#confirm-message{white-space:pre-line}
+.gpx-dialog[open]{display:flex;flex-direction:column;overflow:hidden;height:min(calc(100vh - 32px),780px)}
+.gpx-list{overflow-y:auto;overscroll-behavior:contain;min-height:0;margin:0 -8px;padding:2px 8px}
+.gpx-item{border:1px solid var(--line);border-radius:calc(14px * var(--round));background:var(--soft2);margin:0 0 8px}
+.gpx-item>summary{display:flex;align-items:center;gap:10px;min-height:56px;padding:8px 12px;cursor:pointer;list-style:none}
+.gpx-item>summary::-webkit-details-marker{display:none}
+.gpx-item>summary::after{content:"▾";font-size:20px;line-height:1;flex:none;margin-left:auto;color:var(--muted);transition:transform .15s}
+.gpx-item:not([open])>summary::after{transform:rotate(-90deg)}
+.gpx-item>summary>span{display:flex;flex-direction:column;gap:2px;min-width:0}
+.gpx-item b{overflow-wrap:anywhere}
+.gpx-item .tiny{overflow-wrap:anywhere;font-weight:400}
+.gpx-body{padding:0 12px 12px}
+.gpx-body .walk-map{margin:0 0 8px}
+.gpx-body .primary{width:100%}
+
 /* My routes (2.19.1) */
 .my-routes .walk-row{cursor:default}
 .my-routes .walk-mini{cursor:pointer;padding:0;font:inherit}

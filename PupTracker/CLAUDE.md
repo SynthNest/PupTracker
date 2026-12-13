@@ -72,6 +72,8 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
     `viewSpot` decide; `Heading` = compass (no permission, switches itself off 3 s after the page stops asking; debug builds
     read degrees from `files/test-heading`); `RouteGuide.Turns` speaks the bends from the service. Browser preview with a
     pretend walk: `tools/ui-preview` (`window.__walk`); emulator: `F:\Tools\tmp\walk3d.py`.
+  - GPX list (2.23): `GpxFiles` finds .gpx files (needs MANAGE_EXTERNAL_STORAGE, API < 30 READ_EXTERNAL_STORAGE); the page gets
+    ids, never paths (`readGpxFile`). Keep it read-only and .gpx-only: that's what the person is told.
   - Widgets (2.5.11): `ClickerWidget`, `TasksWidget`, `CheckinWidget`, `WidgetTapReceiver` (not exported),
     `WidgetRunner` (headless WebView when the app is closed), `Widgets`, `WidgetPickActivity`.
   - Updates (2.5.12–13): `Updater`, `UpdateResultReceiver`.
@@ -93,7 +95,7 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect (2.22.0): Node 173+ pass, JVM 199+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+Expect (2.23.0): Node 173+ pass, JVM 203+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
 `app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
 `RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
 stopped before believing a failure. Never claim a test passed without running it.
@@ -184,6 +186,8 @@ exe the way people start it too: double-click / no options (2.9.0 crashed only t
 - Clock tests: `adb root`, `settings put global auto_time 0`, `date @<epoch>`; restore `auto_time 1`, `adb unroot`.
 
 ## Gotchas learned the hard way
+- After putting files back on an emulator (`run-as … tar xf`), run `adb shell sync` before `adb emu kill`: without it the
+  files come back empty and the phone has a new device id (2.23.0 testing; the two had to be paired again).
 - Don't `goAsync()` in `WidgetTapReceiver`: a receiver's broadcasts are serialized, so taps arrived seconds apart.
 - An event that ends a background job must not report `busy: true` (the update buttons stuck greyed out once).
 - minSdk is 23: lint fails on newer APIs (e.g. `List.sort`; use `Collections.sort`).

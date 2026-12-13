@@ -3463,3 +3463,21 @@ bends, off the route, start elsewhere, finish, recording, Soft light. Emulator A
 sensor; a 370 m walk with a compass 30 degrees off (straight again after about 30 s); bends and finish spoken at the right
 places, also with the app in the background; a detour; sideways screen; result screen; the release build too.
 **Not verified:** a Samsung phone, a real compass outdoors (noise, metal, cases), battery use, hearing the voice.
+
+## 103. v2.23.0: the GPX files on the phone, listed in the app (2026-12-13)
+**Asked for:** the GPX buttons shouldn't open a file manager; list all GPX files on the phone in a scrollable list, each route
+collapsible. (The owner also confirmed 2.22's walking view turns smoothly on their Samsung, no jitter.)
+
+**Design:** Android hides other apps' files unless the person switches on "All files access" (MANAGE_EXTERNAL_STORAGE, API
+30+; READ_EXTERNAL_STORAGE with `requestLegacyExternalStorage` before that). There is no smaller permission for non-media
+files, and a folder grant can't cover Downloads, so that is what the button asks for, after explaining (`openGpxList`).
+Refused: pick one file the old way (`openGpx`, kept only for this). `GpxFiles.find` walks the phone and SD card on a worker
+thread (skips hidden folders, other apps' private folders and kinds of files that can't be folders; 500 newest, 25 s at
+most); `titleIn` takes the route's own `<name>`, not the author's or a marked place's. Events `gpxAccess`, `gpxFiles`; ids are
+scan-index, so the page can't ask for any other path. UI: `#gpx-dialog`, `<details class="gpx-item">`, a file is only
+read and drawn when opened. Also: tall, narrow routes get room at the sides, so "N" no longer sits on the finish.
+
+**Verified:** Node 173, JVM 203 (4 new), lint 0 errors / 24 warnings. Browser preview: list, long names, a file without a
+route, refused, empty, both targets. Emulator API 33 with 5,500 other files: 3 files found in 0.1 s, refused and allowed
+through Android's real page, open and fold by touch, used in a task, other ids and paths refused. API 35: the release build,
+from the question to the opened route. **Not verified:** a Samsung phone, an SD card, Android 10 and older (no such emulator).

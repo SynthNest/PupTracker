@@ -41,7 +41,11 @@
       walkState: () => JSON.stringify(cfg ? { ...cfg, route: undefined, count: fixes.length } : {}),
       walkFixes: (n) => JSON.stringify(fixes.slice(n)),
       heading: () => JSON.stringify(W.compass === null ? { none: true } : { deg: W.hold === null ? (dir + W.compass + 360) % 360 : W.hold, acc: W.acc }),
-      openGpx: log("openGpx"), openDirections: log("openDirections")
+      openGpx: log("openGpx"),
+      gpxAccess: () => W.files || "ask",
+      askGpxAccess: () => setTimeout(() => { W.files = W.refuse ? "ask" : "ok"; window.PupApp.onNative("gpxAccess", { ok: !W.refuse }); }, 300),
+      scanGpxFiles: () => setTimeout(() => window.PupApp.onNative("gpxFiles", { files: Array.from({ length: W.many === undefined ? 14 : W.many }, (_, i) => ({ id: `1-${i}`, name: i === 2 ? "a-very-long-file-name-exported-from-a-walking-app-2026-12-01T10-22-33.gpx" : `route-${i}.gpx`, title: i % 3 === 2 ? "" : ["River loop", "Hill <walk> & back"][i % 2], folder: ["Download", "Documents/Walks", ""][i % 3], size: 1000, at: Date.now() - i * 86400000 * 9 })) }), 600),
+      readGpxFile: (id) => { const n = Number(id.split("-")[1]); if (n === 1) return "<gpx></gpx>"; let s = "<gpx><trk><trkseg>"; for (let a = 0; a <= 300; a += 6) { const r = 200 + 60 * Math.sin(a / 20 + n); s += `<trkpt lat="${LAT + r * Math.sin(a / 57.3) / M}" lon="${LNG + r * 1.4 * Math.cos(a / 57.3) / ML}"></trkpt>`; } return s + "</trkseg></trk></gpx>"; }, openDirections: log("openDirections")
     };
   }
   window.AndroidBridge = {

@@ -427,6 +427,13 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zzh. GPX files listed in the app (2.23.0)
+- [ ] Tracker → My routes → 📂 GPX: the app explains, Continue opens Android's "All files access" page for Pup Tracker;
+      switch it on, go back: the list appears by itself. From then on the button opens the list at once.
+- [ ] Files from Downloads, other folders and an SD card are there, newest first. Tapping opens and folds each route.
+- [ ] **Keep in My routes** asks for the name; in a task (Import GPX) **Use this route** fills in the route and a title.
+- [ ] Not switching it on: "Not switched on", with **Pick a file** as the way out.
+
 ## 4zzg. The walking view (2.22.0, only the walker's phone needs it)
 - [ ] Start a walk outside: the path runs out ahead of you. Stand still and turn around: the view turns with you, right
       away and the right way round, with the phone flat and held up. Walk: the ground moves towards you.

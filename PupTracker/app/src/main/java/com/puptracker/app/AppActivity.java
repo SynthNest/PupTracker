@@ -58,6 +58,8 @@ public class AppActivity extends Activity {
     private static final int REQ_MIC = 42;
     private static final int REQ_LOCATION = 43;
     private static final int REQ_STEPS = 57;
+    private static final int REQ_ALL_FILES = 58;
+    private static final int REQ_STORAGE = 59;
     private static final int MAX_RECORDING_MS = 3 * 60 * 1000;
     private static final int MAX_FILE_BYTES = 10 * 1024 * 1024;
     /** The only links openDirections opens: Google Maps walking directions between coordinates (2.19.0). */
@@ -226,6 +228,40 @@ public class AppActivity extends Activity {
         } catch (RuntimeException ignored) { } // an odd provider: keep the old folder
     }
 
+    // --- the GPX files on this phone (2.23.0)
+    private volatile java.util.List<java.io.File> gpxFound = java.util.Collections.emptyList(); // the newest list, by number
+    private volatile int gpxScan;
+
+    private void sendGpxAccess() {
+        JSONObject d = new JSONObject();
+        try { d.put("ok", GpxFiles.allowed(this)); } catch (JSONException ignored) { }
+        sendEvent("gpxAccess", d);
+    }
+
+    /** Look for GPX files (on a worker thread) and send "gpxFiles" { files: [{ id, name, title, folder, size, at }…] }. */
+    private void scanGpx() {
+        final int scan;
+        synchronized (this) { scan = ++gpxScan; }
+        new Thread(() -> {
+            JSONArray list = new JSONArray();
+            java.util.List<java.io.File> roots = GpxFiles.roots(this);
+            java.util.List<java.io.File> found = GpxFiles.find(roots, System.currentTimeMillis() + GpxFiles.MAX_MS);
+            try {
+                for (int i = 0; i < found.size(); i++) {
+                    java.io.File f = found.get(i);
+                    list.put(new JSONObject().put("id", scan + "-" + i).put("name", f.getName()).put("title", GpxFiles.title(f))
+                            .put("folder", GpxFiles.folder(f, roots)).put("size", f.length()).put("at", f.lastModified()));
+                }
+                JSONObject d = new JSONObject().put("files", list);
+                runOnUiThread(() -> {
+                    if (scan != gpxScan) return; // a newer look is on its way
+                    gpxFound = found;
+                    sendEvent("gpxFiles", d);
+                });
+            } catch (JSONException ignored) { }
+        }, "gpx-scan").start();
+    }
+
     private volatile String sharedGpx; // a GPX file shared or opened with the app (2.19.0), read on a worker thread
 
     /** "Share → Pup Tracker" / "Open with" for a GPX route: read it (at most 10 MB) for the page, which only parses it. */
@@ -380,6 +416,8 @@ public class AppActivity extends Activity {
             try { d.put("status", StepCounter.get(this).status()); } catch (JSONException ignored) { }
             if (stepSession()) listenSteps(true);
             sendEvent("stepPermission", d);
+        } else if (requestCode == REQ_STORAGE) {
+            sendGpxAccess();
         } else if (requestCode == REQ_MIC) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) beginRecording();
             else recordingEvent("denied", "The app needs the microphone to record. You can allow it in Android's app settings.");
@@ -441,6 +479,8 @@ public class AppActivity extends Activity {
                     } catch (JSONException ignored) { }
                     sendEvent("proofPhoto", r);
                 }, "proof-photo").start();
+            } else if (requestCode == REQ_ALL_FILES) {
+                sendGpxAccess(); // back from Android's "All files access" page, whatever was chosen there
             } else if (requestCode == REQ_GPX) {
                 if (resultCode != RESULT_OK || uri == null) { d.put("ok", false); sendEvent("gpxOpened", d); return; }
                 rememberGpxFolder(uri);
@@ -1009,6 +1049,35 @@ public class AppActivity extends Activity {
         @JavascriptInterface public String walkFixes(int from) { return trusted() ? WalkService.fixes(AppActivity.this, Math.max(0, from)) : "[]"; }
 
         @JavascriptInterface public void walkClear() { if (trusted()) WalkService.clear(AppActivity.this); }
+
+        /** Whether the app may look for GPX files: "ok" or "ask" (2.23.0). */
+        @JavascriptInterface public String gpxAccess() { return trusted() && GpxFiles.allowed(AppActivity.this) ? "ok" : "ask"; }
+
+        /** Open Android's page (or question) for that; "gpxAccess" { ok } follows when they're back. */
+        @JavascriptInterface public void askGpxAccess() {
+            if (!trusted()) return;
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT < 30) { requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_STORAGE); return; }
+                try { startActivityForResult(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName())), REQ_ALL_FILES); }
+                catch (ActivityNotFoundException e) {
+                    try { startActivityForResult(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), REQ_ALL_FILES); }
+                    catch (ActivityNotFoundException none) { sendGpxAccess(); }
+                }
+            });
+        }
+
+        /** List the GPX files on the phone: "gpxFiles" follows. */
+        @JavascriptInterface public void scanGpxFiles() { if (trusted() && GpxFiles.allowed(AppActivity.this)) scanGpx(); }
+
+        /** The text of a file from the newest list (only those: the page can't name a path), or "". */
+        @JavascriptInterface public String readGpxFile(String id) {
+            if (!trusted() || id == null || !id.matches("\\d{1,9}-\\d{1,4}")) return "";
+            java.util.List<java.io.File> found = gpxFound;
+            int dash = id.indexOf('-'), i = Integer.parseInt(id.substring(dash + 1));
+            if (Integer.parseInt(id.substring(0, dash)) != gpxScan || i >= found.size()) return "";
+            String t = GpxFiles.read(found.get(i));
+            return t == null ? "" : t;
+        }
 
         /** Pick a GPX file (no storage permission needed); the result arrives as "gpxOpened". */
         @JavascriptInterface public void openGpx() {

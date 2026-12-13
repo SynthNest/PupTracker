@@ -32,6 +32,10 @@
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/>
     <!-- 2.20.0: the phone's step counter (walks and step goals). Asked for only when someone starts counting. -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION"/>
+    <!-- 2.23.0: listing the GPX files on the phone. Android has no smaller permission for files other apps saved. Asked for
+         only when someone taps a GPX button; only names ending in .gpx are looked for (GpxFiles), nothing is changed. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>
     <uses-feature android:name="android.hardware.location.gps" android:required="false"/>
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <!-- App updates from the relay computer (2.5.12). Android still asks the person before every install. -->
@@ -55,6 +59,7 @@
         android:theme="@style/AppTheme"
         android:supportsRtl="true"
         android:usesCleartextTraffic="false"
+        android:requestLegacyExternalStorage="true"
         tools:targetApi="35">
         <!-- The app's one screen (named MainActivity before 2.17). The launcher icon is one of the aliases below, so a
              person can pick another icon (Profile → Look); ".MainActivity" stays the default so home-screen icons made

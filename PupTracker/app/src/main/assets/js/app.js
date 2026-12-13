@@ -1160,7 +1160,7 @@
     return `<label class="unit-row">Show distances in <select data-units><option value="feet"${inFeet() ? " selected" : ""}>feet and miles</option><option value="metric"${inFeet() ? "" : " selected"}>metres and km</option></select></label>`;
   }
   function km(m) {
-    if (inFeet()) { const f = m * 3.28084, mi = m / 1609.344; return f < 1000 ? `${Math.round(f)} ft` : `${mi.toFixed(mi >= 10 ? 1 : 2)} mi`; }
+    if (inFeet()) { const f = m * 3.28084, mi = m / 1609.344; return f < 1000.5 ? `${Math.round(f)} ft` : `${mi.toFixed(mi >= 10 ? 1 : 2)} mi`; }
     return m >= 1000 ? `${(m / 1000).toFixed(m >= 10000 ? 1 : 2)} km` : `${Math.round(m)} m`;
   }
   function minutes(ms) { const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`; }
@@ -1193,6 +1193,8 @@
     const pad = Math.max(w, h) * 0.08 + corridor;
     // A steady shape: at least as tall as 3/4 of the width, so a straight route isn't a sliver.
     if (h < w * 0.75) { const d = (w * 0.75 - h) / 2; minY -= d; maxY += d; h = w * 0.75; }
+    // And a tall, narrow route gets its sides, so the N and the scale stand beside it.
+    if (w < h * 1.15) { const d = (h * 1.15 - w) / 2; minX -= d; maxX += d; w = h * 1.15; }
     // Room below for the scale, so it never sits on the route.
     const foot = o.small ? 0 : Math.max(w, h) * 0.09;
     const vx = minX - pad, vw = w + pad * 2, vh = h + pad * 2 + foot, top = maxY + pad;
@@ -1371,7 +1373,70 @@
     toast(`Using “${x.name}” 🗺️`);
   });
   let gpxTarget = "task";          // where an opened GPX file goes: the task form, or My routes (2.19.1)
-  $("#route-gpx").addEventListener("click", () => { gpxTarget = "task"; callNative("openGpx"); });
+  $("#route-gpx").addEventListener("click", () => openGpxList("task"));
+
+  // --- the GPX files on this phone (2.23.0): listed in the app, each one opening to show its route
+
+  let gpxList = null;              // the newest list from the phone, or null while it's being made
+  /** The list, for a task's route ("task") or to keep one in My routes ("mine"). */
+  async function openGpxList(target) {
+    gpxTarget = target;
+    if (callNative("gpxAccess") === "ok") { showGpxList(); return; }
+    const a = await ask("Find the GPX files on your phone?",
+      "Android only lets an app see files from other apps if you allow it. Android calls it \"All files access\", or asks about files on your device.\n\nTap Continue, switch it on for Pup Tracker, then come back.\n\nAndroid's page will say the app could read, change and delete all files, because it has no smaller switch for this. Pup Tracker only looks for files ending in .gpx, never changes them, and sends nothing unless you share a route yourself. You can switch it off again any time.",
+      "Continue", { extraLabel: "Pick one file instead" });
+    if (a === "extra") callNative("openGpx");
+    else if (a) callNative("askGpxAccess");
+  }
+  /** Back from Android's question. */
+  function gpxAccessAnswered(ok) {
+    if (ok) { showGpxList(); return; }
+    ask("Not switched on", "Without it Android hides the files from Pup Tracker, so they can't be listed. You can pick one file yourself instead.", "Pick a file", { cancelLabel: "Close" })
+      .then((yes) => { if (yes) callNative("openGpx"); });
+  }
+  function showGpxList() {
+    gpxList = null;
+    renderGpxList();
+    if (!$("#gpx-dialog").open) openDialog($("#gpx-dialog"));
+    callNative("scanGpxFiles");
+  }
+  function renderGpxList() {
+    const box = $("#gpx-list"), status = $("#gpx-status");
+    if (!gpxList) { status.textContent = "Looking through your phone…"; box.innerHTML = ""; return; }
+    const n = gpxList.length;
+    status.textContent = !n ? "No GPX files found." : `${n === 1 ? "1 file" : `${num(n)} files`}, newest first. Tap one to see its route.`;
+    box.innerHTML = n ? gpxList.map((f) => {
+      const file = f.name.replace(/\.gpx$/i, ""), day = f.at ? new Date(f.at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
+      const under = [f.title && f.title !== file ? f.name : "", f.folder || "Main folder", day].filter(Boolean);
+      return `<details class="gpx-item" data-gpx="${esc(f.id)}"><summary><span><b>${esc(f.title || file)}</b><span class="muted tiny">${under.map(esc).join(" · ")}</span></span></summary><div class="gpx-body"></div></details>`;
+    }).join("") : `<p class="muted tiny">Save or export a route as GPX from your walking app (to Downloads, for example), then open this again. Files a walking app keeps only for itself, or only online, can't be seen here.</p>`;
+  }
+  /** A file was opened in the list: read it once, and show its route with the button to use it. */
+  function openGpxItem(item) {
+    const body = item.querySelector(".gpx-body"), f = (gpxList || []).find((x) => x.id === item.dataset.gpx);
+    if (!f || body.childElementCount) return;
+    const text = callNative("readGpxFile", f.id) || "", pts = text ? C.parseGpx(text) : [];
+    const r = !text ? { error: "That file couldn't be read (or it's larger than 10 MB)." } : pts.length < 2 ? { error: "There's no route in this file." }
+      : C.makeRoute(pts, { src: "gpx", corridor: gpxTarget === "task" && routeDraft ? routeDraft.corridor : 40 });
+    if (r.error) { body.innerHTML = `<p class="muted tiny">${esc(r.error)}</p>`; return; }
+    f.route = r.route;
+    body.innerHTML = `<div class="walk-map">${routeSvg(r.route, {})}</div>
+      <div class="walk-facts"><span><b>${esc(km(r.route.len))}</b></span><span>about <b>${esc(minutes(r.route.len / 1.3 * 1000))}</b> at a walk</span></div>
+      <button type="button" class="primary" data-gpx-use>${gpxTarget === "mine" ? "Keep in My routes" : "Use this route"}</button>`;
+  }
+  $("#gpx-list").addEventListener("toggle", (e) => { if (e.target.matches(".gpx-item") && e.target.open) openGpxItem(e.target); }, true);
+  $("#gpx-list").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-gpx-use]");
+    if (!b) return;
+    const f = gpxList.find((x) => x.id === b.closest(".gpx-item").dataset.gpx), name = f.title || f.name.replace(/\.gpx$/i, "");
+    $("#gpx-dialog").close();
+    if (gpxTarget === "mine") { keepNewRoute(f.route, name.slice(0, 60)); return; }
+    routeDraft = f.route;
+    renderRouteField();
+    if (!$("#task-title").value.trim()) $("#task-title").value = name;
+    toast(`Using “${name}” 🗺️`);
+  });
+
   $("#route-record").addEventListener("click", async () => {
     if (!await ask("Record a route?", "Walk the route once with the phone. Pup Tracker follows the GPS (also with the screen off) and makes the route from it. When you're back, tap Stop and use it.", "Start recording")) return;
     // Keep what's in the form; it comes back when the route is done.
@@ -2145,7 +2210,7 @@
   }
   function myRoute(id) { return myRoutes().find((x) => x.id === id) || null; }
   /** The name in a GPX file, if it has one. */
-  function gpxName(text) { const m = /<name>\s*(?:<!\[CDATA\[)?([^<\]]{1,60})/i.exec(text || ""); return m ? m[1].trim() : ""; }
+  function gpxName(text) { const m = /<name>\s*(?:<!\[CDATA\[)?([^<\]]{1,60})/i.exec(String(text || "").slice(0, 65536).replace(/<author\b[\s\S]*?<\/author>/gi, "")); return m ? m[1].trim() : ""; }
 
   /** Asks for a route's name, showing the route: the name, or null when cancelled. */
   function askRouteName(route, name, title) {
@@ -2205,7 +2270,7 @@
       startWalkNative({ mode: "record", target: "mine", title: "New route" }, () => openWalkDialog({ phase: "record", mode: "record", target: "mine" }));
       return;
     }
-    if (e.target.closest("[data-my-route-gpx]")) { gpxTarget = "mine"; callNative("openGpx"); return; }
+    if (e.target.closest("[data-my-route-gpx]")) { openGpxList("mine"); return; }
     const ed = e.target.closest("[data-my-route-edit]");
     if (ed) {
       const x = myRoute(ed.dataset.myRouteEdit);
@@ -6832,6 +6897,13 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
         break;
       case "mediaReady":
         onMediaReady(data);
+        break;
+      case "gpxAccess":
+        gpxAccessAnswered(!!data.ok);
+        break;
+      case "gpxFiles":
+        gpxList = (Array.isArray(data.files) ? data.files : []).filter((f) => f && typeof f.id === "string" && typeof f.name === "string");
+        renderGpxList();
         break;
       case "gpxOpened":
         if (data.ok && gpxTarget === "mine") routeFromGpx(String(data.content || ""), (route) => keepNewRoute(route, gpxName(String(data.content || ""))));
