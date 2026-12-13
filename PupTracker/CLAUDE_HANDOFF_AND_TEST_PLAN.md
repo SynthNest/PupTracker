@@ -3387,3 +3387,12 @@ restarted relay remembers). JVM 190, Node 155, lint 0 errors.
 "names from". The list itself drawn from an in-process relay with sample phones (Rex (you), Owner, Kai, a nameless
 phone; a left-over line closed when the same address connected again). Not run: the real PupRelay.exe window (it
 would touch this PC's startup settings); the owner sees it after the self-update.
+
+## 99. v2.20.7: relay names right after the relay updates (2026-12-12)
+**Reported:** after the relay self-updated to 2.9.10 the window still said "Names show once…". Relay log: the owner's
+phone fetched 2.20.6 at 17:08:34 and sent the names to the still-2.9.9 relay (unknown command); that same phone's newer
+app made the relay update itself 9 s later, and 2.20.6 then waited 6 h before sending again. Workaround: Check on it.
+**Fix:** an "unknown command" refusal sets `namesTooOld`; when the line to the admin relay connects again (it does right
+after the relay restarts) the names go at once. A wrong code is still not retried for 6 h. JVM 190 (RemotePairTest
+timing flake once, clean on rerun), Node 155, lint 0 errors. Not run on emulators (the path was verified in §98; this
+only changes when it's retried).

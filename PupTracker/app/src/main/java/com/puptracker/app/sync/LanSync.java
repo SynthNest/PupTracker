@@ -2380,6 +2380,7 @@ public final class LanSync {
     private volatile Map<String, String> relayPeerNames = new HashMap<>();
     private String namesSent = "";
     private long namesSentAt;
+    private boolean namesTooOld; // the relay didn't know the command: ask again once it's back (it updates itself) (2.20.7)
     private static final long NAMES_AGAIN_MS = 6 * 3_600_000L;
 
     /** From the page: {"me": name, "peers": {deviceId: name}}. */
@@ -2428,7 +2429,12 @@ public final class LanSync {
             handlers.execute(() -> {
                 for (InetSocketAddress t : relayTargets(Collections.singletonList(relay))) {
                     try { RelayAdmin.ask(t, key, RelayAdmin.NAMES, payload.getBytes(java.nio.charset.StandardCharsets.UTF_8), 8000); return; }
-                    catch (RelayAdmin.Refused e) { return; }
+                    catch (RelayAdmin.Refused e) {
+                        // An older relay: this very phone's newer app often makes it update itself seconds later, so try
+                        // again when the line to it connects again (2.20.6 waited 6 hours). A wrong code isn't retried.
+                        if (e.reason == RelayAdmin.UNKNOWN) synchronized (LanSync.this) { namesTooOld = true; }
+                        return;
+                    }
                     catch (IOException e) { /* the next address */ }
                 }
                 synchronized (LanSync.this) { namesSentAt = 0; } // not reached: try again at the next chance
@@ -3221,7 +3227,10 @@ public final class LanSync {
         @Override public void onState(RelayLine line, boolean connected, String problem) {
             emit("lineChanged", "relay", line.name, "ok", connected ? "true" : "false", "problem", problem);
             if (connected) note(LineDiary.Kind.CONNECTS);
-            if (connected && line.name.equals(relayAdminRelay())) sendRelayNames();
+            if (connected && line.name.equals(relayAdminRelay())) {
+                synchronized (LanSync.this) { if (namesTooOld) { namesTooOld = false; namesSent = ""; } }
+                sendRelayNames();
+            }
             if (connected) {
                 try { letterWork.execute(LanSync.this::sendAllWaiting); } catch (RuntimeException ignored) { }
             }
