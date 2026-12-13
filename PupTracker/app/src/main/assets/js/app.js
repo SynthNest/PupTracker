@@ -2868,7 +2868,7 @@
     $("#more-label").textContent = more ? more[1] : "More";
     closeMore();
     $$(".view").forEach((v) => { const on = v.id === id; v.classList.toggle("active", on); v.hidden = !on; });
-    L.enterView($("#" + id), was, id);
+    if (tourAt < 0) L.enterView($("#" + id), was, id); // no sliding in while the tour points at things
     if (focus) { const b = $(`[data-tab="${id}"]`); if (b && !b.closest("[hidden]")) b.focus(); else $("#tab-more").focus(); }
     // The sections sit below the home card: bring the chosen one into view (Tasks shows the home card too).
     if (scroll) { if (id === "tasks") window.scrollTo(0, 0); else $("#" + id).scrollIntoView({ block: "start" }); }
@@ -2886,7 +2886,7 @@
     const t = e.target.closest("[data-tab]"); if (t) selectTab(t.dataset.tab, false, true);
   });
   $("#more-menu").addEventListener("click", (e) => { const t = e.target.closest("[data-tab]"); if (t) selectTab(t.dataset.tab, false, true); });
-  document.addEventListener("click", (e) => { if (!$("#more-menu").hidden && !e.target.closest("#more-menu, #tab-more")) closeMore(); });
+  document.addEventListener("click", (e) => { if (!$("#more-menu").hidden && !e.target.closest("#more-menu, #tab-more, #tour")) closeMore(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#more-menu").hidden) { closeMore(); $("#tab-more").focus(); } });
   // Hide the bar while typing, so the keyboard doesn't push it over the form.
   document.addEventListener("focusin", (e) => { if (e.target.matches("input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select")) document.body.classList.add("typing"); });
@@ -4453,56 +4453,85 @@
   });
   $("#live-battery").addEventListener("click", () => callNative("openBatterySettings"));
 
-  // ------------------------------------------------------------ welcome tour (2.17.1)
+  // ------------------------------------------------------------ welcome tour (2.17.1, every page since 2.23.1)
 
-  // Each step points at something on the screen (or none: a card in the middle). tab: the section shown first.
+  // Each step opens a page (tab) and lights up a part of it (el, starting at from), plus the button at the bottom that leads there. The
+  // words stay in the same place above the buttons. No el, or nothing to see there yet: a card in the middle (art).
+  // only(): leave the step out when it makes no sense on this phone. Keep the texts true: they explain consent and privacy.
+  const art = (...parts) => `<div class="tour-art" aria-hidden="true">${parts.map((p) => (Array.isArray(p) ? `<span class="tour-art-item">${p[0]}<small>${p[1]}</small></span>` : `<span class="tour-art-link">${p}</span>`)).join("")}</div>`;
+  const WALK_ART = `<svg class="tour-walk" viewBox="0 0 240 104" aria-hidden="true"><path class="tw-ground" d="M0 34H240V104H0Z"/><path class="tw-ahead" d="M112 84L118 60L142 50L137 38H143L154 52L132 63L130 84Z"/><path class="tw-done" d="M104 104L112 84H130L134 104Z"/><circle class="tw-here" cx="121" cy="84" r="11"/><path class="tw-arrow" d="M121 76L127 90L121 87L115 90Z"/><text x="132" y="34" font-size="17">🏁</text><g class="tw-sign"><rect x="10" y="8" width="84" height="22" rx="11"/><text x="52" y="23" text-anchor="middle" font-size="11">↱ Right soon</text></g></svg>`;
   const TOUR = [
-    { title: "Welcome to Pup Tracker 🐾", text: "A private place for you and your partners: tasks, rewards, check-ins and agreements. Everything stays on your phones; no company's servers, no accounts. Want a quick look around? It takes about a minute.", start: true },
-    { el: ".hero", tab: "tasks", top: true, title: "Your day at a glance", text: "What's due today, your points, the clicker, and a quick green / yellow / red check-in." },
-    { el: "#tab-tasks", tab: "tasks", title: "Tasks", text: "Things to do, once or repeating, some with a photo or voice note as proof. Tick them off to earn points. Routines bundle the steps of a morning or evening." },
-    { el: "#tab-rewards", tab: "rewards", title: "Rewards", text: "Treats you agree on together, bought with points. Use one now or save it for later, and gift them to each other." },
-    { el: "#tab-connect", tab: "connect", title: "Check-in and messages", text: "Say how you're doing any time. Red stops everything at once, no questions asked, and only you can resume. Your messages are here too." },
-    { el: "#tab-agreements", tab: "agreements", title: "Agreements", text: "Rules, limits, aftercare, and anything that could cost points. They only count once you both agree, and either of you can withdraw." },
-    { el: "#tab-more", title: "More", text: "Your progress and badges, your profile (name, picture, role, and ✨ Look to make the app yours), and settings." },
-    { title: "Last step: connect 🤝", text: "Pair with your partner in Settings. Side by side on the same Wi-Fi it takes seconds; from afar you both check a short number. You can pause or unlink at any time.", end: true }
+    { start: true, title: "Welcome to Pup Tracker 🐾", text: "A private place for you and your partners: tasks, rewards, check-ins, agreements and walks. This tour shows every page, and the two settings that matter most for staying in touch. It takes about three minutes." },
+    { tab: "tasks", el: ".hero", name: "Home", title: "Your day at a glance", text: "What's due today, your points, the clicker, and a quick check-in: green, yellow or red. Red pauses everything at once." },
+    { tab: "tasks", el: "#people-bar", name: "Home", only: () => many(), title: "One person at a time", text: "Tap someone here to see only what's between the two of you. Every relationship is private: no partner sees what you share with another." },
+    { tab: "tasks", el: "#tasks", from: "#tasks > .section-head", name: "Tasks", title: "Tasks and routines", text: "Once or repeating, and some ask for a photo, a voice recording, a walk or a number of steps. Ticking one off earns points. Routines go step by step. 🙋 Ask is for requests, like a reward or a change to a task." },
+    { tab: "rewards", el: "#rewards", name: "Rewards", title: "Spend your points", text: "Treats you agree on together. Use one now, save it for later, or gift one to each other." },
+    { tab: "connect", el: "#checkin-form", name: "Check-in", title: "Say how you are", text: "Any time, with a few words if you like. Yellow means slow down and talk. Red stops everything, no questions asked, and only you can resume." },
+    { tab: "connect", el: "#chats-panel", name: "Check-in", title: "Messages and letters", text: "Chat with each partner, or in a group. Below it are sealed letters, which open when you choose." },
+    { tab: "agreements", el: "#agreements", name: "Agreements", title: "What you both said yes to", text: "Rules, limits, aftercare, and anything that could cost points. Nothing here counts until you both agree, and either of you can withdraw." },
+    { more: true, el: "#more-menu", name: "More", title: "Four more pages", text: "Progress, Tracker, Profile and Settings are in this menu. Let's look at each." },
+    { tab: "history", el: "#history", name: "Progress", title: "See how far you've come", text: "Streaks, badges, training goals and what happened lately." },
+    { tab: "tracker", el: "#tracker-list", name: "Tracker", title: "Find each other", text: "Only after you both agree to share locations, and each of you switches on your own. Your phone tells you whenever someone looks, keeps no history, and you can switch it off any time." },
+    { tab: "tracker", el: "#my-routes", name: "Tracker", title: "Your walking routes", text: "🔴 Record a route by walking it once, or tap 📂 GPX for a list of the route files on your phone. Routes stay on this phone until you use one: send it to whoever sets your tasks, or make a walk task with it." },
+    { tab: "tracker", name: "Tracker", art: WALK_ART, title: "Following a route", text: "Open a walk task and tap Start walk. The path lies ahead of you and turns as you turn, with a sign before each bend. Wander off and the phone buzzes. Your partner sees how it went; the exact path only if you choose to share it. “I'm not safe” stops the walk at once." },
+    { tab: "profile", el: "#profile", name: "Profile", title: "Make it yours", text: "Your name, picture and role with each partner. ✨ Look changes the colours, text size and even the app's icon." },
+    { tab: "settings", name: "Staying in touch", art: art(["📱", "You"], "🔒", ["📱", "Partner"]), title: "No company in the middle", text: "Most apps send your messages and notifications through a company's servers. Pup Tracker doesn't: no account, no cloud, and nobody else who could read along. So your phones do that work themselves, and two settings make it run well. The next two steps show them." },
+    { tab: "settings", el: "#live-panel", name: "Staying in touch", big: true, art: art(["📱", "Partner"], "🔔", ["📱", "You"]), title: "1. Live notifications", text: "Other apps get woken up by a company's server. This one has to listen for your partner itself. Switch this on, on both phones, and clicks, messages and a red check-in show up within seconds, even with the app closed. Off, they can wait until you open the app. It costs a little battery and one small permanent notification." },
+    { tab: "settings", el: "#remote-card", name: "Staying in touch", big: true, art: art(["📱", "You"], "🔒", ["🖥️", "Your relay"], "🔒", ["📱", "Partner"]), title: "2. A relay computer", text: "On the same Wi-Fi your phones find each other. Apart, they need a place to meet. Instead of a company's server, that's a small free program on a Windows computer at one of your homes. It passes on sealed data it can't read, and keeps it until the other phone is there. Live notifications need it too when you're apart. One relay is enough for both of you." },
+    { tab: "settings", el: "#settings .section-head", name: "Settings", title: "The rest of Settings", text: "Take a break, sounds, reminders, home-screen widgets and updates. Export a backup now and then: everything is only on your phones, so nobody else has a copy. 🐾 Show the tour plays this again." },
+    { end: true, title: "Now set it up 🤝", text: "Three things make it work, best in this order. You can pause or unlink at any time." }
   ];
-  let tourAt = -1;
+  let tourSteps = [], tourAt = -1, tourFrom = "tasks", tourTimers = [];
   function tourLayer() {
     let l = $("#tour");
     if (l) return l;
     l = document.createElement("div");
     l.id = "tour";
-    l.innerHTML = `<div class="tour-spot" aria-hidden="true"></div>
-      <div class="tour-bubble" role="dialog" aria-modal="true" aria-labelledby="tour-title">
-        <p class="eyebrow" id="tour-count"></p><h3 id="tour-title"></h3><p id="tour-text"></p>
-        <div class="tour-dots" aria-hidden="true"></div>
+    // The dark veil has two holes in it: the part of the page, and the button that leads there.
+    l.innerHTML = `<svg class="tour-veil" width="100%" height="100%" aria-hidden="true">
+        <defs><mask id="tour-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="100%" height="100%"><rect width="100%" height="100%" fill="#fff"/><rect class="tour-hole" data-hole="page" fill="#000"/><rect class="tour-hole" data-hole="tab" fill="#000"/></mask></defs>
+        <rect class="tour-dark" width="100%" height="100%" mask="url(#tour-mask)"/>
+        <rect class="tour-ring" data-hole="page"/><rect class="tour-ring" data-hole="tab"/>
+      </svg>
+      <div class="tour-bubble" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-text">
+        <div class="tour-words"><p class="eyebrow" id="tour-count"></p><div id="tour-art"></div><h3 id="tour-title"></h3><p id="tour-text"></p><div id="tour-todo" hidden></div></div>
+        <div class="tour-track" aria-hidden="true"><i></i></div>
         <div class="tour-actions"><button type="button" class="link-button" id="tour-skip">Skip</button><span class="spacer"></span>
           <button type="button" class="secondary small" id="tour-back">Back</button><button type="button" class="primary small" id="tour-next">Next</button></div>
       </div>`;
     document.body.appendChild(l);
     l.addEventListener("click", (e) => {
-      if (e.target.closest("#tour-skip")) endTour();
+      const go = e.target.closest("[data-tour-go]");
+      if (go) tourGo(go.dataset.tourGo);
+      else if (e.target.closest("#tour-skip")) endTour();
       else if (e.target.closest("#tour-back")) showTourStep(tourAt - 1);
-      else if (e.target.closest("#tour-next")) { if (TOUR[tourAt].end) { endTour(); return; } showTourStep(tourAt + 1); }
-      else if (e.target.closest("#tour-pair")) { endTour(); selectTab("settings", false, true); $("#pair-card").scrollIntoView({ block: "start" }); }
-      else if (e.target.closest("#tour-profile")) { endTour(); selectTab("profile", false, true); }
+      else if (e.target.closest("#tour-next")) { if (tourSteps[tourAt].end) endTour(); else showTourStep(tourAt + 1); }
     });
-    window.addEventListener("resize", () => { if (tourAt >= 0) placeTour(); });
+    window.addEventListener("resize", () => { if (tourAt >= 0) placeTour(true); });
     return l;
   }
   function startTour() {
     if (headless) return;
     closeMore();
     document.querySelectorAll("dialog[open]").forEach((d) => d.close());
+    tourSteps = TOUR.filter((x) => !x.only || x.only());
+    tourFrom = currentTab;
     tourLayer().hidden = false;
     document.body.classList.add("touring");
     showTourStep(0);
   }
-  function endTour() {
+  /** The tour is over. goTo: a place in Settings or Profile to open; otherwise back to where it was started. */
+  function endTour(goTo) {
     tourAt = -1;
+    tourTimers.forEach(clearTimeout);
     storageSet("pup_tour", "done");
     const l = $("#tour"); if (l) l.hidden = true;
     document.body.classList.remove("touring");
+    closeMore();
+    if (goTo) {
+      selectTab(goTo.tab, false, true);
+      if (goTo.el) $(goTo.el).scrollIntoView({ block: "start" });
+    } else selectTab(tourFrom, false, true);
     setTimeout(askNotificationsOnce, 400);
   }
   function askNotificationsOnce() {
@@ -4511,51 +4540,90 @@
       callNative("requestNotifications");
     }
   }
+  /** What's left to set up, for the last card. Live notifications and the relay need a partner first. */
+  function tourTodoHtml() {
+    const isPaired = paired(), later = "After you've paired";
+    const row = (id, icon, name, hint, done) => `<button type="button" class="tour-do${done ? " done" : ""}" data-tour-go="${id}"><span aria-hidden="true">${done ? "✓" : icon}</span><span><b>${name}</b><small>${done ? "Done" : hint}</small></span></button>`;
+    return row("pair", "🤝", "Pair with your partner", "Side by side in seconds, or from afar with a number you both check", isPaired)
+      + row("live", "🔔", "Live notifications", isPaired ? "Switch it on, on both phones" : later, isPaired && !!state.settings.live)
+      + row("relay", "🖥️", "A relay computer", isPaired ? "About 5 minutes at a Windows computer" : later, isPaired && relayList().length > 0)
+      + `<button type="button" class="link-button" data-tour-go="profile">🐾 Set up my profile</button>`;
+  }
+  function tourGo(where) {
+    const shown = (sel) => !$(sel).hidden;
+    if (where === "profile") endTour({ tab: "profile" });
+    else if (where === "live" && shown("#live-panel")) endTour({ tab: "settings", el: "#live-panel" });
+    else if (where === "relay" && shown("#remote-card")) endTour({ tab: "settings", el: "#remote-card" });
+    else endTour({ tab: "settings", el: "#pair-card" });
+  }
   function showTourStep(i) {
-    if (i < 0 || i >= TOUR.length) return;
+    if (i < 0 || i >= tourSteps.length) return;
     tourAt = i;
-    const step = TOUR[i], l = tourLayer();
+    const step = tourSteps[i], l = tourLayer();
     if (step.tab && currentTab !== step.tab) selectTab(step.tab, false, false);
-    if (step.top) window.scrollTo(0, 0);
-    $("#tour-count").textContent = step.start ? "HELLO" : step.end ? "ALL SET" : `${i} OF ${TOUR.length - 2}`;
+    if (step.more) openMore(); else closeMore();
+    const el = tourTarget(step);
+    $("#tour-count").textContent = step.start ? "HELLO" : step.end ? "ALL SET" : `${step.name.toUpperCase()} · ${i} OF ${tourSteps.length - 2}`;
     $("#tour-title").textContent = step.title;
     $("#tour-text").textContent = step.text;
+    $("#tour-art").innerHTML = step.art && (!el || step.big) ? step.art : "";
+    $("#tour-todo").hidden = !step.end;
+    $("#tour-todo").innerHTML = step.end ? tourTodoHtml() : "";
     $("#tour-back").hidden = i === 0;
     $("#tour-skip").hidden = !!step.end;
     $("#tour-next").textContent = step.start ? "Show me around" : step.end ? "Done" : "Next";
-    // On the last card: straight to pairing, or to the profile first.
-    const extra = l.querySelector(".tour-go");
-    if (extra) extra.remove();
-    if (step.end) $("#tour-text").insertAdjacentHTML("afterend", `<div class="tour-go button-row"><button type="button" class="primary" id="tour-pair">🤝 Pair now</button><button type="button" class="secondary" id="tour-profile">🐾 Set up my profile</button></div>`);
-    if (step.end) $("#tour-next").textContent = "Later";
-    l.querySelector(".tour-dots").innerHTML = TOUR.map((_, n) => `<i class="${n === i ? "on" : ""}"></i>`).join("");
+    l.querySelector(".tour-track i").style.width = `${Math.round(i / (tourSteps.length - 1) * 100)}%`;
     const b = l.querySelector(".tour-bubble");
+    l.querySelector(".tour-words").scrollTop = 0;
     b.classList.remove("in"); void b.offsetWidth; b.classList.add("in");
-    placeTour();
-    $("#tour-next").focus();
+    placeTour(true);
+    // Pages can still grow or settle for a moment (pictures, a menu opening): measure again.
+    tourTimers.forEach(clearTimeout);
+    tourTimers = [80, 300, 700].map((ms) => setTimeout(() => { if (tourAt === i) placeTour(false); }, ms));
+    $("#tour-next").focus({ preventScroll: true });
   }
-  /** The spotlight goes round the step's element; the bubble sits above or below it, inside the screen. */
-  function placeTour() {
-    const step = TOUR[tourAt], l = $("#tour");
+  /** The part of the page a step is about, if it's on the screen at all. */
+  function tourTarget(step) {
+    const el = step && step.el ? $(step.el) : null;
+    return el && !el.closest("[hidden]") && el.offsetHeight > 0 ? el : null;
+  }
+  /** Light up the step's part of the page and its button. The words sit above the bottom bar, or above the open menu. */
+  function placeTour(scroll) {
+    const step = tourSteps[tourAt], l = $("#tour");
     if (!step || !l) return;
-    const spot = l.querySelector(".tour-spot"), b = l.querySelector(".tour-bubble");
-    const el = step.el ? $(step.el) : null;
-    const r = el && !el.closest("[hidden]") ? el.getBoundingClientRect() : null;
-    const vw = window.innerWidth, vh = window.innerHeight, pad = 6;
-    if (!r || !r.width) {
-      spot.className = "tour-spot none";
-      b.className = b.className.replace(/ ?(above|below|middle)/g, "") + " middle";
-      b.style.top = ""; b.style.bottom = "";
-      return;
-    }
-    spot.className = "tour-spot";
-    const top = Math.max(4, r.top - pad), h = Math.min(vh - 8, r.bottom + pad) - top;
-    Object.assign(spot.style, { left: Math.max(4, r.left - pad) + "px", top: top + "px", width: Math.min(vw - 8, r.width + pad * 2) + "px", height: h + "px" });
-    const below = r.top + r.height / 2 < vh / 2;
-    b.className = b.className.replace(/ ?(above|below|middle)/g, "") + (below ? " below" : " above");
-    const bh = b.offsetHeight || 220; // the bubble always fits on the screen, even over a tall target
-    if (below) { b.style.top = Math.max(12, Math.min(vh - bh - 12, top + h + 12)) + "px"; b.style.bottom = ""; }
-    else { b.style.bottom = Math.max(12, Math.min(vh - bh - 12, vh - top + 12)) + "px"; b.style.top = ""; }
+    const b = l.querySelector(".tour-bubble"), vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    const navTop = Math.min(vh, $("#bottom-nav").getBoundingClientRect().top || vh);
+    const el = tourTarget(step), middle = !step.name;
+    b.classList.toggle("middle", middle);
+    b.style.bottom = middle ? "" : `${Math.round(vh - (step.more && el ? el.offsetTop : navTop) + 14)}px`;
+    const topOf = (n) => ((n === el && step.from && $(step.from)) || n).getBoundingClientRect().top;
+    // With several partners their row stays at the top of the screen while the pages scroll under it.
+    const bar = $("#people-bar"), barH = el && bar.offsetHeight && el !== bar && bar.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING ? bar.offsetHeight : 0;
+    if (scroll) window.scrollTo(0, el && !step.more ? Math.max(0, window.scrollY + topOf(el) - barH - 14) : 0);
+    const bubbleTop = b.offsetTop;
+    // The same gap on every side; less of it when the part is close to the edge of the screen, so it stays centred.
+    const hole = (name, node, pad, floor) => {
+      let x = 0, y = 0, w = 0, h = 0, round = 0;
+      if (node) {
+        const r = node.getBoundingClientRect();
+        const corner = parseFloat(getComputedStyle(node).borderTopLeftRadius) || 0; // a whole page has none: its title needs more room
+        const gap = Math.max(0, Math.min(corner ? pad : pad + 5, r.left - 2, vw - 2 - r.right));
+        x = r.left - gap; w = r.width + gap * 2; y = Math.max(name === "page" ? barH + 3 : 3, topOf(node) - gap);
+        h = Math.max(0, Math.min(floor, r.bottom + gap) - y);
+        round = Math.min((corner || 3) + gap, h / 2);
+      }
+      l.querySelectorAll(`[data-hole="${name}"]`).forEach((n) => {
+        const fresh = h > 0 && !(Number(n.getAttribute("height")) > 0); // appears in place; only moves slide
+        n.style.transition = fresh ? "none" : "";
+        n.style.opacity = h > 0 ? "" : "0";
+        if (h > 0) Object.entries({ x, y, width: w, height: h, rx: round }).forEach(([k, v]) => n.setAttribute(k, v.toFixed(1)));
+        else { n.style.transition = "none"; n.setAttribute("width", "0"); n.setAttribute("height", "0"); }
+        if (fresh) n.getBoundingClientRect();
+      });
+    };
+    hole("page", el, 6, step.more ? vh : bubbleTop - 10);
+    const tab = step.more ? $("#tab-more") : step.tab && step.name ? ($(`#bottom-nav [data-tab="${step.tab}"]`) || $("#tab-more")) : null;
+    hole("tab", tab, 3, vh);
   }
   $("#tour-again").addEventListener("click", startTour);
 
@@ -6495,6 +6563,8 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
   // ------------------------------------------------------------ back button & native events
 
   function handleBack() {
+    if (tourAt > 0) { showTourStep(tourAt - 1); return true; }
+    if (tourAt === 0) { endTour(); return true; }
     const open = $$("dialog[open]");
     if (open.length) { open[open.length - 1].close(); return true; }
     if (!$("#more-menu").hidden) { closeMore(); return true; }

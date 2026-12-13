@@ -3481,3 +3481,21 @@ read and drawn when opened. Also: tall, narrow routes get room at the sides, so 
 route, refused, empty, both targets. Emulator API 33 with 5,500 other files: 3 files found in 0.1 s, refused and allowed
 through Android's real page, open and fold by touch, used in a task, other ids and paths refused. API 35: the release build,
 from the question to the opened route. **Not verified:** a Samsung phone, an SD card, Android 10 and older (no such emulator).
+
+## 104. v2.23.1: the tour shows every page (2026-12-13)
+**Asked for (with screenshots from the owner's Samsung):** the ring round the tab is off; explain why Live notifications and the
+relay matter (no third-party servers); touch on every page, above all the Tracker and routes.
+
+**Why the ring was off:** near the edge of the screen its left side was pushed in but its width wasn't (Tasks, More), the bottom
+was cut the same way, and the dark veil was painted over the ring. Now the gap is the same on all four sides and shrinks near an edge.
+
+**Design:** `#tour` is an SVG veil with a mask of two holes (the part of the page, its tab) and two rings. `TOUR` steps: `tab` opens
+the page, `el`/`from` the part that lights up, `art` a picture when there's nothing to point at (relay card before pairing), `only`
+leaves a step out (people row with one partner). The page scrolls so the part is at the top (below the sticky people row); the words sit
+above the bottom bar, so Next stays put. `placeTour` measures again after 80/300/700 ms. While touring: no page slide-in, More
+stays open on its step, room below the page to scroll. The phone's Back goes a step back. The end is a checklist (`tourTodoHtml`).
+Existing users aren't shown the tour again by themselves.
+
+**Verified:** Node 173, JVM 203, lint 0 errors / 24 warnings. Browser preview: 0, 1 and 3 partners, 320x568 and 360x780. Emulator API 33: all
+steps on a paired phone, real taps, Back, taps on the page behind do nothing, a true first start through to pairing and Android's
+notification question, text at 130%. **Not verified:** a Samsung phone; light backgrounds.

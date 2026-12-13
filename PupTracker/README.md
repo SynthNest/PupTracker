@@ -120,9 +120,12 @@ server and no third-party service**.
   uses the one that lets them be furthest apart (fewer radio wake-ups). A new network tries IPv6 first; where IPv4
   already manages the longest pings, IPv6 isn't tried; an address that can't be reached is skipped there for 12 hours.
   Settings → Connection diary says which one is in use and what the other one did on this network.
-- **Welcome tour (2.17.1):** a new install starts with a short tour: a spotlight on the home card and each section
-  (Tasks, Rewards, Check-in, Agreements, More), then "Pair now" or "Set up my profile". Skip any time; Settings →
-  🐾 Show the tour plays it again. Android's notification question waits until the tour is over.
+- **Welcome tour (2.17.1, every page since 2.23.1):** a new install starts with a tour of about three minutes. It opens
+  each page and lights up the part it talks about, with a ring round the button that leads there: home, tasks, rewards,
+  check-in, messages, agreements, progress, the Tracker (finding each other, My routes, following a route), profile and
+  settings. Three steps explain why there's no company's server in between, and why Live notifications and a relay
+  computer matter because of that. It ends with a checklist (pair, Live notifications, relay) that ticks off what's
+  done and opens the rest. Skip any time; Settings → 🐾 Show the tour plays it again. Android's notification question waits until the tour is over.
 - **Look (2.17.0):** Profile → ✨ Look, for this phone only: six backgrounds (Midnight, Deep ocean, Forest, Rose, Pure
   black, Soft light), eight accent colours or your own, card style (soft, glass, flat, outlined), corners, text size,
   celebrations (paws, hearts, stars, sparkles, none), animations on/off, a colour for each partner, and the app icon

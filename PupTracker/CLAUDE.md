@@ -74,6 +74,8 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
     pretend walk: `tools/ui-preview` (`window.__walk`); emulator: `F:\Tools\tmp\walk3d.py`.
   - GPX list (2.23): `GpxFiles` finds .gpx files (needs MANAGE_EXTERNAL_STORAGE, API < 30 READ_EXTERNAL_STORAGE); the page gets
     ids, never paths (`readGpxFile`). Keep it read-only and .gpx-only: that's what the person is told.
+  - Welcome tour (2.23.1): `TOUR` in app.js, one entry per step (`tab`, `el` = what lights up). A new page or big feature
+    gets a step there; keep the privacy texts true.
   - Widgets (2.5.11): `ClickerWidget`, `TasksWidget`, `CheckinWidget`, `WidgetTapReceiver` (not exported),
     `WidgetRunner` (headless WebView when the app is closed), `Widgets`, `WidgetPickActivity`.
   - Updates (2.5.12–13): `Updater`, `UpdateResultReceiver`.
@@ -95,7 +97,7 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect (2.23.0): Node 173+ pass, JVM 203+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+Expect (2.23.1): Node 173+ pass, JVM 203+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
 `app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
 `RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
 stopped before believing a failure. Never claim a test passed without running it.
