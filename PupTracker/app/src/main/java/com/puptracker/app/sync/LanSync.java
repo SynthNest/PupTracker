@@ -3011,6 +3011,10 @@ public final class LanSync {
             byte[] blob = Mailbox.seal(key, inbox, slot, new Mailbox.Letter(kind, nextSeq(peer), System.currentTimeMillis(), me, peer, payload), random);
             if (blob.length > MAX_LETTER) return -1;
             for (RelayLine l : ls) {
+                // A line quiet for a while may be gone without a word (mobile data): a quick ping first, and a new
+                // connection if no answer comes, instead of waiting 20 seconds for the letter's answer (2.20.5).
+                long conn0 = l.connection();
+                if (!l.alive(PROBE_QUIET_MS, PROBE_WAIT_MS) && !l.awaitNewConnection(conn0, RECONNECT_WAIT_MS)) continue;
                 for (int attempt = 0; attempt < 2; attempt++) {
                     long conn = l.connection();
                     try {
@@ -3243,6 +3247,8 @@ public final class LanSync {
 
     private static final long REDELIVER_MS = 45_000;
     private static final long POST_WAIT_MS = 20_000;     // the relay answers a letter within a second or two
+    static long PROBE_QUIET_MS = 60_000;   // a line quiet this long gets a quick ping before a letter (2.20.5)
+    static long PROBE_WAIT_MS = 6_000;     // a mobile radio waking up takes a second or two
     private static final long RECONNECT_WAIT_MS = 20_000;     // mobile data can take a while to connect again (2.20.4)
     private volatile boolean letterMissed; // a letter couldn't be taken: the relay still keeps it
     private final Map<RelayLine, Integer> redeliverTries = new java.util.concurrent.ConcurrentHashMap<>();

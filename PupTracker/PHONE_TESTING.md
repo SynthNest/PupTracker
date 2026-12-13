@@ -415,7 +415,11 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       (sometimes after up to ~20 s while a dropped connection is replaced), not "Couldn't reach your partner…".
 - [ ] Leave both phones a while (10+ min, screens off), then make a change: same result.
 - [ ] If "Couldn't reach…" does show, it should change by itself to "Sent…" within a minute or two once the relay
-      line is back. The relay window shows Relay 2.9.8 once it updated.
+      line is back. The relay window shows Relay 2.9.9 once it updated (2.20.5).
+- [ ] 2.20.5: partner on mobile data, phone left alone 10+ min, then you send a change: within about a minute their
+      card says either "Connected through the relay ✓" (they got it) or "Not connected now: changes wait at the
+      relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
+      app or change something, it arrives within seconds.
 
 ## 4zzb. Routine reminders after finishing (2.20.3)
 - [ ] Settings → Reminders → "1 day before". Finish today's routine early: no "routine due in 1 day" notification comes

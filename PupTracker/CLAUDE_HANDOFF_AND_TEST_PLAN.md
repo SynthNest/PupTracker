@@ -3334,3 +3334,34 @@ real relay (opened by the owner for the test) synced normally, also with Wi-Fi o
    partner appears on it, so "Couldn't reach…" doesn't stay up while the way is open again. Verified on the emulator.
 Tests: JVM 187 (2 new), Node 155, lint 0 errors. **Not verified:** on real phones on mobile data; whether these were the
 whole cause (the owner's exact failure wasn't reproduced; the line was healthy when looked at).
+
+## 97. v2.20.5 + relay 2.9.9: more mobile-data weak spots (2026-12-12)
+**Asked:** look for any other reason a phone on mobile data has trouble syncing through the relay, since "Check the
+relay" works from anywhere. (That check opens a fresh connection; the always-on line is a long-lived one, which mobile
+carriers drop silently when quiet. Every problem below is about that.)
+**Found and fixed:**
+1. Phone, sending: a letter on a silently dropped line waited 20 s for the relay's answer before anything else.
+   `RelayLine.alive(quietMs, waitMs)`: before a letter, a line quiet ≥ 60 s (`LanSync.PROBE_QUIET_MS`) gets a 'p' and
+   up to 6 s for any frame; none → `diedInSilence` + drop, wait for a new connection (`awaitNewConnection`), then post.
+2. Phone, big letters: the 20 s answer wait started before the letter was written; a big letter (measured: 20–100 KB
+   sealed with normal use, ~600 KB with 200 walks) on a slow uplink could time out mid-send and be dropped as dead.
+   The wait now starts once the write finished, with `timeout + size / 8 KB/s` while still writing.
+3. Phone, receiving: the line's read timeout was 2 pings + 60 s (up to 51 min with 25-min pings), so a dropped line
+   went unnoticed that long with letters for it parked. Now ping + 90 s (the relay looks every 15 s and never stays
+   quiet longer than a ping interval; it closes silent lines at ping + 120 s).
+4. Relay 2.9.9, presence: a letter handed to a silently dropped line counted as "handed over" and the sender saw
+   "Connected through the relay ✓" until the relay's read timeout. Now a line handed a kept letter (slot ≠ 0) that says
+   nothing for `answerWithinMs` (45 s) + size / 8 KB/s is closed (phones always 'A' kept letters within seconds; no
+   extra ping, so 2.9.4's letters-instead-of-pings and the phone's ping learning are untouched; an early version that
+   pinged after each letter broke `lettersOnTheLineStandInForPings` and was dropped). The sender then sees "Not connected
+   now: changes wait at the relay"; the letter stays kept and is handed over when that phone connects again.
+**Tests:** JVM 189 (new: `aQuickPingFindsAConnectionTheNetworkDroppedSilently`, `theRelayClosesALineThatDoesntAnswerAfterALetter`,
+both with a test proxy `Cuttable` that stops passing data without closing), Node 155, lint 0 errors. `UdpLinkTest`
+flaked once (known), clean on rerun.
+**Emulators** (2.20.5 debug, test relay 2.9.9 on 48401 with --verbose, relay-only mode, rooted, iptables DROP on the
+line's port): Wren's line cut, Pup sends → relay "handed to line 2, kept", then "no answer 47 s after a letter,
+closing", Pup's card switched to "Not connected now: changes wait at the relay". Wren then changes something: the
+probe found its line dead in 6 s, new line 2 s later, it got Pup's kept letter and its own went out ("Sent to Pup's
+phone ✓"), ~9 s in all. A sync over an emulated EDGE connection with EDGE delay went through normally. Afterwards: pause
+states, relay setting (the real relay, see CLAUDE.local.md), punch mode auto restored; test relay stopped; C: cleaned.
+**Not verified:** real carriers; the 90 s read-timeout margin against a busy relay PC over days.

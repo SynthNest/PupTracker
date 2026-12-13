@@ -693,4 +693,104 @@ public class RelayLineTest {
         assertTrue(l.awaitNewConnection(first, 20_000));
         assertTrue(l.connection() > first);
     }
+
+    /**
+     * A connection a mobile network can drop without a word: cut() makes every connection made so far stop passing
+     * anything on, both ways, without closing it. New connections pass normally.
+     */
+    private static final class Cuttable implements AutoCloseable {
+        final ServerSocket ss;
+        final List<boolean[]> pairs = Collections.synchronizedList(new ArrayList<>());
+        final List<Socket> socks = Collections.synchronizedList(new ArrayList<>());
+        Cuttable(int target) throws IOException {
+            ss = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+            Thread t = new Thread(() -> {
+                while (!ss.isClosed()) {
+                    try {
+                        Socket c = ss.accept(), r = new Socket(InetAddress.getLoopbackAddress(), target);
+                        socks.add(c); socks.add(r);
+                        boolean[] dead = {false};
+                        pairs.add(dead);
+                        pump(c, r, dead); pump(r, c, dead);
+                    } catch (IOException e) { return; }
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+        }
+        private static void pump(Socket from, Socket to, boolean[] dead) {
+            Thread t = new Thread(() -> {
+                byte[] b = new byte[8192];
+                try {
+                    InputStream in = from.getInputStream();
+                    int n;
+                    while ((n = in.read(b)) >= 0) { if (!dead[0]) { to.getOutputStream().write(b, 0, n); to.getOutputStream().flush(); } }
+                    if (!dead[0]) to.close();
+                } catch (IOException ignored) { }
+            });
+            t.setDaemon(true);
+            t.start();
+        }
+        int port() { return ss.getLocalPort(); }
+        void cut() { synchronized (pairs) { for (boolean[] d : pairs) d[0] = true; } }
+        @Override public void close() throws IOException { ss.close(); synchronized (socks) { for (Socket x : socks) x.close(); } }
+    }
+
+    private RelayLine lineVia(int via, String me, String partner, Heard h) throws Exception {
+        RelayLine l = new RelayLine("test", () -> Collections.singletonList(new InetSocketAddress(InetAddress.getLoopbackAddress(), via)), 8, h);
+        l.setInterest(Collections.singletonList(Mailbox.interest(key, me)), Collections.singletonList(inboxOf(partner)));
+        open.add(l);
+        l.start();
+        assertEquals(Boolean.TRUE, h.states.poll(5, TimeUnit.SECONDS));
+        return l;
+    }
+
+    /** 2.20.5: before a letter, a quiet line gets a quick ping; a connection the network dropped is found in seconds. */
+    @Test public void aQuickPingFindsAConnectionTheNetworkDroppedSilently() throws Exception {
+        try (Cuttable net = new Cuttable(port)) {
+            Heard hb = new Heard();
+            RelayLine b = line(idB, idA, hb);
+            RelayLine a = lineVia(net.port(), idA, idB, new Heard());
+            assertTrue("a live line answers", a.alive(0, 3000));
+            long conn = a.connection();
+            net.cut();
+            long t0 = System.currentTimeMillis();
+            assertFalse("no answer on the dropped connection", a.alive(0, 1500));
+            assertTrue(System.currentTimeMillis() - t0 < 3000);
+            assertTrue("a new connection comes", a.awaitNewConnection(conn, 15_000));
+            int st = a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "after the drop"), 5000);
+            assertTrue((st & RelayLine.NOW) != 0);
+            assertNotNull(hb.letters.poll(5, TimeUnit.SECONDS));
+        }
+    }
+
+    /**
+     * Relay 2.9.9: a letter handed to a phone whose connection the network dropped silently. The relay hears nothing
+     * back, closes that line, and the sender's phone hears the partner isn't on the relay (letters are then kept).
+     */
+    @Test public void theRelayClosesALineThatDoesntAnswerAfterALetter() throws Exception {
+        relay.answerWithinMs = 800;
+        relay.pingCheckMs = 100;
+        try (Cuttable net = new Cuttable(port)) {
+            Heard hb = new Heard(), ha = new Heard();
+            RelayLine b = lineVia(net.port(), idB, idA, hb);
+            RelayLine a = line(idA, idB, ha);
+            String inboxB = hexInbox(idB);
+            assertEquals(inboxB + "+", ha.presence.poll(5, TimeUnit.SECONDS));
+            // A live phone says it took the letter, and stays.
+            int st = a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 1, "one"), 5000);
+            assertTrue((st & RelayLine.NOW) != 0);
+            Object[] got = hb.letters.poll(5, TimeUnit.SECONDS);
+            assertNotNull(got);
+            b.ack((byte[]) got[1]);
+            assertNull("a phone that answers isn't dropped", ha.presence.poll(2000, TimeUnit.MILLISECONDS));
+            // The network drops B's connection without a word.
+            net.cut();
+            st = a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 2, "two"), 5000);
+            assertTrue("the relay still thinks B is there", (st & RelayLine.NOW) != 0);
+            assertEquals(inboxB + "-", ha.presence.poll(5, TimeUnit.SECONDS));
+            st = a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_SYNC, letter(Mailbox.SLOT_SYNC, Mailbox.SYNC, 3, "three"), 5000);
+            assertEquals("kept for B's phone, not handed to a dead connection", RelayLine.KEPT, st);
+        }
+    }
 }

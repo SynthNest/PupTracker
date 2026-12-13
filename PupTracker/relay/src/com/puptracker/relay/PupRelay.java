@@ -603,6 +603,17 @@ public final class PupRelay {
         // Its phone connected again on another line and took all its inboxes there (2.9.8): this one is left over,
         // usually because a mobile network forgot it without a word, and only waits for its read timeout.
         boolean replaced; // guarded by lock
+        // When a kept letter was handed to it and nothing has been heard since (2.9.9): every phone says it took one
+        // (an 'A') within seconds, so silence means the network dropped this connection without a word. No extra ping:
+        // letters stand in for pings (2.9.4), and a phone counts pings to learn how far apart they can be.
+        volatile long awaitingSince, answerBy;
+        /** A kept letter of this size went out on this line: expect to hear something soon (allowing for a slow mobile
+         *  connection to bring a big letter in first). */
+        synchronized void expectAnswer(int bytes) {
+            long now = System.currentTimeMillis();
+            if (awaitingSince == 0 || lastHeard >= awaitingSince) { awaitingSince = now; answerBy = 0; } // the last one was answered
+            answerBy = Math.max(answerBy, now + answerWithinMs + bytes / 8);
+        }
         final int id = lineIds.incrementAndGet(); // for the verbose log
         Line(Socket s, String addr, long pingMs) throws IOException { this.s = s; this.out = new java.io.BufferedOutputStream(s.getOutputStream(), 16 << 10); this.addr = addr; this.pingMs = pingMs; }
         // Writes go through a queue and this line's own writer thread, so a phone that stops reading can't hold up
@@ -995,7 +1006,7 @@ public final class PupRelay {
         }
         // Hand it over first; writing it to disk (which can take a moment) comes after.
         if (owner != null) {
-            try { owner.send('D', unhex(inbox), id, new byte[]{(byte) slot}, blob); status |= NOW; }
+            try { owner.send('D', unhex(inbox), id, new byte[]{(byte) slot}, blob); status |= NOW; if (slot != 0) owner.expectAnswer(blob.length); }
             catch (IOException e) { closeQuietly(owner.s); }
         }
         vlog("line " + from.id + " posts to " + shortInbox(inbox) + " slot " + slot + ": " + ((status & NOW) != 0 ? "handed to line " + owner.id : "nobody there")
@@ -1081,6 +1092,17 @@ public final class PupRelay {
                 synchronized (lock) { all = new ArrayList<>(lines); }
                 for (Line l : all) {
                     if (now - l.lastHeard > l.pingMs + 120_000) { vlog("line " + l.id + ": silent " + (now - l.lastHeard) / 1000 + " s, closing"); closeQuietly(l.s); continue; }
+                    long w = l.awaitingSince;
+                    if (w > 0) {
+                        if (l.lastHeard >= w) { synchronized (l) { if (l.awaitingSince == w) { l.awaitingSince = 0; l.answerBy = 0; } } }
+                        else if (now > l.answerBy) {
+                            // Gone: close it, so the partner's phone hears "not on the relay" and its letters are just
+                            // kept (they're handed over when this phone connects again) instead of "handed over".
+                            vlog("line " + l.id + ": no answer " + (now - w) / 1000 + " s after a letter, closing");
+                            closeQuietly(l.s);
+                            continue;
+                        }
+                    }
                     if (now - l.lastPing >= l.pingMs) { l.lastPing = now; l.sendQuietly('p'); }
                 }
                 saveInboxes();
@@ -1098,6 +1120,9 @@ public final class PupRelay {
         pinger.setDaemon(true);
         pinger.start();
     }
+
+    /** How soon a phone must say something after a letter was handed to it (2.9.9). */
+    public long answerWithinMs = 45_000;
 
     /** How often the pinger looks (tests make it quicker). */
     public long pingCheckMs = 15_000;
@@ -1288,7 +1313,7 @@ public final class PupRelay {
     // relay → phone: 'O' | length(2) | JSON | HMAC(key, "PUPADMOK1" | challenge | command | JSON)
     //                or 'X' reason (ADMIN_WRONG, ADMIN_CANT, ADMIN_UNKNOWN)
 
-    public static final String VERSION = "2.9.8";
+    public static final String VERSION = "2.9.9";
     public static final byte[] ADMIN_MAGIC = "PUPADMN1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_KEY_LABEL = "PUPADMINKEY1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_ASK_LABEL = "PUPADMIN1".getBytes(StandardCharsets.US_ASCII);

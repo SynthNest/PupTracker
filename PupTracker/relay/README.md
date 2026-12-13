@@ -264,6 +264,9 @@ once, and 30 seconds for a new connection to say whose it is. Besides the
   (mobile networks often drop a quiet connection without a word, and the relay only notices at its read timeout)
   doesn't count and is closed when that phone connects again, so a phone on mobile data is never turned away as "full"
   by its own dead connections.
+- Since relay 2.9.9, a line that was handed a kept letter and then says nothing (every phone confirms a kept letter
+  within seconds) for 45 s, plus time for a big letter on a slow connection, is closed: its connection was dropped
+  by the network. The sender's phone then hears the partner isn't on the relay, and the letter waits for that phone.
 - What's on disk: letters are sealed by the phones; `inboxes.txt` has only random ids and hashes; the log cuts
   addresses short. `relay-key.txt` and `admin-code.txt` are plain text (the relay has to read them by itself when it
   starts); with them someone could use the relay, see its counts and restart it, never read a letter. Whoever can sign

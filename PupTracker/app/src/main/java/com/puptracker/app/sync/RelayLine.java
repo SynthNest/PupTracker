@@ -380,6 +380,9 @@ public final class RelayLine {
         final int[] result = {-1};
         final byte[] body = SyncProtocol.concat(inbox, pass, new byte[]{(byte) (keep ? 1 : 0), (byte) slot}, blob);
         synchronized (lock) { if (!connected) throw new IOException("relay line down"); }
+        // The wait for the answer starts once the letter is out (2.20.5): a big one over a slow mobile connection can take
+        // longer to send than the whole wait, and the line was then dropped as dead in the middle of sending it.
+        final long[] sentAt = {0};
         try {
             writer.submit(() -> {
                 synchronized (lock) {
@@ -387,11 +390,14 @@ public final class RelayLine {
                     waitingK.add(result);
                 }
                 if (!send('M', body)) synchronized (result) { result[0] = -2; result.notifyAll(); }
+                else synchronized (result) { sentAt[0] = System.currentTimeMillis(); result.notifyAll(); }
             });
         } catch (java.util.concurrent.RejectedExecutionException e) { throw new IOException("closed"); }
-        long until = System.currentTimeMillis() + timeoutMs;
+        final long start = System.currentTimeMillis();
+        final long sending = timeoutMs + body.length / SLOWEST_BYTES_PER_MS; // time to send it at a crawl, then the answer
         synchronized (result) {
             while (result[0] == -1) {
+                long until = sentAt[0] > 0 ? sentAt[0] + timeoutMs : start + sending;
                 long left = until - System.currentTimeMillis();
                 if (left <= 0) break;
                 try { result.wait(left); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
@@ -404,6 +410,33 @@ public final class RelayLine {
             if (result[0] < 0) throw new IOException("no answer from the relay");
             return result[0];
         }
+    }
+
+    /** A very slow mobile connection still sends this much (8 KB a second); the wait for a letter allows for it. */
+    static final int SLOWEST_BYTES_PER_MS = 8;
+
+    /**
+     * Before a letter (2.20.5): a line that has been quiet for quietMs may have been dropped by the network without a
+     * word (mobile data does that), so ask the relay for a ping and wait up to waitMs. True when the line is alive; when
+     * no answer comes the connection is dropped (the line connects again by itself) and it's false. A letter sent on a
+     * dead connection used to wait 20 seconds for nothing first.
+     */
+    public boolean alive(long quietMs, long waitMs) {
+        final long before;
+        synchronized (lock) {
+            if (!connected || closed) return false;
+            if (System.currentTimeMillis() - lastHeard < quietMs) return true;
+            before = framesHeard;
+        }
+        write('p', new byte[0]);
+        long until = System.currentTimeMillis() + waitMs;
+        while (framesHeard == before && System.currentTimeMillis() < until) {
+            try { Thread.sleep(100); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return isConnected(); }
+        }
+        if (framesHeard != before) return true;
+        diedInSilence();
+        dropConnection();
+        return false;
     }
 
     /** Wait up to ms until the line is connected (true) or the time is up. Not on the UI thread. */
@@ -583,7 +616,10 @@ public final class RelayLine {
         NetMemory mem = memory;
         if (mem != null) mem.noteReachable(memoryKey(fam));
         // Silence longer than two pings means the connection is gone (a router forgot it): reconnect.
-        s.setSoTimeout((int) Math.min(Integer.MAX_VALUE, ping * 60_000L * 2 + 60_000));
+        // The relay pings at least every `ping` minutes (it looks every 15 s), so 90 s more is plenty (2.20.5: was two
+        // whole pings plus a minute, which on mobile data left a dropped connection unnoticed for up to 51 minutes,
+        // with letters for this phone waiting at the relay all that time).
+        s.setSoTimeout((int) Math.min(Integer.MAX_VALUE, ping * 60_000L + 90_000));
         lastHeard = System.currentTimeMillis();
         final byte[] sClaims, wInboxes;
         synchronized (lock) {
