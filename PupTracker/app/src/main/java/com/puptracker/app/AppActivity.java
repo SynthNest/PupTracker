@@ -949,6 +949,22 @@ public class AppActivity extends Activity {
 
         @JavascriptInterface public String walkState() { return trusted() ? WalkService.state(AppActivity.this) : "{}"; }
 
+        /** Which way the phone points, for the walking view (2.22.0): see Heading.read. Only while the page keeps asking. */
+        @SuppressWarnings("deprecation")
+        @JavascriptInterface public String heading() {
+            if (!trusted() || !resumed) return "{}";
+            return Heading.get(AppActivity.this).read(getWindowManager().getDefaultDisplay().getRotation());
+        }
+
+        /** Keep the screen on while the walking view is open (2.22.0). */
+        @JavascriptInterface public void keepScreenOn(boolean on) {
+            if (!trusted()) return;
+            runOnUiThread(() -> {
+                if (on) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            });
+        }
+
         // --- steps (2.20.0)
         /** "none" (no step counter), "ask" (needs Android's permission) or "ok". */
         @JavascriptInterface public String stepStatus() { return trusted() ? StepCounter.get(AppActivity.this).status() : "none"; }

@@ -233,8 +233,16 @@ server and no third-party service**.
     counts by itself at 75, 85 or 95% walked.
   - The walker taps 🚶 on the task, sees the route drawn (start, finish, how far, about how long) and taps **Start
     walk**. Android shows a "using location" notice while it runs; nothing is recorded before or after.
-  - While walking: the route with the part already walked, the path so far, where you are, "On the route ✓" or "Off
-    the route: about 70 m. It's to the north-east ↗", distance, time and %. The phone buzzes when you've really left
+  - **Walking view (2.22):** while walking, the path lies on the ground ahead of you, tilted like a car's navigation. It
+    moves as you walk and turns as you turn (the phone's compass, corrected by the way you're really going). Pink is
+    the path ahead, green what you've walked, a flag the finish. A sign counts down to the next bend ("Left in 50 m").
+    Off the route it zooms out, your detour is red and a yellow line goes back; before you've reached the route, the
+    sign points to its start. 🗺️ under the compass switches to the whole map (north up, an arrow for which way you
+    face) and back. Recording a route shows your trail behind you the same way. No streets or buildings: map pictures
+    would have to come from a map company. The screen stays on while the view is open.
+  - Distances can be shown in feet and miles or metres and km (Tracker → My routes, or before a walk); at first the
+    app follows the phone's region. Each phone has its own choice.
+  - Also shown: "On the route ✓" or "Off the route: about 70 m", distance, time and %. The phone buzzes when you've really left
     the route (more than ~30 seconds and ~60 m away, so crossing a street doesn't count) and again when you're back,
     also with the screen off.
   - **Stop: I'm not safe** stops at once, saves the walk marked that way, and offers a check-in. Pausing (or a red
@@ -263,6 +271,8 @@ server and no third-party service**.
     "Physical activity"; saying no only means walks are always checked. Only the number leaves the phone.
   - **Spoken directions (2.20.0):** tick "🔊 Say directions out loud" before a walk (remembered) and the phone says
     "Off the route. It's about 90 metres to the south." and "Back on the route." besides buzzing, with its own voice.
+    Since 2.22 also the bends ("In about 45 metres, turn left.", "Now turn left.") and "The finish is just ahead.", also
+    with the screen off or the app closed.
 - **Step goals (2.20.0):** a task can ask for a number of steps (Add task → 👣 Step goal, 100 to 100,000), either
   checked by the other person or counting by itself once reached. The one doing it taps 👣 → **Start counting**; the
   phone counts from then on, even with the app closed, and the task shows "👣 Counting: 1,234". **Save the count**

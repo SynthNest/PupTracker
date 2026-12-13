@@ -427,6 +427,18 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zzg. The walking view (2.22.0, only the walker's phone needs it)
+- [ ] Start a walk outside: the path runs out ahead of you. Stand still and turn around: the view turns with you, right
+      away and the right way round, with the phone flat and held up. Walk: the ground moves towards you.
+- [ ] The sign counts down to a bend and says left/right as it really is. On a straight stretch the path points straight up
+      the screen within half a minute, even if the compass was off at first (try near a car).
+- [ ] 🗺️ shows the whole map, 🧭 goes back; it remembers which one. The arrow on the whole map turns with you.
+- [ ] Walk well off the route: it zooms out, a red trail, a yellow line back, and the sign's arrow points to the route.
+- [ ] Start a walk away from the route: the sign says "Start …" and points there.
+- [ ] 🔊 on, phone in a pocket with the screen off: it says each bend before it and at it, and the finish.
+- [ ] Record a route: your trail stretches out behind you.
+- [ ] Tracker → My routes → "Show distances in": feet and miles / metres and km change everywhere on this phone.
+
 ## 4zzf. GPX files open in the right folder (2.21.1)
 - [ ] Tracker → My routes → 📂 GPX: the file picker opens in Downloads the first time. Pick a GPX from another folder: next
       time, there and in the task form's **Import GPX**, it opens in that folder (Samsung's picker too).

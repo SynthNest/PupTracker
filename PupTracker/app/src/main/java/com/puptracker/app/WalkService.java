@@ -52,6 +52,10 @@ public class WalkService extends Service {
     private LocationManager lm;
     private LocationListener listener;
     private RouteGuide.Watch watch;
+    private RouteGuide.Turns turns;     // 2.22.0: the bends to say, with spoken directions on
+    private boolean feet;
+    /** The newest fix of a running walk ({lat, lng}), for the compass's true north; null when none runs. */
+    static volatile double[] lastSpot;
     private JSONObject config;
     private int count;
     private boolean gpsOff;
@@ -83,7 +87,7 @@ public class WalkService extends Service {
 
     /**
      * Start a walk or a recording: "ok", or why not ("permission", "gps-off", "busy", "bad"). cfg: { mode: "walk" |
-     * "record", taskId, title, route: [[latE5, lngE5]…] (walks), corridor }.
+     * "record", taskId, title, route: [[latE5, lngE5]…] (walks), corridor, voice, turns: [[metres, degrees]…], feet }.
      */
     static String start(Context c, String json) {
         JSONObject cfg;
@@ -181,6 +185,31 @@ public class WalkService extends Service {
         return new RouteGuide(pts, corridor >= 25 && corridor <= 100 ? corridor : 40);
     }
 
+    /** The bends the app found ([metres along the route, degrees]…), checked; none when there's anything odd. */
+    private static double[][] turnsFrom(JSONObject cfg) {
+        JSONArray a = cfg.optJSONArray("turns");
+        if (a == null || a.length() > 4000) return new double[0][];
+        double[][] out = new double[a.length()][];
+        double last = 0;
+        for (int i = 0; i < out.length; i++) {
+            JSONArray t = a.optJSONArray(i);
+            double s = t == null ? Double.NaN : t.optDouble(0), d = t == null ? Double.NaN : t.optDouble(1);
+            if (!(s >= last && s <= 200_000) || !(Math.abs(d) <= 180)) return new double[0][];
+            out[i] = new double[]{s, d};
+            last = s;
+        }
+        return out;
+    }
+
+    private String turnWords(double deg) {
+        double a = Math.abs(deg);
+        boolean left = deg < 0;
+        if (a > 155) return getString(R.string.walk_turn_around);
+        if (a > 115) return getString(left ? R.string.walk_turn_sharp_left : R.string.walk_turn_sharp_right);
+        if (a < 50) return getString(left ? R.string.walk_turn_slight_left : R.string.walk_turn_slight_right);
+        return getString(left ? R.string.walk_turn_left : R.string.walk_turn_right);
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         synchronized (LOCK) {
             try { config = new JSONObject(read(configFile(this))); } catch (JSONException | IOException e) { config = null; }
@@ -201,6 +230,8 @@ public class WalkService extends Service {
         running = this;
         RouteGuide g = "walk".equals(config.optString("mode")) ? guideFrom(config) : null;
         watch = g == null ? null : new RouteGuide.Watch(g);
+        feet = config.optBoolean("feet");
+        turns = g != null && config.optBoolean("voice") ? new RouteGuide.Turns(g, turnsFrom(config)) : null;
         count = countLines(fixesFile(this));
         if ("ok".equals(StepCounter.get(this).status())) { steps = StepCounter.get(this); steps.listen(); }
         if (watch != null && config.optBoolean("voice")) voice = new Speaker(this, true);
@@ -235,6 +266,7 @@ public class WalkService extends Service {
         long now = System.currentTimeMillis();
         float acc = l.hasAccuracy() ? l.getAccuracy() : 0;
         boolean mock = isMock(l);
+        lastSpot = new double[]{l.getLatitude(), l.getLongitude()};
         try {
             JSONObject f = new JSONObject();
             f.put("lat", Math.round(l.getLatitude() * 1e6) / 1e6);
@@ -254,10 +286,18 @@ public class WalkService extends Service {
         int what = watch.update(l.getLatitude(), l.getLongitude(), acc, now);
         if (what == RouteGuide.Watch.WENT_OFF) {
             buzz(new long[]{0, 300, 200, 300, 200, 300});
-            if (voice != null) voice.speak(getString(R.string.walk_say_off, (int) Math.round(watch.lastDistance), RouteGuide.compass(watch.lastBearing)));
+            if (voice != null) voice.speak(getString(R.string.walk_say_off, RouteGuide.distance(watch.lastDistance, feet, true), RouteGuide.compass(watch.lastBearing)));
         } else if (what == RouteGuide.Watch.CAME_BACK) {
             buzz(new long[]{0, 120});
             if (voice != null) voice.speak(getString(R.string.walk_say_back));
+        }
+        int bend = turns == null ? 0 : turns.update(l.getLatitude(), l.getLongitude(), acc);
+        if (bend != 0 && voice != null && what == RouteGuide.Watch.NOTHING) {
+            String say = bend == RouteGuide.Turns.FINISH ? getString(R.string.walk_say_finish)
+                    : bend == RouteGuide.Turns.NOW ? getString(R.string.walk_say_turn_now, turnWords(turns.degrees))
+                    : getString(R.string.walk_say_turn, RouteGuide.distance(turns.distance, feet, true), turnWords(turns.degrees));
+            if (BuildConfig.DEBUG) Log.d(TAG, "say: " + say);
+            voice.speak(say);
         }
         if (what != RouteGuide.Watch.NOTHING || count % 15 == 1) show();
     }
@@ -285,7 +325,7 @@ public class WalkService extends Service {
         String text;
         if (gpsOff) text = getString(R.string.walk_gps_off);
         else if (watch != null && watch.toldOff())
-            text = getString(R.string.walk_off_route, (int) Math.round(watch.lastDistance), RouteGuide.compass(watch.lastBearing));
+            text = getString(R.string.walk_off_route, RouteGuide.distance(watch.lastDistance, feet, false), RouteGuide.compass(watch.lastBearing));
         else text = getString(record ? R.string.walk_recording_text : R.string.walk_on_text, (int) mins);
         return LiveAlerts.builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_paw)
@@ -300,6 +340,7 @@ public class WalkService extends Service {
     }
 
     private void quiet() {
+        lastSpot = null;
         if (steps != null) { steps.stop(); steps = null; }
         if (voice != null) { voice.shutdown(); voice = null; }
     }

@@ -676,7 +676,13 @@
   <!-- Walking routes (2.19.0): before, during and after a walk, and recording a new route -->
   <dialog id="walk-dialog" class="walk-dialog" aria-labelledby="walk-title">
     <div class="dialog-head"><div><p class="eyebrow" id="walk-eyebrow">WALK</p><h2 id="walk-title">Walk</h2></div><button type="button" class="icon-button" id="walk-close" aria-label="Close">✕</button></div>
-    <div class="walk-map" id="walk-map"></div>
+    <div class="walk-map-wrap" id="walk-map-wrap">
+      <div class="walk-sign" id="walk-sign" hidden></div>
+      <div class="walk-map" id="walk-map"></div>
+      <canvas class="walk-view" id="walk-view" role="img" hidden></canvas>
+      <p class="walk-compass-hint" id="walk-compass-hint" role="status" hidden>🧭 The compass isn't sure. Move the phone in a figure 8 a few times.</p>
+      <button type="button" class="walk-view-toggle" id="walk-view-toggle" hidden></button>
+    </div>
     <p class="walk-status" id="walk-status" role="status" aria-live="polite"></p>
     <div class="walk-stats" id="walk-stats"></div>
     <div id="walk-body"></div>
@@ -1061,6 +1067,7 @@
   <script src="js/boot-check.js"></script>
   <script src="js/look.js"></script>
   <script src="js/core.js"></script>
+  <script src="js/walkview.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

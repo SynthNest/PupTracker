@@ -1151,7 +1151,18 @@
   let routeFormSnapshot = null;   // the task form while its route is being recorded
   let walkUi = null;              // the walk dialog: { phase, mode, taskId, share, fixes, timer, walk, ended }
 
-  function km(m) { return m >= 1000 ? `${(m / 1000).toFixed(m >= 10000 ? 1 : 2)} km` : `${Math.round(m)} m`; }
+  /** Feet and miles, or metres (2.22.0): this phone's choice, else what its region uses. Only how distances are shown. */
+  function inFeet() {
+    const u = localStorage.getItem("pup_units");
+    return u === "feet" || (u !== "metric" && /[-_](US|LR|MM)\b/i.test(navigator.language || ""));
+  }
+  function unitRow() {
+    return `<label class="unit-row">Show distances in <select data-units><option value="feet"${inFeet() ? " selected" : ""}>feet and miles</option><option value="metric"${inFeet() ? "" : " selected"}>metres and km</option></select></label>`;
+  }
+  function km(m) {
+    if (inFeet()) { const f = m * 3.28084, mi = m / 1609.344; return f < 1000 ? `${Math.round(f)} ft` : `${mi.toFixed(mi >= 10 ? 1 : 2)} mi`; }
+    return m >= 1000 ? `${(m / 1000).toFixed(m >= 10000 ? 1 : 2)} km` : `${Math.round(m)} m`;
+  }
   function minutes(ms) { const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`; }
   const ARROWS = ["↑", "↗", "→", "↘", "↓", "↙", "←", "↖"];
   function arrow(deg) { return ARROWS[Math.round(((deg % 360) + 360) % 360 / 45) % 8]; }
@@ -1187,7 +1198,7 @@
     const vx = minX - pad, vw = w + pad * 2, vh = h + pad * 2 + foot, top = maxY + pad;
     const X = (p) => (p[0] - vx).toFixed(1), Y = (p) => (top - p[1]).toFixed(1);
     const pts = (list) => list.map((p) => `${X(p)},${Y(p)}`).join(" ");
-    const k = vw / 320; // about one screen pixel, for text and markers
+    const k = Math.max(vw / 320, vh / 240); // about one screen pixel, for text and markers (a tall route is shown smaller)
     let svg = `<svg class="route-svg${o.small ? " small" : ""}" viewBox="0 0 ${vw.toFixed(1)} ${vh.toFixed(1)}" role="img" aria-label="${route ? `Route map, ${km(route.len)}` : "Recorded path"}">`;
     if (rxy.length) {
       svg += `<polyline class="rt-band" points="${pts(rxy)}" style="stroke-width:${corridor * 2}"/>`;
@@ -1218,10 +1229,16 @@
       svg += `<circle class="rt-start" cx="${X(s)}" cy="${Y(s)}" r="${(7 * k).toFixed(1)}"/>`;
     }
     const here = o.live && o.a && o.a.here ? o.a.here : o.raw && track.length ? track[track.length - 1].p : null;
-    if (here && !o.small) svg += `<circle class="rt-here-ring" cx="${X(here)}" cy="${Y(here)}" r="${(14 * k).toFixed(1)}"/><circle class="rt-here" cx="${X(here)}" cy="${Y(here)}" r="${(6.5 * k).toFixed(1)}"/>`;
+    if (here && !o.small) {
+      svg += `<circle class="rt-here-ring" cx="${X(here)}" cy="${Y(here)}" r="${(14 * k).toFixed(1)}"/>`;
+      // An arrow the way they face (turned by walkFlatTick), or a dot while that isn't known.
+      svg += Number.isFinite(o.facing) ? `<g transform="translate(${X(here)} ${Y(here)}) scale(${k.toFixed(3)})"><path class="rt-arrow" transform="rotate(${Math.round(o.facing)})" d="M0 -11L8 8L0 4L-8 8Z"/></g>`
+        : `<circle class="rt-here" cx="${X(here)}" cy="${Y(here)}" r="${(6.5 * k).toFixed(1)}"/>`;
+    }
     if (!o.small) {
       // Scale: a round length about a quarter of the width.
-      const nice = [20, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10000].find((n) => n >= vw / 5) || 20000;
+      const nice = inFeet() ? [60.96, 152.4, 304.8, 402.336, 804.672, 1609.344, 3218.688, 8046.72, 16093.44].find((n) => n >= vw / 5) || 32186.88
+        : [20, 50, 100, 200, 250, 500, 1000, 2000, 5000, 10000].find((n) => n >= vw / 5) || 20000;
       const sx = pad * 0.5, sy = vh - pad * 0.45;
       svg += `<line class="rt-scale" x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${(sx + nice).toFixed(1)}" y2="${sy.toFixed(1)}"/>`;
       svg += `<text class="rt-text" x="${(sx + nice / 2).toFixed(1)}" y="${(sy - 5 * k).toFixed(1)}" style="font-size:${(11 * k).toFixed(1)}px">${km(nice)}</text>`;
@@ -1328,6 +1345,7 @@
     $("#route-record").textContent = has ? "🔴 Record again" : "🔴 Record by walking it";
     $("#err-route").textContent = "";
     if (!has) return;
+    for (const [i, word] of [[0, " (strict)"], [1, ""], [2, ""], [3, " (relaxed)"]]) { const op = $("#route-corridor").options[i]; op.textContent = km(Number(op.value)) + word; }
     $("#route-corridor").value = String(routeDraft.corridor);
     $("#route-auto").value = String([75, 85, 95].includes(routeDraft.auto) ? routeDraft.auto : routeDraft.auto ? 85 : 0);
     $("#route-preview").innerHTML = routeSvg(routeDraft, {});
@@ -1428,6 +1446,7 @@
   function openWalkDialog(ui) {
     stopWalkTimer();
     walkUi = { fixes: [], ...ui };
+    walkView.forget(); walkFacing = {}; // a new walk: forget where the last one was
     if (walkUi.phase === "live" || walkUi.phase === "record") { walkUi.fixes = nativeJson("walkFixes", 0) || []; walkUi.timer = setInterval(pollWalk, 2000); }
     else if ((walkUi.phase === "ended" || walkUi.phase === "record-ended") && !walkUi.fixes.length) walkUi.fixes = nativeJson("walkFixes", 0) || [];
     renderWalk();
@@ -1458,12 +1477,126 @@
   $("#walk-dialog").addEventListener("close", () => {
     const wasLive = walkUi && (walkUi.phase === "live" || walkUi.phase === "record");
     stopWalkTimer();
+    hideWalkView();
     if (wasLive) toast("The walk goes on 🐾 Tap its notification (or 🚶 on the task) to come back.");
+  });
+
+  // --- the walking view (2.22.0): the path on the ground ahead, turning with the phone; or the whole map, north up
+
+  let walkFacing = {}, compassLow = 0, compassHintAt = 0, flatTimer = 0, flatLast = 0, screenKept = false;
+  const walkView = window.PupWalkView.create($("#walk-view"), faceStep);
+  const wants3d = () => localStorage.getItem("pup_walk_view") !== "flat";
+
+  /** One step of which way they face (called about 30 times a second): turns the sign's arrow too. Returns degrees. */
+  function faceStep(dt) {
+    const u = walkUi || {}, h = nativeJson("heading") || {};
+    if (typeof h.deg === "number") u.compass = true;
+    walkFacing = C.walkHeading(walkFacing, { compass: typeof h.deg === "number" ? h.deg : NaN, course: typeof u.course === "number" ? u.course : NaN, dt });
+    // Nothing known yet: look along the route.
+    const deg = Number.isFinite(walkFacing.out) ? walkFacing.out : u.alongDeg || 0;
+    const sign = $("#walk-sign");
+    if (sign.dataset.to) sign.firstElementChild.style.transform = `rotate(${Math.round(Number(sign.dataset.to) - (walkView.running ? deg : 0))}deg)`;
+    // A compass that says it's unreliable for a while, with no walking to correct it: say what helps, now and then.
+    if (typeof h.deg === "number") compassLow = (h.acc === 0 || h.acc === 1) && !Number.isFinite(u.course) ? compassLow + dt : 0;
+    const t = Date.now(), hint = $("#walk-compass-hint");
+    if (compassLow > 6 && t - compassHintAt > 180000) { compassHintAt = t; hint.hidden = false; }
+    if (!hint.hidden && (compassLow === 0 || t - compassHintAt > 12000)) hint.hidden = true;
+    return deg;
+  }
+
+  /** The whole map's arrow turns a few times a second. */
+  function walkFlatTick() {
+    const t = Date.now(), deg = faceStep(Math.min(0.5, (t - flatLast) / 1000)), arrowEl = $("#walk-map .rt-arrow");
+    flatLast = t;
+    if (arrowEl) arrowEl.setAttribute("transform", `rotate(${Math.round(deg)})`);
+  }
+
+  function keepScreen(on) { if (on !== screenKept) { screenKept = on; callNative("keepScreenOn", on); } }
+
+  function hideWalkView() {
+    walkView.stop(); keepScreen(false);
+    clearInterval(flatTimer); flatTimer = 0;
+    $("#walk-view").hidden = true; $("#walk-map").hidden = false;
+    $("#walk-sign").hidden = true; $("#walk-view-toggle").hidden = true; $("#walk-compass-hint").hidden = true;
+    $("#walk-map-wrap").classList.remove("view3d");
+  }
+
+  /**
+   * The picture of a running walk (route and analyzeWalk's a) or recording (clean: its good fixes): the walking view or the
+   * whole map, whichever they chose, and the sign for what comes next. Before the first GPS fix: the plain map.
+   */
+  function showWalkView(u, route, a, clean) {
+    const spot = route ? a && a.here : clean.length > 0;
+    if (!spot) { hideWalkView(); $("#walk-map").innerHTML = route ? routeSvg(route, {}) : routeSvg(null, { raw: [] }); return; }
+    if (route && u.lineOf !== route) { u.lineOf = route; u.line = C.routeLine(route); u.turns = C.routeTurns(u.line); }
+    u.course = C.walkCourse(u.fixes, Date.now(), u.compass ? 16 : 8);
+    const toggle = $("#walk-view-toggle"), three = wants3d();
+    let scene;
+    if (route) {
+      const s = a.s === null ? 0 : a.s, rad = a.bearing * Math.PI / 180;
+      u.alongDeg = C.lineBearing(u.line, Math.min(s, u.line.total - 6), Math.min(u.line.total, s + 12));
+      // Not at the route yet: the way to its start. Off it later: the way to its nearest point.
+      const first = a.offNow && a.s === null, start = u.line.xy[0];
+      const target = first ? start : [a.here[0] + Math.sin(rad) * a.toRoute, a.here[1] + Math.cos(rad) * a.toRoute];
+      const far = Math.hypot(target[0] - a.here[0], target[1] - a.here[1]);
+      scene = { line: u.line, s, off: a.offNow, far, target, spot: C.viewSpot(u.line, a, route.corridor), start, track: a.track };
+      const to = Math.round((Math.atan2(target[0] - a.here[0], target[1] - a.here[1]) * 180 / Math.PI + 360) % 360);
+      if (a.offNow) setSign(first ? "start" : "back", `${first ? "Start" : "Route"} ${C.signDist(far, inFeet())}`, to);
+      else if (a.finished) setSign("finish", "🏁 You made it!");
+      else {
+        const n = C.nextTurn(u.turns, s, u.line.total);
+        if (n.finish) setSign("finish", n.dist < 15 ? "🏁 Finish right here" : `🏁 Finish in ${C.signDist(n.dist, inFeet())}`);
+        else { const w = C.turnWords(n.deg), W = w[0].toUpperCase() + w.slice(1); setSign("turn", n.dist < 12 ? `${W} now` : `${W} in ${C.signDist(n.dist, inFeet())}`, null, n.deg); }
+      }
+    } else {
+      if (!u.ref) u.ref = C.toE5(clean[0].lat, clean[0].lng);
+      const proj = C.projector(u.ref), pts = clean.map((f) => proj(C.toE5(f.lat, f.lng)));
+      scene = { line: null, s: 0, off: false, spot: pts[pts.length - 1], start: pts[0], track: pts.map((p) => ({ p, off: false })) };
+      $("#walk-sign").hidden = true;
+    }
+    toggle.hidden = false;
+    toggle.textContent = three ? "🗺️" : "🧭";
+    toggle.setAttribute("aria-label", three ? "Show the whole map" : "Show the walking view");
+    $("#walk-map-wrap").classList.toggle("view3d", three);
+    $("#walk-map").hidden = three; $("#walk-view").hidden = !three;
+    if (three) {
+      clearInterval(flatTimer); flatTimer = 0;
+      $("#walk-view").setAttribute("aria-label", route ? `Walking view: ${$("#walk-sign").textContent}` : "Walking view: your trail so far");
+      walkView.set(scene); walkView.start(); keepScreen(true);
+    } else {
+      walkView.stop(); keepScreen(false);
+      const facing = Number.isFinite(walkFacing.out) ? walkFacing.out : NaN;
+      $("#walk-map").innerHTML = route ? routeSvg(route, { a, live: true, facing }) : routeSvg(null, { raw: clean, facing });
+      if (!flatTimer) { flatLast = Date.now(); flatTimer = setInterval(walkFlatTick, 150); }
+    }
+  }
+
+  /** The sign: words, with a bend (turn: degrees) or an arrow towards something (to: degrees from north). */
+  function setSign(kind, words, to, turn) {
+    const el = $("#walk-sign"), key = `${kind}|${words}|${turn === undefined ? "" : turn}`;
+    el.hidden = false;
+    el.dataset.to = typeof to === "number" ? String(to) : "";
+    if (el.dataset.key === key) return;
+    el.dataset.key = key;
+    el.classList.toggle("off", typeof to === "number");
+    el.innerHTML = (typeof to === "number" ? window.PupWalkView.arrowSvg(0, false) : kind === "turn" ? window.PupWalkView.arrowSvg(turn, true) : "") + `<span>${esc(words)}</span>`;
+  }
+
+  $("#walk-view-toggle").addEventListener("click", () => {
+    localStorage.setItem("pup_walk_view", wants3d() ? "flat" : "3d");
+    withRel(dialogRel("#walk-dialog"), renderWalk);
+  });
+  document.addEventListener("change", (e) => {
+    if (!e.target.matches("[data-units]")) return;
+    localStorage.setItem("pup_units", e.target.value);
+    renderAll();
+    if ($("#walk-dialog").open) withRel(dialogRel("#walk-dialog"), renderWalk);
   });
 
   function renderWalk() {
     const u = walkUi;
     if (!u) return;
+    if (u.phase !== "live" && u.phase !== "record") hideWalkView();
     const t = u.taskId ? state.tasks.find((x) => x.id === u.taskId) : null;
     const route = u.routeOverride || (t && t.route) || null;
     const recording = u.mode === "record";
@@ -1475,7 +1608,7 @@
     status.className = "walk-status";
     if (u.phase === "ready" || u.phase === "view") {
       $("#walk-map").innerHTML = routeSvg(route, {});
-      stats.innerHTML = route ? `<div class="walk-facts"><span><b>${esc(km(route.len))}</b></span><span>about <b>${esc(minutes(route.len / 1.3 * 1000))}</b></span><span>within <b>${route.corridor} m</b></span></div>` : "";
+      stats.innerHTML = route ? `<div class="walk-facts"><span><b>${esc(km(route.len))}</b></span><span>about <b>${esc(minutes(route.len / 1.3 * 1000))}</b></span><span>within <b>${esc(km(route.corridor))}</b></span></div>` : "";
       const loop = route && C.geoDist(route.pts[0], route.pts[route.pts.length - 1]) < 15;
       status.textContent = !route ? "" : loop ? "A loop: start and finish at the green dot." : "Start at the green dot. The ringed dot is the finish.";
       if (u.phase === "view") {
@@ -1485,21 +1618,25 @@
       const sees = C.roles(state).mode === "solo" ? "" : memberName(C.proofReviewer(state, { by: state.deviceId }));
       body.innerHTML = `${sees ? `<label class="check walk-share"><input type="checkbox" id="walk-share"${u.share ? " checked" : ""}> Let ${esc(sees)} see the path I walk</label>
           <p class="muted tiny">Off: ${esc(sees)} only sees how far, how long, how much of the route and any detours. The exact path stays on your phone.</p>` : ""}
-        <label class="check walk-share"><input type="checkbox" id="walk-voice"${localStorage.getItem("pup_walk_voice") === "1" ? " checked" : ""}> 🔊 Say directions out loud</label>
+        <label class="check walk-share"><input type="checkbox" id="walk-voice"${localStorage.getItem("pup_walk_voice") === "1" ? " checked" : ""}> 🔊 Say directions out loud (when to turn, and the way back if you leave the route)</label>
+        ${unitRow()}
         ${native && callNative("stepStatus") === "ask" ? `<p class="muted tiny">👣 Steps aren't counted yet. <button type="button" class="link-button" id="walk-steps-allow">Allow step counting</button>${t && t.route && t.route.auto ? " A walk only counts by itself with its steps counted." : ""}</p>` : ""}
-        <p class="muted tiny">While you walk, Android shows a "using location" notice. Your phone buzzes if you leave the route, and again when you're back${localStorage.getItem("pup_walk_voice") === "1" ? ", and says which way the route is" : ""}. Your steps are counted too, so a stretch covered without steps (in a car, on a bike) shows. You can stop any time, including "I'm not safe".</p>
+        <p class="muted tiny">While you walk, Android shows a "using location" notice. Your phone buzzes if you leave the route, and again when you're back${localStorage.getItem("pup_walk_voice") === "1" ? ", and says it out loud" : ""}. Your steps are counted too, so a stretch covered without steps (in a car, on a bike) shows. You can stop any time, including "I'm not safe".</p>
         <div class="dialog-actions"><button type="button" class="secondary" id="walk-maps">🗺️ Google Maps</button><span class="spacer"></span><button type="button" class="primary" id="walk-start">🚶 Start walk</button></div>`;
       return;
     }
     if (u.phase === "live") {
-      $("#walk-map").innerHTML = routeSvg(route, { a: a || { track: [], pieces: [], ticked: [] }, live: true });
+      showWalkView(u, route, a, []);
       const last = u.fixes[u.fixes.length - 1];
       const elapsed = a && a.firstAt ? Date.now() - a.firstAt : 0;
       stats.innerHTML = `<div class="walk-facts"><span><b>${esc(km(a ? a.dist : 0))}</b> walked</span><span><b>${esc(minutes(elapsed))}</b></span><span><b>${a ? a.pct : 0}%</b> of the route</span>${a && a.steps >= 0 ? `<span><b>${esc(num(a.steps))}</b> steps</span>` : ""}</div>
         <div class="walk-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${a ? a.pct : 0}"><span style="width:${a ? a.pct : 0}%"></span></div>`;
       if (!last) status.textContent = "Waiting for GPS… Stand outside for a moment.";
       else if (last.acc > 50) status.textContent = `GPS is vague right now (±${Math.round(last.acc)} m). Keep going.`;
-      else if (a && a.offNow) { status.textContent = `Off the route: about ${km(a.toRoute)}. It's to the ${C.compass(a.bearing)} ${arrow(a.bearing)}`; status.classList.add("off"); }
+      else if (a && a.offNow) {
+        status.textContent = a.s === null ? "Not at the route yet. Follow the arrow to the start." : `Off the route: about ${C.signDist(a.toRoute, inFeet())}. ${wants3d() ? "The yellow line goes back to it." : `It's to the ${C.compass(a.bearing)} ${arrow(a.bearing)}`}`;
+        status.classList.add("off");
+      }
       else if (a && a.finished) { status.textContent = "🏁 You reached the finish! Tap Finish."; status.classList.add("on"); }
       else { status.textContent = "On the route ✓"; status.classList.add("on"); }
       if (!body.querySelector("#walk-finish")) {
@@ -1510,7 +1647,7 @@
     }
     if (u.phase === "record") {
       const clean = C.cleanFixes(u.fixes);
-      $("#walk-map").innerHTML = routeSvg(null, { raw: clean });
+      showWalkView(u, null, null, clean);
       const elapsed = clean.length ? Date.now() - clean[0].at : 0;
       stats.innerHTML = `<div class="walk-facts"><span><b>${esc(km(C.trackLength(clean)))}</b> so far</span><span><b>${esc(minutes(elapsed))}</b></span></div>`;
       status.textContent = u.fixes.length ? "Recording… walk the route, then tap Stop and use it." : "Waiting for GPS… Stand outside for a moment.";
@@ -1616,7 +1753,8 @@
             return;
           }
         }
-        startWalkNative({ mode: "walk", taskId: t.id, title: t.title, route: t.route.pts, corridor: t.route.corridor, share: !!walkUi.share, voice: localStorage.getItem("pup_walk_voice") === "1" }, () => {
+        startWalkNative({ mode: "walk", taskId: t.id, title: t.title, route: t.route.pts, corridor: t.route.corridor, share: !!walkUi.share, voice: localStorage.getItem("pup_walk_voice") === "1",
+          turns: C.routeTurns(C.routeLine(t.route)).map((x) => [x.s, x.deg]), feet: inFeet() }, () => {
           walkUi.phase = "live"; walkUi.fixes = []; walkUi.finishing = false;
           walkUi.timer = setInterval(pollWalk, 2000);
           renderWalk();
@@ -2058,7 +2196,7 @@
         <button type="button" class="walk-mini" data-my-route-edit="${esc(x.id)}" aria-label="See or rename ${esc(x.name)}">${routeSvg(x.route, { small: true })}</button>
         <span class="walk-row-text"><b>${esc(x.name)}</b><span class="muted tiny">${esc(km(x.route.len))} · about ${esc(minutes(x.route.len / 1.3 * 1000))} · ${esc(fmtWhen(x.at))}</span>
           <span class="task-actions">${canSend ? `<button type="button" class="task-action accent" data-my-route-send="${esc(x.id)}">📤 Send</button>` : ""}${canTask ? `<button type="button" class="task-action accent" data-my-route-task="${esc(x.id)}">🐾 Make a task</button>` : ""}<button type="button" class="task-action" data-my-route-edit="${esc(x.id)}">✏️ Rename</button><button type="button" class="task-action" data-my-route-delete="${esc(x.id)}" aria-label="Delete ${esc(x.name)}">🗑️</button></span></span>
-      </div>`).join("") : `<p class="muted tiny">Record a route by walking it, or import a GPX file from a walking app. It's kept here on this phone${canSend ? ", and 📤 Send gives it to whoever sets your tasks, so they can make a walk task with it" : ""}.</p>`}</div>`;
+      </div>`).join("") : `<p class="muted tiny">Record a route by walking it, or import a GPX file from a walking app. It's kept here on this phone${canSend ? ", and 📤 Send gives it to whoever sets your tasks, so they can make a walk task with it" : ""}.</p>`}${unitRow()}</div>`;
   }
 
   document.addEventListener("click", async (e) => {

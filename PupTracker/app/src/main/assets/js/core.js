@@ -1369,7 +1369,7 @@
   function analyzeWalk(route, fixes, opts) {
     const r = normalizeRoute(route);
     const out = { dist: 0, ms: 0, pct: 0, off: 0, offMs: 0, maxOff: 0, fast: false, mock: false, gapMs: 0, finished: false,
-      pieces: [], ticked: [], track: [], offNow: false, toRoute: 0, bearing: 0, here: null, lastAt: 0, firstAt: 0, steps: -1, nostep: false };
+      pieces: [], ticked: [], track: [], offNow: false, toRoute: 0, bearing: 0, here: null, s: null, total: 0, lastAt: 0, firstAt: 0, steps: -1, nostep: false };
     if (!r) return out;
     const proj = projector(r.pts[0]), rxy = r.pts.map(proj);
     // The route's pieces: a point every WALK.piece metres along it.
@@ -1377,6 +1377,7 @@
     const cum = [0];
     for (let i = 1; i < rxy.length; i++) cum.push(cum[i - 1] + Math.hypot(rxy[i][0] - rxy[i - 1][0], rxy[i][1] - rxy[i - 1][1]));
     const total = cum[cum.length - 1];
+    out.total = total;
     const pieces = [], pieceS = [];
     for (let at = 0; at < total; at += WALK.piece) pieceS.push(at);
     if (!pieceS.length || total - pieceS[pieceS.length - 1] > 1) pieceS.push(total);
@@ -1440,7 +1441,7 @@
         for (let k = 0; k < pieces.length; k++) {
           if (!ticked[k] && pieceS[k] >= from - WALK.piece / 2 && pieceS[k] <= to + WALK.piece / 2) { ticked[k] = 1; tickedCount++; }
         }
-        prevS = sNow; prevSAt = f.at;
+        prevS = sNow; prevSAt = f.at; out.s = sNow; // out.s: how far along the route (2.22.0, the walking view)
       }
       // The finish: near the end once most of the route was walked (a loop starts at its end).
       if (!out.finished && tickedCount / pieces.length * 100 >= WALK.finishPct && Math.hypot(p[0] - end[0], p[1] - end[1]) <= WALK.endRadius + slack) out.finished = true;
@@ -1494,6 +1495,177 @@
 
   /** Words for a direction in degrees (0 = north). */
   function compass(deg) { return ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"][Math.round(((deg % 360) + 360) % 360 / 45) % 8]; }
+
+  // --- the walking view (2.22.0): the route as a smooth line, its bends, which way the walker faces
+
+  const wrapDeg = (d) => ((d % 360) + 540) % 360 - 180;
+
+  /**
+   * The route as a line with a point every `step` metres along it, corners rounded a little (like a path, not a
+   * drawing): { step, total, xy: [[east, north]…] in metres around the route's first point }. s metres along the route is
+   * point s / step, so it fits analyzeWalk's `s`.
+   */
+  function routeLine(route) {
+    const r = normalizeRoute(route);
+    if (!r) return null;
+    const rxy = r.pts.map(projector(r.pts[0])), cum = [0];
+    for (let i = 1; i < rxy.length; i++) cum.push(cum[i - 1] + Math.hypot(rxy[i][0] - rxy[i - 1][0], rxy[i][1] - rxy[i - 1][1]));
+    const total = cum[cum.length - 1], step = 3, n = Math.max(1, Math.ceil(total / step));
+    let k = 1;
+    const raw = [];
+    for (let j = 0; j <= n; j++) {
+      const s = Math.min(total, j * step);
+      while (k < cum.length - 1 && cum[k] < s) k++;
+      const len = cum[k] - cum[k - 1], t = len ? (s - cum[k - 1]) / len : 0;
+      raw.push([rxy[k - 1][0] + t * (rxy[k][0] - rxy[k - 1][0]), rxy[k - 1][1] + t * (rxy[k][1] - rxy[k - 1][1])]);
+    }
+    const xy = raw.map((_, j) => {
+      const w = Math.min(2, j, n - j); // the mean of 6 m either side, less near the ends so start and finish stay put
+      let x = 0, y = 0;
+      for (let i = j - w; i <= j + w; i++) { x += raw[i][0]; y += raw[i][1]; }
+      return [x / (2 * w + 1), y / (2 * w + 1)];
+    });
+    return { step, total, xy };
+  }
+
+  /** The point s metres along a routeLine. */
+  function lineAt(line, s) {
+    const f = Math.max(0, Math.min(line.xy.length - 1, s / line.step)), i = Math.min(line.xy.length - 2, Math.floor(f)), t = f - i;
+    const a = line.xy[i], b = line.xy[i + 1];
+    return [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+  }
+
+  /** The direction of the route around s (0 = north, degrees). */
+  function lineBearing(line, from, to) {
+    const a = lineAt(line, from), b = lineAt(line, to);
+    return (Math.atan2(b[0] - a[0], b[1] - a[1]) * 180 / Math.PI + 360) % 360;
+  }
+
+  /**
+   * The route's bends, in order: [{ s (metres along the route), deg (how far it turns, + = right) }…]. A bend changes the
+   * direction for real: a wobble, or stepping round something and carrying on the same way, isn't one.
+   */
+  function routeTurns(line) {
+    if (!line) return [];
+    const T = line.total, out = [], W = 20;
+    const local = (s) => wrapDeg(lineBearing(line, s, Math.min(T, s + W)) - lineBearing(line, Math.max(0, s - W), s));
+    // Stretches that keep turning the same way: { from, to, sign, top: the strongest turn, at: where }.
+    const bends = [];
+    let cur = null;
+    for (let s = 6; s <= T - 6; s += 3) {
+      const d = local(s), sign = Math.sign(d), a = Math.abs(d);
+      if (a < 12) { cur = null; continue; }
+      // Two corners close together (round the end of a block): it eases off between them, then bends again.
+      const again = cur && cur.sign === sign && cur.top >= 50 && cur.low < cur.top * 0.6 && a > cur.low + 15;
+      if (!cur || cur.sign !== sign || again) { cur = { from: s, to: s, sign, top: 0, at: s, low: 0 }; bends.push(cur); }
+      cur.to = s;
+      if (a > cur.top) { cur.top = a; cur.at = s; cur.low = a; }
+      cur.low = Math.min(cur.low, a);
+    }
+    // A long curve drawn with a few straight pieces is one bend; two real corners close together stay two.
+    const joined = [];
+    for (const b of bends) {
+      const p = joined[joined.length - 1];
+      if (p && p.sign === b.sign && b.from - p.to <= 18 && p.top < 50 && b.top < 50) { p.to = b.to; if (b.top > p.top) { p.top = b.top; p.at = b.at; } }
+      else joined.push({ ...b });
+    }
+    for (const b of joined) {
+      if (b.top < 20) continue;
+      const before = lineBearing(line, Math.max(0, b.from - W), Math.max(3, b.from)), after = lineBearing(line, Math.min(T - 3, b.to), Math.min(T, b.to + W));
+      let deg = wrapDeg(after - before);
+      // Turning right round can come out with the other sign: the way it bends decides.
+      if (Math.abs(deg) > 140 && Math.sign(deg) !== b.sign) deg = b.sign * (360 - Math.abs(deg));
+      deg = Math.max(-180, Math.min(180, deg));
+      if (Math.abs(deg) < 30 || Math.sign(deg) !== b.sign) continue;
+      out.push({ s: Math.round(b.to - b.from > 45 ? b.from + W : b.at), deg: Math.round(deg) });
+    }
+    // Stepping round something (a short jog to the side and on the same way) isn't two bends.
+    for (let i = 0; i + 1 < out.length; i++) {
+      const p = out[i], q = out[i + 1];
+      if (q.s - p.s <= 30 && Math.sign(p.deg) !== Math.sign(q.deg) && Math.abs(p.deg + q.deg) < 25 && Math.abs(p.deg) < 60) { out.splice(i, 2); i--; }
+    }
+    return out;
+  }
+
+  /** Words for a bend: "left", "slight right", "sharp left", "turn around". */
+  function turnWords(deg) {
+    const a = Math.abs(deg), side = deg < 0 ? "left" : "right";
+    return a > 155 ? "turn around" : a > 115 ? `sharp ${side}` : a < 50 ? `slight ${side}` : side;
+  }
+
+  /** What comes next, s metres along the route: { dist, deg } for a bend, or { dist, finish: true }. */
+  function nextTurn(turns, s, total) {
+    const t = (turns || []).find((x) => x.s > s - 4);
+    return t ? { dist: Math.max(0, t.s - s), deg: t.deg } : { dist: Math.max(0, total - s), finish: true };
+  }
+
+  /**
+   * Where to show the walker. GPS is a few metres off and the route is a simplified line, so close to the route they're
+   * drawn on it (up to 12 m over); the further off, the less, and off the route exactly where the GPS says.
+   */
+  function viewSpot(line, a, corridor) {
+    if (!a || !a.here) return null;
+    if (!line || a.s === null || a.s === undefined) return a.here;
+    const q = lineAt(line, a.s), dx = q[0] - a.here[0], dy = q[1] - a.here[1], d = Math.hypot(dx, dy);
+    if (d < 0.01) return q;
+    const pull = Math.min(d, 12) * Math.max(0, Math.min(1, (corridor + 20 - d) / 20));
+    return [a.here[0] + dx / d * pull, a.here[1] + dy / d * pull];
+  }
+
+  /**
+   * Which way the walker has been moving lately (0 = north), from the fixes; null when standing still or unsure. apart:
+   * metres between the two fixes compared; further apart is steadier (GPS wobbles), nearer is quicker.
+   */
+  function walkCourse(fixes, now, apart) {
+    const need = apart || 16;
+    const list = fixes || [];
+    let last = null;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const f = list[i];
+      if (!f || !Number.isFinite(f.lat) || !Number.isFinite(f.lng) || f.acc > 30) continue;
+      if (!last) { if (now - f.at > 8000) return null; last = f; continue; }
+      if (last.at - f.at > 25000) return null;
+      const a = toE5(f.lat, f.lng), b = toE5(last.lat, last.lng);
+      if (geoDist(a, b) < Math.max(need, Math.min(need + 10, last.acc || 10))) continue;
+      const p = projector(a)(b);
+      return (Math.atan2(p[0], p[1]) * 180 / Math.PI + 360) % 360;
+    }
+    return null;
+  }
+
+  /**
+   * Which way to turn the walking view, one small step at a time. The compass turns it at once; where the walker is
+   * really going corrects a compass that's off (cars, metal, a magnetic case), slowly and only while they go straight.
+   * mem: {} at first, then what this returned. i: { compass, course: degrees or null, dt: seconds }. Returns mem with `out`.
+   */
+  function walkHeading(mem, i) {
+    const m = { bias: 0, steady: 0, ...mem }, dt = Math.max(0, Math.min(2, i.dt || 0));
+    const ease = (tau) => 1 - Math.exp(-dt / tau);
+    const has = Number.isFinite(i.compass), moving = Number.isFinite(i.course);
+    let want = null, tau = 0.15;
+    if (has) {
+      if (!Number.isFinite(m.slow)) m.slow = i.compass;
+      m.slow = (m.slow + wrapDeg(i.compass - m.slow) * ease(2) + 360) % 360;
+      // Turning: the movement still shows the old direction, so nothing to learn from it for a while.
+      m.steady = Math.abs(wrapDeg(i.compass - m.slow)) < 15 ? m.steady + dt : 0;
+      if (moving && m.steady > 10) m.bias = wrapDeg(m.bias + wrapDeg(i.course - i.compass - m.bias) * ease(6));
+      want = i.compass + m.bias;
+    } else if (moving) { want = i.course; tau = 0.6; }
+    if (want !== null) m.out = Number.isFinite(m.out) ? (m.out + wrapDeg(want - m.out) * ease(tau) + 360) % 360 : (want + 360) % 360;
+    return m;
+  }
+
+  /** A distance for a sign: round numbers, in metres or (feet) feet and miles. */
+  function signDist(m, feet) {
+    if (feet) {
+      const f = m * 3.28084;
+      if (f < 1000) return `${Math.max(10, f < 200 ? Math.round(f / 10) * 10 : Math.round(f / 50) * 50)} ft`;
+      const mi = m / 1609.344;
+      return `${mi < 10 ? mi.toFixed(1) : Math.round(mi)} mi`;
+    }
+    if (m < 995) return `${Math.max(5, m < 100 ? Math.round(m / 5) * 5 : Math.round(m / 10) * 10)} m`;
+    return `${(m / 1000).toFixed(1)} km`;
+  }
 
   /**
    * Whether a walk is enough for its task to count by itself: the task's "auto" share, honestly walked, and nothing
@@ -5412,6 +5584,7 @@
     canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel, pendingTaskRequest, openCopyOf, TASK_CHANGES, pauseTask, pauseRoutineStep, TASK_PAUSE_MAX_DAYS,
     pauseRoutine, delayTask, delayRoutine, delayedDue, durationLabel, pendingRoutineRequest, askHold, MISSED_SHOW_MS, ASK_GRACE_MS,
     ROUTE_CORRIDORS, WALK, makeRoute, normalizeRoute, parseGpx, analyzeWalk, cleanFixes, trackLength, walkCounts, saveWalk, walkById, geoDist, projector, simplifyPath, fitPath, compass, toE5, cleanSavedRoutes, routeRequestText, STEPS, normalizeStepGoal, saveStepCount, walkSteps,
+    routeLine, lineAt, lineBearing, routeTurns, turnWords, nextTurn, viewSpot, walkCourse, walkHeading, signDist, wrapDeg,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
     defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, seriesOpensAt, routineStartFrom, alignToRepeat, dueSetAt, setOutLate,
     createState, defaultSettings, defaultProfile, touchMember,

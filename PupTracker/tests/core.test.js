@@ -3891,3 +3891,103 @@ test("a missed task leaves the list after 24 hours; its points stay off", () => 
   assert.equal(v.missed.length, 0); assert.ok(!v.open.some((x) => x.id === t.id), "and it doesn't turn up as open");
   assert.equal(balance(pup), 7);
 });
+
+// ------------------------------------------------------------ the walking view (2.22.0)
+const L_LINE = (way) => C.routeLine(C.makeRoute(way.map(([x, y]) => off(x, y))).route);
+const turned = (way) => C.routeTurns(L_LINE(way)).map((t) => C.turnWords(t.deg));
+
+test("walking view: a route becomes a smooth line that keeps its length, start and finish", () => {
+  const line = L_LINE(L_WAY);
+  assert.ok(Math.abs(line.total - 1000) < 10);
+  assert.ok(Math.hypot(...line.xy[0]) < 1.5);
+  const e = line.xy[line.xy.length - 1];
+  assert.ok(Math.hypot(e[0] - 600, e[1] - 400) < 3, `${e}`);
+  const c = C.lineAt(line, 600); // the corner is rounded, but not away
+  assert.ok(Math.hypot(c[0] - 600, c[1]) < 5, `${c}`);
+  assert.ok(Math.abs(C.wrapDeg(C.lineBearing(line, 100, 130) - 90)) < 2, "east");
+  assert.ok(Math.abs(C.wrapDeg(C.lineBearing(line, 800, 830))) < 2, "north");
+  assert.equal(C.routeLine(null), null);
+  assert.deepEqual(C.routeTurns(null), []);
+});
+
+test("walking view: bends are found once each, the right way round, and wobbles aren't bends", () => {
+  const t = C.routeTurns(L_LINE(L_WAY));
+  assert.equal(t.length, 1);
+  assert.ok(Math.abs(t[0].s - 600) < 16 && Math.abs(t[0].deg + 90) < 8, JSON.stringify(t)); // east, then north = left
+  assert.deepEqual(turned([[0, 0], [0, 200], [200, 200]]), ["right"]);
+  assert.deepEqual(turned([[0, 0], [0, 200], [200, 200], [200, 400], [0, 400]]), ["right", "left", "left"]);
+  assert.deepEqual(turned([[0, 0], [0, 200], [100, 300]]), ["slight right"]);
+  assert.deepEqual(turned([[0, 0], [0, 200], [-120, 80]]), ["sharp left"]);
+  assert.deepEqual(turned([[0, 0], [0, 200], [2, 0]]), ["turn around"]);
+  assert.deepEqual(turned([[0, 0], [0, 400]]), []);
+  assert.deepEqual(turned([[0, 0], [0, 100], [12, 120], [12, 300]]), [], "round a parked car and on");
+  assert.deepEqual(turned([[0, 0], [0, 200], [40, 200], [40, 0]]), ["right", "right"], "round the end of a block");
+  // A long gentle quarter circle (60 m radius): told from where it begins, always the same way.
+  const arc = [[0, 0], [0, 100]];
+  for (let a = 10; a <= 90; a += 10) arc.push([60 - 60 * Math.cos(a * Math.PI / 180), 100 + 60 * Math.sin(a * Math.PI / 180)]);
+  arc.push([260, 160]);
+  const g = C.routeTurns(L_LINE(arc));
+  assert.ok(g.length >= 1 && g.length <= 2 && g.every((x) => x.deg > 0) && g[0].s > 90 && g[0].s < 130, JSON.stringify(g));
+  // A recorded route with GPS wobble still has just its two corners.
+  const rec = C.makeRoute(walkFixes([[0, 0], [300, 0], [300, 300], [600, 300]]).map((f) => [f.lat, f.lng])).route;
+  assert.deepEqual(C.routeTurns(C.routeLine(rec)).map((x) => C.turnWords(x.deg)), ["left", "right"]);
+});
+
+test("walking view: the next sign counts down, then the next bend, then the finish", () => {
+  const turns = [{ s: 100, deg: -90 }, { s: 300, deg: 45 }];
+  assert.deepEqual(C.nextTurn(turns, 40, 500), { dist: 60, deg: -90 });
+  assert.deepEqual(C.nextTurn(turns, 102, 500), { dist: 0, deg: -90 });
+  assert.deepEqual(C.nextTurn(turns, 110, 500), { dist: 190, deg: 45 });
+  assert.deepEqual(C.nextTurn(turns, 350, 500), { dist: 150, finish: true });
+  assert.deepEqual(C.nextTurn([], 520, 500), { dist: 0, finish: true });
+  assert.equal(C.signDist(52, false), "50 m"); assert.equal(C.signDist(2, false), "5 m"); assert.equal(C.signDist(997, false), "1.0 km"); assert.equal(C.signDist(1234, false), "1.2 km");
+  assert.equal(C.signDist(50, true), "160 ft"); assert.equal(C.signDist(100, true), "350 ft"); assert.equal(C.signDist(1609, true), "1.0 mi"); assert.equal(C.signDist(320, true), "0.2 mi");
+});
+
+test("walking view: drawn on the path when close, where the GPS says when off it", () => {
+  const route = L_ROUTE(), line = C.routeLine(route);
+  const at = (x, y) => { const f = walkFixes([[0, 0], [x, 0]]), [lat, lng] = off(x, y); f.push({ lat, lng, acc: 5, at: f[f.length - 1].at + 3000 }); return C.analyzeWalk(route, f.slice(-3)); };
+  const near = C.viewSpot(line, at(200, 8), 40);
+  assert.ok(Math.abs(near[1]) < 1.5, `on the line: ${near}`);
+  const aside = C.viewSpot(line, at(200, 30), 40);
+  assert.ok(aside[1] > 16 && aside[1] < 21, `partly: ${aside}`);
+  const a = at(200, 0);
+  assert.deepEqual(C.viewSpot(line, { ...a, here: [200, 90] }, 40), [200, 90], "off the route: the real spot");
+  assert.ok(a.s > 190 && a.s < 210 && Math.abs(a.total - line.total) < 1);
+  assert.equal(C.viewSpot(line, { here: null }, 40), null);
+  assert.deepEqual(C.viewSpot(null, { here: [1, 2], s: null }, 0), [1, 2], "a recording has no route");
+});
+
+test("walking view: which way they walk comes from real movement only", () => {
+  const f = walkFixes([[0, 0], [60, 0]], { noise: 0 }), end = f[f.length - 1].at;
+  assert.ok(Math.abs(C.walkCourse(f, end + 500) - 90) < 3);
+  assert.ok(Math.abs(C.walkCourse(f, end + 500, 8) - 90) < 3, "a phone without a compass asks for a quicker answer");
+  assert.equal(C.walkCourse(f, end + 20000), null, "old fixes say nothing");
+  const still = Array.from({ length: 10 }, (_, i) => ({ ...f[0], lat: f[0].lat + (i % 2) * 2e-5, at: i * 2000 }));
+  assert.equal(C.walkCourse(still, 18500), null, "standing still");
+  assert.equal(C.walkCourse([], 0), null);
+  assert.equal(C.walkCourse(f.map((x) => ({ ...x, acc: 60 })), end), null, "too vague");
+});
+
+test("walking view: turns with the compass at once, and walking straight corrects a compass that's off", () => {
+  const run = (m, secs, compass, course) => { for (let t = 0; t < secs; t += 0.05) m = C.walkHeading(m, { compass, course, dt: 0.05 }); return m; };
+  const near = (a, b, by) => assert.ok(Math.abs(C.wrapDeg(a - b)) <= by, `${a} should be about ${b}`);
+  let m = run({}, 1, 350, null);
+  near(m.out, 350, 1);
+  m = run(m, 1, 20, null);      // standing, turning the phone across north: follows within a second, the short way
+  near(m.out, 20, 2);
+  // Walking east with a compass that says 130: within half a minute of going straight the view is right.
+  m = run({}, 30, 130, 90);
+  near(m.out, 90, 4);
+  // Then turning left on the spot by 90: the view turns by 90 at once, though the last steps still point east.
+  m = run(m, 1.5, 40, 90);
+  near(m.out, 0, 8);
+  m = run(m, 5, 40, null);
+  near(m.out, 0, 8);
+  // No compass in this phone: the way they walk, and it stays when they stop.
+  m = run({}, 4, NaN, 200);
+  near(m.out, 200, 2);
+  m = run(m, 5, null, null);
+  near(m.out, 200, 2);
+  assert.equal(C.walkHeading({}, { compass: null, course: null, dt: 0.05 }).out, undefined);
+});

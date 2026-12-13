@@ -14,6 +14,36 @@
     }));
   }
   const log = (name) => function () { calls.push([name].concat(Array.from(arguments))); return undefined; };
+  /**
+   * A pretend walk (2.22.0): walkStart walks the route by itself. window.__walk = { path: [[x, y] m…] or null (the route),
+   * speed m/s, noise m, compass: degrees added to the real direction, or null for a phone without one, acc: 0-3 }.
+   */
+  function walkBridge() {
+    const W = window.__walk = { path: null, speed: 4, noise: 2, compass: 0, acc: 3, hold: null };
+    const M = 111195, LAT = 46.5, LNG = 8, ML = M * Math.cos(LAT * Math.PI / 180);
+    let cfg = null, fixes = [], timer = 0, gone = 0, dir = 0;
+    const at = (way, d) => {
+      for (let i = 1; i < way.length; i++) {
+        const [ax, ay] = way[i - 1], [bx, by] = way[i], l = Math.hypot(bx - ax, by - ay);
+        if (d <= l || i === way.length - 1) { const f = Math.min(1, d / l); return [ax + f * (bx - ax), ay + f * (by - ay), (Math.atan2(bx - ax, by - ay) * 180 / Math.PI + 360) % 360]; }
+        d -= l;
+      }
+    };
+    const way = () => W.path || (cfg.route ? cfg.route.map((p) => [(p[1] / 1e5 - LNG) * ML, (p[0] / 1e5 - LAT) * M]) : [[0, 0], [0, 150], [80, 150], [80, 300]]);
+    const step = () => {
+      const [x, y, a] = at(way(), gone); dir = a;
+      fixes.push({ lat: LAT + (y + (Math.random() - 0.5) * 2 * W.noise) / M, lng: LNG + (x + (Math.random() - 0.5) * 2 * W.noise) / ML, acc: 6, at: Date.now(), steps: Math.round(gone / 0.7) });
+      gone += W.speed * 2;
+    };
+    return {
+      stepStatus: () => "ok", keepScreenOn: log("keepScreenOn"), walkStop: () => { clearInterval(timer); if (cfg) cfg.running = false; }, walkClear: () => { cfg = null; fixes = []; },
+      walkStart: (json) => { cfg = { ...JSON.parse(json), running: true, startedAt: Date.now() }; calls.push(["walkStart", json]); fixes = []; gone = W.from || 0; clearInterval(timer); step(); timer = setInterval(step, 2000); return "ok"; },
+      walkState: () => JSON.stringify(cfg ? { ...cfg, route: undefined, count: fixes.length } : {}),
+      walkFixes: (n) => JSON.stringify(fixes.slice(n)),
+      heading: () => JSON.stringify(W.compass === null ? { none: true } : { deg: W.hold === null ? (dir + W.compass + 360) % 360 : W.hold, acc: W.acc }),
+      openGpx: log("openGpx"), openDirections: log("openDirections")
+    };
+  }
   window.AndroidBridge = {
     isHeadless: () => false,
     getSyncStatus: () => JSON.stringify({
@@ -27,6 +57,7 @@
     mediaUrl: () => "",
     missingMedia: () => "[]",
     setLive: log("setLive"), setSnapshot: log("setSnapshot"), setReminders: log("setReminders"), setWidgets: log("setWidgets"),
+    ...walkBridge(),
     syncNow: log("syncNow"), startSync: log("startSync"), requestNotifications: log("requestNotifications")
   };
 })();

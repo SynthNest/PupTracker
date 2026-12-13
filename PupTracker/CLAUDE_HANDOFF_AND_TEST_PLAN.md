@@ -3435,3 +3435,31 @@ task form also got a list of My routes (`#route-mine`), since "where the routes 
 **Verified:** emulator API 33: opens in Download first; after picking in Documents/Walks the task form's import opens
 there; picked from Recent -> Download; a deleted folder falls back to Recent. JVM 192, Node 167, lint 0 errors.
 Not checked on Samsung's picker.
+
+## 102. v2.22.0: the walking view (2026-12-13)
+**Asked for:** the static north-up map made it hard to tell which way to go; wanted something like Google Maps' tilted
+navigation that moves and turns with the person, for following and for making a route. Mockups were shown and approved
+(fixed tilt, a toggle to the whole map, "Left in 50 m" signs), with a free hand for what makes it easier to use.
+
+**Design:**
+- `walkview.js`: a canvas, about 30 frames/s, skipped when nothing moved. Eye behind and above the walker; grid fixed to the
+  ground; ribbons for path / walked / detour; three cameras (route, off the route, recording). Colours from the look's
+  variables (`--walk-off` is new). Long routes: only the parts within sight are drawn (`runsNear`, again every 25 m).
+- core.js, all tested: `routeLine` (a point every 3 m, corners rounded by a 6 m mean, so metres along it match
+  `analyzeWalk`'s new `s`), `routeTurns` (a bend = 30 degrees or more for real; jogs round something are dropped; gentle curves
+  told at their beginning), `nextTurn`, `viewSpot` (within about 12 m of the route the walker is drawn on it; off it,
+  exactly where GPS says), `walkCourse`, `walkHeading` (compass turns the view at once; after 10 s of going straight the real
+  direction slowly corrects the compass; no compass: the direction walked), `signDist`.
+- `Heading.java`: rotation vector (fallbacks: geomagnetic, accelerometer + magnetometer), true north from Android's
+  built-in model, works flat, tilted, upright and with the screen sideways. Polled through `heading()`; off 3 s after the last
+  question, and nothing while the app isn't in front. `keepScreenOn` only while the walking view shows.
+- Extras: spoken bends and finish from `WalkService` (`RouteGuide.Turns`; the app sends `turns` with `walkStart`); the way to
+  the start; feet and miles (`pup_units`, else the phone's region; only display, synced data stays metric); a figure-8
+  hint when the compass says it's unreliable for 6 s while standing still (at most every 3 minutes).
+- Nothing synced changed: partners on older versions aren't affected.
+
+**Verified:** Node 173 (6 new), JVM 199 (7 new), lint 0 errors / 24 warnings. Browser preview with a pretend walk: following,
+bends, off the route, start elsewhere, finish, recording, Soft light. Emulator API 33: the real (virtual) compass
+sensor; a 370 m walk with a compass 30 degrees off (straight again after about 30 s); bends and finish spoken at the right
+places, also with the app in the background; a detour; sideways screen; result screen; the release build too.
+**Not verified:** a Samsung phone, a real compass outdoors (noise, metal, cases), battery use, hearing the voice.

@@ -22,7 +22,7 @@
     <string name="walk_recording_title">Recording a route</string>
     <string name="walk_on_text">Walking · %1$d min. Tap to see the route.</string>
     <string name="walk_recording_text">Recording · %1$d min. Tap to stop and save it.</string>
-    <string name="walk_off_route">Off the route: about %1$d m. The route is to the %2$s.</string>
+    <string name="walk_off_route">Off the route: about %1$s. The route is to the %2$s.</string>
     <string name="walk_gps_off">Location is off: switch it on to keep going.</string>
     <string name="pair_check_title">Finish pairing in Pup Tracker</string>
     <string name="pair_check_text">Your partner\'s phone connected. Open the app and compare the number with them.</string>
@@ -96,6 +96,16 @@
     <string name="widget_checkin">Check-in</string>
     <string name="widget_checkin_description">Check in green, yellow or red with one tap.</string>
     <string name="widget_pick_title">Who should the paw click?</string>
-    <string name="walk_say_off">Off the route. It\'s about %1$d metres to the %2$s.</string>
+    <string name="walk_say_off">Off the route. It\'s about %1$s to the %2$s.</string>
     <string name="walk_say_back">Back on the route.</string>
+    <string name="walk_say_turn">In about %1$s, %2$s.</string>
+    <string name="walk_say_turn_now">Now %1$s.</string>
+    <string name="walk_say_finish">The finish is just ahead.</string>
+    <string name="walk_turn_left">turn left</string>
+    <string name="walk_turn_right">turn right</string>
+    <string name="walk_turn_slight_left">bear left</string>
+    <string name="walk_turn_slight_right">bear right</string>
+    <string name="walk_turn_sharp_left">turn sharp left</string>
+    <string name="walk_turn_sharp_right">turn sharp right</string>
+    <string name="walk_turn_around">turn around</string>
 </resources>

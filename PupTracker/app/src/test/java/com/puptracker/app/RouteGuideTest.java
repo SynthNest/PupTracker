@@ -73,6 +73,60 @@ public class RouteGuideTest {
         assertFalse(w.toldOff());
     }
 
+    private static double[][] bends(double... v) { double[][] o = new double[v.length / 2][]; for (int i = 0; i < o.length; i++) o[i] = new double[]{v[2 * i], v[2 * i + 1]}; return o; }
+
+    @Test public void saysABendOnTheWayToItAndAtItAndTheFinishOnce() {
+        RouteGuide.Turns w = new RouteGuide.Turns(route(), bends(600, -90));
+        StringBuilder said = new StringBuilder();
+        java.util.Random r = new java.util.Random(3);
+        for (double d = 0; d <= 1000; d += 2.8) { // 1.4 m/s, a fix every 2 s, a few metres of GPS wobble
+            double x = Math.min(600, d), y = Math.max(0, d - 600);
+            int k = w.update(lat(y + r.nextGaussian() * 3), lng(x + r.nextGaussian() * 3), 6);
+            if (k == 0) continue;
+            said.append(k == RouteGuide.Turns.SOON ? "soon " : k == RouteGuide.Turns.NOW ? "now " : "finish ");
+            if (k == RouteGuide.Turns.SOON) { assertEquals(-90, w.degrees, 0); assertTrue("soon at " + w.distance, w.distance > 30 && w.distance <= 45); }
+            if (k == RouteGuide.Turns.NOW) assertTrue("now at " + w.distance, w.distance <= 14);
+            if (k == RouteGuide.Turns.FINISH) assertTrue(d > 950);
+        }
+        assertEquals("soon now finish", said.toString().trim());
+    }
+
+    @Test public void staysQuietOffTheRouteAndAtTheStartOfALoop() {
+        RouteGuide.Turns w = new RouteGuide.Turns(route(), bends(600, -90));
+        for (int i = 0; i < 20; i++) assertEquals(0, w.update(lat(-150), lng(580), 6));
+        assertEquals("too vague", 0, w.update(lat(0), lng(590), 80));
+        // A loop starts at its finish: nothing about the finish until most of it was walked.
+        RouteGuide loop = new RouteGuide(new int[][]{e5(0, 0), e5(300, 0), e5(300, 300), e5(0, 300), e5(0, 0)}, 25);
+        RouteGuide.Turns l = new RouteGuide.Turns(loop, bends());
+        int finishes = 0, at = 0;
+        for (int d = 0; d <= 1200; d += 3) {
+            double x = d <= 300 ? d : d <= 600 ? 300 : d <= 900 ? 900 - d : 0, y = d <= 300 ? 0 : d <= 600 ? d - 300 : d <= 900 ? 300 : 1200 - d;
+            if (l.update(lat(y), lng(x), 5) == RouteGuide.Turns.FINISH) { finishes++; at = d; }
+        }
+        assertEquals(1, finishes);
+        assertTrue("at " + at, at >= 1165);
+    }
+
+    @Test public void twoBendsCloseTogetherAreBothSaid() {
+        RouteGuide g = new RouteGuide(new int[][]{e5(0, 0), e5(200, 0), e5(200, 40), e5(0, 40)}, 25);
+        RouteGuide.Turns w = new RouteGuide.Turns(g, bends(200, -90, 240, -90));
+        int said = 0;
+        for (int d = 100; d <= 300; d += 3) {
+            double x = d <= 200 ? d : d <= 240 ? 200 : 440 - d, y = d <= 200 ? 0 : d <= 240 ? d - 200 : 40;
+            if (w.update(lat(y), lng(x), 5) != 0) said++;
+        }
+        assertTrue("said " + said, said >= 3 && said <= 4);
+    }
+
+    @Test public void distancesAreRoundInMetresAndFeet() {
+        assertEquals("30 metres", RouteGuide.distance(31.2, false, true));
+        assertEquals("100 feet", RouteGuide.distance(31.2, true, true));
+        assertEquals("350 ft", RouteGuide.distance(104, true, false));
+        assertEquals("0.5 miles", RouteGuide.distance(805, true, true));
+        assertEquals("120 m", RouteGuide.distance(123, false, false));
+        assertEquals("1.2 km", RouteGuide.distance(1234, false, false));
+    }
+
     @Test public void onlyGoogleMapsWalkingLinksBuiltByTheAppOpen() {
         String ok = "https://www.google.com/maps/dir/?api=1&origin=46.50000%2C8.00000&destination=46.50360%2C8.00782"
                 + "&waypoints=46.50000%2C8.00391%7C46.50000%2C8.00782%7C46.50180%2C8.00782&travelmode=walking";
