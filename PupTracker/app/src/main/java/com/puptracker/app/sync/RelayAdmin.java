@@ -25,11 +25,13 @@ public final class RelayAdmin {
     public static final String ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     public static final int CODE_LENGTH = 16;
     public static final byte STATUS = 's', RESTART = 'r', PRIVATE = 'p', OPEN = 'o'; // private/open: 2.7
+    public static final byte NAMES = 'n'; // 2.20.6 (relay 2.9.10): names for the relay window's "who's connected"
     /** Why a relay said no. */
     public static final int OFF = 1, LOCKED = 2, WRONG = 3, CANT = 4, UNKNOWN = 5;
 
     private static final byte[] MAGIC = ascii("PUPADMN1"), KEY_LABEL = ascii("PUPADMINKEY1"),
-            ASK_LABEL = ascii("PUPADMIN1"), OK_LABEL = ascii("PUPADMOK1"), KEY_WRAP_LABEL = ascii("PUPKEYWRAP1");
+            ASK_LABEL = ascii("PUPADMIN1"), OK_LABEL = ascii("PUPADMOK1"), KEY_WRAP_LABEL = ascii("PUPKEYWRAP1"),
+            NAMES_LABEL = ascii("PUPADMNAMES1");
 
     private static byte[] ascii(String s) { return s.getBytes(StandardCharsets.US_ASCII); }
 
@@ -65,11 +67,16 @@ public final class RelayAdmin {
      * says no, and an IOException when it can't be reached, isn't a relay, or its answer isn't signed with the code.
      */
     public static String ask(InetSocketAddress relay, byte[] key, byte command, int timeoutMs) throws IOException {
+        return ask(relay, key, command, null, timeoutMs);
+    }
+
+    /** With NAMES: payload = "inbox(hex)<TAB>name" lines, signed with the code like the command. */
+    public static String ask(InetSocketAddress relay, byte[] key, byte command, byte[] payload, int timeoutMs) throws IOException {
         // One try only (a restart must never be sent twice); a relay that didn't answer this way is reached the next
         // way at the next try (2.8, RelayTransport). Wrong codes count at the relay, so a refusal is never retried.
         try (Socket s = RelayTransport.open(relay, timeoutMs, true)) {
             try {
-                String json = askOver(s, key, command, timeoutMs);
+                String json = askOver(s, key, command, payload, timeoutMs);
                 RelayTransport.worked(relay, s);
                 return json;
             } catch (Refused e) {
@@ -82,7 +89,7 @@ public final class RelayAdmin {
         }
     }
 
-    private static String askOver(Socket s, byte[] key, byte command, int timeoutMs) throws IOException {
+    private static String askOver(Socket s, byte[] key, byte command, byte[] payload, int timeoutMs) throws IOException {
         try {
             s.setSoTimeout(timeoutMs);
             OutputStream out = s.getOutputStream();
@@ -98,6 +105,11 @@ public final class RelayAdmin {
             byte[] cmd = {command};
             out.write(cmd);
             out.write(RemoteLink.hmac(key, SyncProtocol.concat(ASK_LABEL, challenge, cmd)));
+            if (payload != null) {
+                out.write(new byte[]{(byte) (payload.length >>> 8), (byte) payload.length});
+                out.write(payload);
+                out.write(RemoteLink.hmac(key, SyncProtocol.concat(NAMES_LABEL, challenge, payload)));
+            }
             out.flush();
             int answer = in.read();
             if (answer == 'X') throw new Refused(in.read());

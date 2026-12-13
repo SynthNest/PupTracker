@@ -3365,3 +3365,25 @@ probe found its line dead in 6 s, new line 2 s later, it got Pup's kept letter a
 phone ✓"), ~9 s in all. A sync over an emulated EDGE connection with EDGE delay went through normally. Afterwards: pause
 states, relay setting (the real relay, see CLAUDE.local.md), punch mode auto restored; test relay stopped; C: cleaned.
 **Not verified:** real carriers; the 90 s read-timeout margin against a busy relay PC over days.
+
+## 98. v2.20.6 + relay 2.9.10: who's connected in the relay window (2026-12-12)
+**Asked:** the PupRelay window only said "Running · N phones connected"; the owner saw 7 when 4 were possible and wants
+a list of who is connected, by the names the app shows.
+**Design:** the relay knows only inbox ids (by design). The owner's phone, which has the relay's remote-control code,
+knows which inboxes are its own (`myInboxes`) and its partners' (`theirInboxes`), so it sends "inbox<TAB>name" lines
+with a new remote-control command `'n'` (`RelayAdmin.NAMES`): after the usual signed ask, a 2-byte length, the payload
+and `HMAC(code key, "PUPADMNAMES1", challenge, payload)`. The relay (`takeNames`, `parseNames`, `cleanName`: max 64
+names, 40 chars, no control chars or `<>&`) keeps them in `names.txt` (data folder) and answers with the status.
+Older relays answer "unknown" and the phone doesn't ask again for 6 h. The phone sends when the names or inboxes change
+(`setRelayNames` from the page's `pushRelayNames` on save/foreground, and when lines are rebuilt), when its line to that
+relay connects, after saving the code, after Check on it, and at least every 6 h; never to a relay it has no code for.
+`PupRelay.connections()` (name, since, masked address, ping, left over, waiting for an answer) and `phoneLines()`
+(without left-over lines; the status line uses it now, which explains "7 phones": left-over connections were counted).
+Window: "▸ Who's connected" toggle under the status line, list refreshed every 3 s while open (`RelayApp.whoHtml`).
+**Tests:** `RelayAdminTest.theOwnersPhoneNamesWhoIsConnected` (wrong code can't name, markup stripped, names.txt, a
+restarted relay remembers). JVM 190, Node 155, lint 0 errors.
+**Verified:** emulators (2.20.6 debug) on a test relay 2.9.10 with a remote-control code: after saving the code on Pup,
+`names.txt` held "Pup (you)" and "Wren" for exactly the inboxes the two phones' lines claimed; the relay log showed
+"names from". The list itself drawn from an in-process relay with sample phones (Rex (you), Owner, Kai, a nameless
+phone; a left-over line closed when the same address connected again). Not run: the real PupRelay.exe window (it
+would touch this PC's startup settings); the owner sees it after the self-update.

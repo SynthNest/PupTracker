@@ -1073,6 +1073,8 @@ public class AppActivity extends Activity {
         /** Remote control of the relay this person runs (2.6.1): answers arrive as "relayAdmin" events. */
         @JavascriptInterface public void relayAdminSave(String relay, String code) { if (trusted()) lanSync.relayAdminSave(relay, code); }
         @JavascriptInterface public void relayAdmin(String command) { if (trusted()) lanSync.relayAdmin(command); }
+        /** 2.20.6: names for the relay window's "who's connected" (sent only to a relay this phone has the code for). */
+        @JavascriptInterface public void setRelayNames(String json) { if (trusted() && json != null && json.length() < 20_000) lanSync.setRelayNames(json); }
         @JavascriptInterface public void relayAdminForget() { if (trusted()) lanSync.relayAdminForget(); }
         /** The relay this phone has the remote-control code for, or "". */
         @JavascriptInterface public String relayAdminRelay() { return trusted() ? lanSync.relayAdminRelay() : ""; }

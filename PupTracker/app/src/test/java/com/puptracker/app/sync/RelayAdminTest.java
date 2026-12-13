@@ -161,4 +161,53 @@ public class RelayAdminTest {
         log.write(line, 0, line.length);
         assertEquals("Address already in use\n", console.toString("US-ASCII"));
     }
+
+    /** 2.9.10: the owner's phone names its partners' connections for the relay window; nobody else can. */
+    @Test public void theOwnersPhoneNamesWhoIsConnected() throws Exception {
+        relay.close();
+        File dir = tmp.newFolder("data");
+        relay = new PupRelay(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0)).quiet();
+        relay.adminCode(CODE);
+        relay.keepIn(dir);
+        relay.start();
+        at = new InetSocketAddress(InetAddress.getLoopbackAddress(), relay.port());
+        byte[] pair = SyncCrypto.randomBytes(new SecureRandom(), SyncCrypto.KEY_BYTES);
+        final CountDownLatch up = new CountDownLatch(1);
+        RelayLine kai = new RelayLine("test", () -> java.util.Collections.singletonList(at), 8, new RelayLine.Handler() {
+            @Override public void onState(RelayLine l, boolean connected, String problem) { if (connected) up.countDown(); }
+            @Override public void onPresence(RelayLine l, String inbox, boolean present) { }
+            @Override public void onLetter(RelayLine l, String inbox, byte[] id, int slot, byte[] blob) { }
+            @Override public void onPing(RelayLine l) { }
+        });
+        kai.setInterest(java.util.Collections.singletonList(Mailbox.interest(pair, "phoneKai")), java.util.Collections.<byte[]>emptyList());
+        kai.start();
+        try {
+            assertTrue(up.await(5, TimeUnit.SECONDS));
+            long until = System.currentTimeMillis() + 5000;
+            while (relay.connections().isEmpty() && System.currentTimeMillis() < until) Thread.sleep(50);
+            Thread.sleep(200);
+            assertEquals(1, relay.connections().size());
+            assertEquals("not named yet", "", relay.connections().get(0).name);
+            String inbox = RelayLine.hex(Mailbox.inbox(Mailbox.claim(pair, "phoneKai")), 0, 32);
+            String payload = inbox + "\tKai <b>pup</b>\n" + "zz\tnot an inbox\n";
+            // Someone without the code can't name anyone.
+            try { RelayAdmin.ask(at, key("BBBB-BBBB-BBBB-BBBB"), RelayAdmin.NAMES, payload.getBytes(StandardCharsets.UTF_8), 5000); fail("named without the code"); }
+            catch (RelayAdmin.Refused e) { assertEquals(RelayAdmin.WRONG, e.reason); }
+            assertEquals(0, relay.namesKnown());
+            String status = RelayAdmin.ask(at, key(CODE), RelayAdmin.NAMES, payload.getBytes(StandardCharsets.UTF_8), 5000);
+            assertTrue(status, status.contains("\"version\""));
+            assertEquals(1, relay.namesKnown());
+            assertEquals("Kai bpup/b", relay.connections().get(0).name); // no markup gets into the window
+            assertEquals(1, relay.phoneLines());
+            // Kept in the data folder: a restarted relay still knows the name.
+            String saved = new String(Files.readAllBytes(new File(dir, "names.txt").toPath()), StandardCharsets.UTF_8);
+            assertEquals(inbox + "\tKai bpup/b\n", saved);
+            assertEquals(1, PupRelay.parseNames(saved).size());
+        } finally { kai.close(); }
+        relay.close();
+        relay = new PupRelay(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0)).quiet();
+        relay.keepIn(dir);
+        relay.start();
+        assertEquals(1, relay.namesKnown());
+    }
 }

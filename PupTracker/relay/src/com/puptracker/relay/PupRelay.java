@@ -615,6 +615,7 @@ public final class PupRelay {
             answerBy = Math.max(answerBy, now + answerWithinMs + bytes / 8);
         }
         final int id = lineIds.incrementAndGet(); // for the verbose log
+        final long openedAt = System.currentTimeMillis();
         Line(Socket s, String addr, long pingMs) throws IOException { this.s = s; this.out = new java.io.BufferedOutputStream(s.getOutputStream(), 16 << 10); this.addr = addr; this.pingMs = pingMs; }
         // Writes go through a queue and this line's own writer thread, so a phone that stops reading can't hold up
         // the sender (another phone, or the pinger). Too much waiting for a phone that doesn't read closes its line.
@@ -672,6 +673,7 @@ public final class PupRelay {
         dataDir = dir;
         long now = System.currentTimeMillis();
         loadInboxes();
+        loadNames();
         File[] files = dir.listFiles((d, n) -> n.endsWith(".msg"));
         if (files == null) return this;
         synchronized (lock) {
@@ -1313,11 +1315,114 @@ public final class PupRelay {
     // relay → phone: 'O' | length(2) | JSON | HMAC(key, "PUPADMOK1" | challenge | command | JSON)
     //                or 'X' reason (ADMIN_WRONG, ADMIN_CANT, ADMIN_UNKNOWN)
 
-    public static final String VERSION = "2.9.9";
+    public static final String VERSION = "2.9.10";
     public static final byte[] ADMIN_MAGIC = "PUPADMN1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_KEY_LABEL = "PUPADMINKEY1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_ASK_LABEL = "PUPADMIN1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_OK_LABEL = "PUPADMOK1".getBytes(StandardCharsets.US_ASCII);
+    static final byte[] ADMIN_NAMES_LABEL = "PUPADMNAMES1".getBytes(StandardCharsets.US_ASCII);
+    static final int MAX_NAMES_BYTES = 8192, MAX_NAMES = 64, MAX_NAME_CHARS = 40;
+
+    // ----------------------------------------------------------------- who's connected (2.9.10)
+    //
+    // The relay itself never knows who anyone is: phones only show random inbox ids. The owner's phone (the one with the
+    // remote-control code) knows which inboxes are its own and its partners', and tells the relay their names, so the
+    // relay window can list who's connected. Phones not paired with the owner stay nameless. Kept in names.txt in the
+    // data folder (inbox id and name, nothing else), so the list has names again right after a restart.
+
+    private final Map<String, String> names = new HashMap<>(); // inbox (hex) → name, guarded by lock
+
+    /** "inbox<TAB>name" lines from the owner's phone: replaces the names known so far. */
+    void takeNames(String text) {
+        Map<String, String> got = parseNames(text);
+        synchronized (lock) {
+            if (got.equals(names)) return;
+            names.clear();
+            names.putAll(got);
+        }
+        saveNames();
+    }
+
+    public static String cleanName(String s) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < s.length() && b.length() < MAX_NAME_CHARS; i++) {
+            char c = s.charAt(i);
+            if (!Character.isISOControl(c) && c != '<' && c != '>' && c != '&') b.append(c);
+        }
+        return b.toString().trim();
+    }
+
+    private void loadNames() {
+        File f = dataDir == null ? null : new File(dataDir, "names.txt");
+        if (f == null || !f.isFile() || f.length() > 2 * MAX_NAMES_BYTES) return;
+        try {
+            Map<String, String> got = parseNames(new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
+            synchronized (lock) { names.clear(); names.putAll(got); }
+        } catch (IOException ignored) { }
+    }
+
+    public static Map<String, String> parseNames(String text) {
+        Map<String, String> got = new HashMap<>();
+        for (String row : text.split("\n")) {
+            int tab = row.indexOf('\t');
+            if (tab != 64 || got.size() >= MAX_NAMES) continue;
+            String inbox = row.substring(0, 64), name = cleanName(row.substring(65));
+            if (inbox.matches("^[0-9a-f]{64}$") && !name.isEmpty()) got.put(inbox, name);
+        }
+        return got;
+    }
+
+    private void saveNames() {
+        if (dataDir == null) return;
+        StringBuilder sb = new StringBuilder();
+        synchronized (lock) { for (Map.Entry<String, String> e : names.entrySet()) sb.append(e.getKey()).append('\t').append(e.getValue()).append('\n'); }
+        try {
+            File f = new File(dataDir, "names.txt"), tmp = new File(dataDir, "names.tmp");
+            java.nio.file.Files.write(tmp.toPath(), sb.toString().getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) { log("Couldn't save names.txt: " + e.getMessage()); }
+    }
+
+    /** One phone connection, for the relay window. */
+    public static final class Connection {
+        public String name;      // the names its phone goes by here (from the owner's phone), or "" when not known
+        public long since;       // when it connected
+        public String from;      // its address, cut short
+        public int pingMinutes;
+        public boolean leftOver; // its phone connected again on another line; this one closes by itself
+        public boolean waiting;  // was handed a letter and hasn't answered yet
+    }
+
+    /** The phones on the relay now, longest connected first. */
+    public List<Connection> connections() {
+        List<Connection> out = new ArrayList<>();
+        synchronized (lock) {
+            for (Line l : lines) {
+                Connection c = new Connection();
+                java.util.TreeSet<String> who = new java.util.TreeSet<>();
+                for (String inbox : l.mine) { String n = names.get(inbox); if (n != null) who.add(n); }
+                c.name = String.join(", ", who);
+                c.since = l.openedAt;
+                c.from = masked(l.addr);
+                c.pingMinutes = (int) Math.max(1, l.pingMs / Math.max(1, pingMinuteMs));
+                c.leftOver = l.replaced;
+                c.waiting = l.awaitingSince > 0 && l.lastHeard < l.awaitingSince;
+                out.add(c);
+            }
+        }
+        out.sort((a, b) -> Long.compare(a.since, b.since));
+        return out;
+    }
+
+    /** Phone lines, not counting ones left over from an earlier connection of the same phone. */
+    public int phoneLines() {
+        int n = 0;
+        synchronized (lock) { for (Line l : lines) if (!l.replaced) n++; }
+        return n;
+    }
+
+    /** How many names the owner's phone has given. */
+    public int namesKnown() { synchronized (lock) { return names.size(); } }
     public static final String ADMIN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     public static final int ADMIN_CODE_LENGTH = 16; // 80 bits
     public static final byte ADMIN_OFF = 1, ADMIN_LOCKED = 2, ADMIN_WRONG = 3, ADMIN_CANT = 4, ADMIN_UNKNOWN = 5;
@@ -1428,6 +1533,17 @@ public final class PupRelay {
         else if (command[0] == 'p' || command[0] == 'o') { // 2.7: private on / open
             if (!setPrivate(command[0] == 'p')) { out.write(new byte[]{NO, ADMIN_CANT}); out.flush(); return; }
             json = statusJson(key, challenge);
+        } else if (command[0] == 'n') { // 2.9.10: names for the window's list, from the owner's phone
+            byte[] head = new byte[2];
+            new java.io.DataInputStream(in).readFully(head);
+            int len = (head[0] & 0xff) << 8 | (head[1] & 0xff);
+            if (len > MAX_NAMES_BYTES) return;
+            byte[] payload = new byte[len], mac = new byte[32];
+            new java.io.DataInputStream(in).readFully(payload);
+            new java.io.DataInputStream(in).readFully(mac);
+            if (!java.security.MessageDigest.isEqual(mac, hmac(key, ADMIN_NAMES_LABEL, challenge, payload))) { out.write(new byte[]{NO, ADMIN_WRONG}); out.flush(); return; }
+            takeNames(new String(payload, StandardCharsets.UTF_8));
+            json = statusJson(key, challenge);
         } else if (command[0] == 'r') {
             restart = restartAction;
             if (restart == null) { out.write(new byte[]{NO, ADMIN_CANT}); out.flush(); return; }
@@ -1438,7 +1554,8 @@ public final class PupRelay {
         out.write(body);
         out.write(hmac(key, ADMIN_OK_LABEL, challenge, command, body));
         out.flush();
-        log("remote control: " + (restart != null ? "restart" : command[0] == 'p' ? "private" : command[0] == 'o' ? "open" : "status") + " asked from " + masked(addr));
+        if (command[0] == 'n') vlog("remote control: names from " + masked(addr)); // comes by itself now and then: not worth a log line
+        else log("remote control: " + (restart != null ? "restart" : command[0] == 'p' ? "private" : command[0] == 'o' ? "open" : "status") + " asked from " + masked(addr));
         if (restart != null) {
             final Runnable r = restart;
             Thread t = new Thread(() -> { try { Thread.sleep(500); } catch (InterruptedException ignored) { } r.run(); }, "relay-restart");

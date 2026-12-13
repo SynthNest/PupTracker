@@ -226,6 +226,13 @@ really keep everyone else out, make the relay private (above) and only give the 
 - Each pair meets under a token made from its pairing key (an HMAC, which can't be turned back into the key). Someone
   who copied the token could at most take a phone's place at the relay for one meeting; the key check that follows
   fails, and nothing is synced.
+- Who's connected (relay 2.9.10): the PupRelay window has a **Who's connected** list (click it under the status line):
+  one row per phone, with how long it's been connected and its address cut short. The relay itself only knows inbox ids;
+  the names come from the owner's phone, the one with the remote-control code saved (app 2.20.6+). It tells the relay
+  which inboxes are its person's and their partners', with the names its app shows, signed with the code, so nobody
+  else can name anyone. They're kept in `names.txt` in the data folder (inbox id and name only; delete it to forget
+  them). A phone not paired with the owner's phone shows as "A phone without a name". The count in the status line no
+  longer includes connections a phone left behind when it connected again (they show in the list as "left over").
 - Letters (2.5): it sees which inboxes are connected and when letters come and go. An inbox is a hash only the two
   phones can work out, not a name or device id. A phone opens its inbox with a "claim" (an HMAC of its id with the
   pairing key); someone who saw only the inbox can't open it. Undelivered letters wait in `mailbox/` here, still sealed

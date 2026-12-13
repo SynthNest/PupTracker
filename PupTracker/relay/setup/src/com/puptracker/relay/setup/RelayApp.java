@@ -120,6 +120,9 @@ public final class RelayApp {
     JFrame frame;
     TrayIcon tray;
     JLabel status, fwState, routerState, address2, addressNote;
+    JLabel whoList;         // 2.9.10: who's connected, opened with whoToggle
+    JButton whoToggle;
+    volatile boolean whoOpen;
     JButton setupButton, fwButton, routerButton, manualButton, copyButton, checkButton;
     JPanel typedRow;
     JButton remove;
@@ -645,6 +648,25 @@ public final class RelayApp {
         status = new JLabel(" ");
         status.setFont(status.getFont().deriveFont(Font.BOLD));
         p.add(left(status));
+        whoToggle = new JButton("▸ Who's connected");
+        whoToggle.setBorderPainted(false);
+        whoToggle.setContentAreaFilled(false);
+        whoToggle.setFocusPainted(false);
+        whoToggle.setMargin(new Insets(2, 0, 2, 0));
+        whoToggle.setForeground(new Color(0x1565C0));
+        whoToggle.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+        whoToggle.addActionListener(e -> {
+            whoOpen = !whoOpen;
+            whoToggle.setText((whoOpen ? "▾" : "▸") + " Who's connected");
+            whoList.setVisible(whoOpen);
+            updateStatus();
+            frame.pack();
+        });
+        p.add(left(whoToggle));
+        whoList = new JLabel(" ");
+        whoList.setVisible(false);
+        whoList.setBorder(BorderFactory.createEmptyBorder(2, 16, 4, 0));
+        p.add(left(whoList));
         p.add(Box.createVerticalStrut(12));
 
         setupButton = new JButton("Set it up for me");
@@ -949,11 +971,50 @@ public final class RelayApp {
         if (!relayProblem.isEmpty()) say(status, BAD, "● Not running. " + relayProblem);
         else if (r == null) say(status, DIM, setupDone() ? "● Starting…" : "● Not set up yet");
         else {
-            int lines = r.lines(), kept = r.keptMessages();
+            int lines = r.phoneLines(), kept = r.keptMessages(); // 2.9.10: left-over connections of the same phone don't count
             say(status, OK, "● Running · " + (lines == 0 ? "no phones connected right now" : lines + (lines == 1 ? " phone" : " phones") + " connected")
                     + (kept > 0 ? " · " + kept + (kept == 1 ? " message" : " messages") + " waiting for a phone" : ""));
         }
         if (tray != null) tray.setToolTip(r != null ? "Pup Tracker relay: running" : "Pup Tracker relay: not running");
+        if (whoOpen && whoList != null) {
+            final String html = whoHtml(r);
+            ui(() -> whoList.setText(html));
+        }
+    }
+
+    /** The "Who's connected" list (2.9.10): one row per phone connection, named by the owner's phone when it can. */
+    public static String whoHtml(PupRelay r) {
+        StringBuilder b = new StringBuilder("<html><div style='width:420px'>");
+        if (r == null) return b.append("<span style='color:#666666'>The relay isn't running.</span></div></html>").toString();
+        java.util.List<PupRelay.Connection> cs = r.connections();
+        long now = System.currentTimeMillis();
+        if (cs.isEmpty()) b.append("<span style='color:#666666'>No phones are connected right now.</span><br>");
+        for (PupRelay.Connection c : cs) {
+            String name = c.name.isEmpty() ? "A phone without a name" : esc(c.name);
+            b.append(c.leftOver || c.waiting ? "<span style='color:#666666'>○ " : "<span style='color:#2E7D32'>● </span><span>")
+                    .append("<b>").append(name).append("</b>")
+                    .append(" · connected ").append(howLong(now - c.since)).append(" · from ").append(esc(c.from)).append("</span>");
+            if (c.leftOver) b.append("<br><span style='color:#666666'>&nbsp;&nbsp;&nbsp;left over from an earlier connection of the same phone; it closes by itself</span>");
+            else if (c.waiting) b.append("<br><span style='color:#B26A00'>&nbsp;&nbsp;&nbsp;not answering: its network may have dropped it (it's closed after 45 s)</span>");
+            b.append("<br>");
+        }
+        b.append("<span style='color:#666666'>").append(r.namesKnown() == 0
+                ? "Names show once the phone with this relay's remote-control code (saved in the app under <i>Run this relay yourself?</i>) "
+                    + "opens Pup Tracker 2.20.6 or newer."
+                : "Names come from the phone with the remote-control code, as its app shows them. A phone without a name isn't paired "
+                    + "with that phone (or hasn't connected since).").append("</span>");
+        return b.append("</div></html>").toString();
+    }
+
+    static String esc(String s) { return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"); }
+
+    static String howLong(long ms) {
+        long m = Math.max(0, ms / 60_000);
+        if (m < 1) return "just now";
+        if (m < 60) return "for " + m + " min";
+        long h = m / 60;
+        if (h < 24) return "for " + h + " h " + (m % 60) + " min";
+        return "for " + (h / 24) + " d " + (h % 24) + " h";
     }
 
     void showManual() {

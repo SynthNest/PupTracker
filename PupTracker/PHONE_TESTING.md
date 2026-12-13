@@ -410,6 +410,12 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
 - [ ] Tracker → 🚶 Walks lists them. With an older app on the other phone, a route task shows as a normal proof task
       there, and ticking it from the old app doesn't earn points on the owner's phone.
 
+## 4zzd. Who's connected in the relay window (2.20.6, relay 2.9.10)
+- [ ] Once PupRelay shows Relay 2.9.10, open the owner's app (the phone with the remote-control code saved) or tap
+      Check on it. In the PupRelay window click "▸ Who's connected": each partner's phone by the name the app shows,
+      yours as "Name (you)", with how long it's connected. The count above matches the phones you expect.
+- [ ] A partner switches Wi-Fi ↔ mobile data: their old connection shows a moment as "left over" (grey), then goes.
+
 ## 4zzc. Syncing on mobile data (2.20.4, relay 2.9.8)
 - [ ] Partner on mobile data (not Wi-Fi), app open: make a change on either phone. It says "Sent to …'s phone ✓"
       (sometimes after up to ~20 s while a dropped connection is replaced), not "Couldn't reach your partner…".

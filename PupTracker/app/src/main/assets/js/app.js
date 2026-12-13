@@ -215,6 +215,21 @@
     pushWidgets();
   }
 
+  /**
+   * Names for the relay computer's "who's connected" list (2.20.6): this person's and their partners' names, as shown
+   * in the app. The phone passes them on only to a relay it has the remote-control code for.
+   */
+  let relayNamesSent = "";
+  function pushRelayNames() {
+    if (!native) return;
+    const peers = {};
+    allRels().forEach((st) => { if (st.partner && st.partner.deviceId) peers[st.partner.deviceId] = partnerNameOf(st); });
+    const j = JSON.stringify({ me: (state.profile && state.profile.name) || "", peers });
+    if (j === relayNamesSent) return;
+    relayNamesSent = j;
+    callNative("setRelayNames", j);
+  }
+
   const dirty = new Set(); // partners with changes to send
   const syncFailed = new Set(), retriedAt = new Map(); // partners whose last sync failed, and when it was tried again
   /** Persist, refresh reminders and (if paired) queue a background sync. */
@@ -228,6 +243,7 @@
     pushReminders();
     pushSnapshot();
     tellLocationShares();
+    pushRelayNames();
     if (dirty.size) queueAutoSync();
   }
 
@@ -6558,7 +6574,7 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
         checkClock();
         gpsLive = locState().status === "live";
         takeInbox(); setTimeout(takeShared, 300); setTimeout(() => checkWalkRunning(true), 500);
-        applyPendingActions(); applyWidgetActions(); takeOpenRequest(); checkMissed(); pushReminders(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync(true); fetchProofMedia(false);
+        applyPendingActions(); applyWidgetActions(); takeOpenRequest(); checkMissed(); pushReminders(); pushRelayNames(); renderNotifStatus(); refreshSyncStatus(); renderAll(); queueAutoSync(true); fetchProofMedia(false);
         resumeUpdates(); setTimeout(autoCheckUpdates, 3000);
         break;
       case "notificationPermission":

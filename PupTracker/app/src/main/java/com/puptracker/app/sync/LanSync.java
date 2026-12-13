@@ -2370,6 +2370,72 @@ public final class LanSync {
 
     public void relayAdminForget() { prefs().edit().remove("adminRelay").remove("adminKey").apply(); }
 
+    // ----------------------------------------------------------------- names for the relay window (2.20.6)
+    //
+    // The relay computer's window lists who's connected. The relay only knows random inbox ids; this phone, when it has
+    // the relay's remote-control code, tells it which are this person's and their partners' (signed with the code, so
+    // nobody else can name anyone there). Partners' own other partners stay nameless.
+
+    private volatile String relayMe = "";
+    private volatile Map<String, String> relayPeerNames = new HashMap<>();
+    private String namesSent = "";
+    private long namesSentAt;
+    private static final long NAMES_AGAIN_MS = 6 * 3_600_000L;
+
+    /** From the page: {"me": name, "peers": {deviceId: name}}. */
+    public void setRelayNames(String json) {
+        try {
+            JSONObject o = new JSONObject(json);
+            JSONObject ps = o.optJSONObject("peers");
+            Map<String, String> m = new HashMap<>();
+            if (ps != null) for (java.util.Iterator<String> it = ps.keys(); it.hasNext() && m.size() < 32; ) { String id = it.next(); m.put(id, ps.optString(id, "")); }
+            relayMe = o.optString("me", "");
+            relayPeerNames = m;
+        } catch (JSONException e) { return; }
+        sendRelayNames();
+    }
+
+    /** "inbox<TAB>name" lines for the relay, or "" when there's nothing to name. */
+    String relayNamesPayload() {
+        Map<String, String> names = relayPeerNames;
+        java.util.TreeMap<String, String> rows = new java.util.TreeMap<>();
+        String me = relayMe.trim();
+        for (Map.Entry<String, String> e : theirInboxes.entrySet()) {
+            String n = names.get(e.getValue());
+            if (n != null && !n.trim().isEmpty()) rows.put(e.getKey(), n.trim());
+        }
+        if (!me.isEmpty()) for (String inbox : myInboxes.keySet()) rows.put(inbox, me + " (you)");
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String, String> e : rows.entrySet()) b.append(e.getKey()).append('\t').append(e.getValue().replaceAll("[\\t\\n\\r]", " ")).append('\n');
+        return b.toString();
+    }
+
+    /** Tell the relay (the one this phone has the code for) the names, when they changed or now and then. */
+    private void sendRelayNames() {
+        final String relay = relayAdminRelay();
+        if (relay.isEmpty()) return;
+        final String payload = relayNamesPayload();
+        if (payload.isEmpty()) return;
+        final long now = System.currentTimeMillis();
+        synchronized (this) {
+            if (payload.equals(namesSent) && now - namesSentAt < NAMES_AGAIN_MS) return;
+            namesSent = payload;
+            namesSentAt = now; // also after a refusal: an older relay (or a changed code) isn't asked again for hours
+        }
+        final byte[] key = unwrap(prefs().getString("adminKey", null));
+        if (key == null) return;
+        try {
+            handlers.execute(() -> {
+                for (InetSocketAddress t : relayTargets(Collections.singletonList(relay))) {
+                    try { RelayAdmin.ask(t, key, RelayAdmin.NAMES, payload.getBytes(java.nio.charset.StandardCharsets.UTF_8), 8000); return; }
+                    catch (RelayAdmin.Refused e) { return; }
+                    catch (IOException e) { /* the next address */ }
+                }
+                synchronized (LanSync.this) { namesSentAt = 0; } // not reached: try again at the next chance
+            });
+        } catch (RuntimeException ignored) { }
+    }
+
     /**
      * Saves the remote-control code for a relay (one of this phone's, "" = the first), after checking it with the relay.
      * Reports "relayAdmin" { ok, command: "save", relay, status | error }.
@@ -2389,6 +2455,8 @@ public final class LanSync {
             if (wrapped == null) { emit("relayAdmin", "ok", "false", "command", "save", "relay", relay, "error", "Couldn't keep the code safely on this phone."); return; }
             prefs().edit().putString("adminRelay", relay).putString("adminKey", wrapped).apply();
             emit("relayAdmin", "ok", "true", "command", "save", "relay", relay, "status", got[0]);
+            synchronized (LanSync.this) { namesSent = ""; }
+            sendRelayNames(); // the relay window can name who's connected now (2.20.6)
         });
     }
 
@@ -2406,7 +2474,10 @@ public final class LanSync {
         handlers.execute(() -> {
             String[] got = askRelay(relay, key, c);
             if (got[0] == null) emit("relayAdmin", "ok", "false", "command", name, "relay", relay, "error", got[1]);
-            else emit("relayAdmin", "ok", "true", "command", name, "relay", relay, "status", got[0]);
+            else {
+                emit("relayAdmin", "ok", "true", "command", name, "relay", relay, "status", got[0]);
+                if (c == RelayAdmin.STATUS) { synchronized (LanSync.this) { namesSent = ""; } sendRelayNames(); } // "Check on it" also refreshes the names
+            }
         });
     }
 
@@ -2789,6 +2860,7 @@ public final class LanSync {
         myInboxes = mine;
         theirInboxes = theirs;
         lineRelays = covering;
+        sendRelayNames();
         for (java.util.Iterator<Map.Entry<String, RelayLine>> it = lines.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<String, RelayLine> e = it.next();
             if (!want.containsKey(e.getKey())) { e.getValue().close(); lineSigs.remove(e.getKey()); it.remove(); }
@@ -3149,6 +3221,7 @@ public final class LanSync {
         @Override public void onState(RelayLine line, boolean connected, String problem) {
             emit("lineChanged", "relay", line.name, "ok", connected ? "true" : "false", "problem", problem);
             if (connected) note(LineDiary.Kind.CONNECTS);
+            if (connected && line.name.equals(relayAdminRelay())) sendRelayNames();
             if (connected) {
                 try { letterWork.execute(LanSync.this::sendAllWaiting); } catch (RuntimeException ignored) { }
             }
