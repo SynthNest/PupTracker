@@ -427,6 +427,11 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zzk. No more "late" for something that isn't there (2.23.3, only the phone that shows it needs it)
+- [ ] The number on Tasks and "⏰ 1 late" by a partner's name are gone when nothing late is listed on the Tasks page.
+- [ ] A routine step left undone today still says late until the day is over; a late one-off task stays late until it's done.
+- [ ] The morning after a routine day with an undone step: yesterday's routine reminder isn't in the notification shade.
+
 ## 4zzj. Walking with the phone in a pocket (2.23.2, only the walker's phone needs it)
 - [ ] First recording or walk after the update: "Phone in your pocket?" once. Open settings opens Pup Tracker's page (Battery ->
       Unrestricted). With Unrestricted chosen it isn't asked.

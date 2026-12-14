@@ -3521,3 +3521,21 @@ the app (kept, and warned about again). Each warning, its settings page, Not now
 5 spoken directions Android ducked it at once and undid it after the voice; stopping mid-sentence too. Walk tasks' Start button in
 the browser preview. The release build: warning, start, wake lock.
 **Not verified:** a Samsung phone (its own battery lists can't be read by apps), hearing it, real music apps, Android 8 and older.
+
+## 106. v2.23.3: "late" for a step nobody can see (2026-12-14)
+**Reported by the owner:** the app said something from their owner was waiting, but Tasks had nothing new. They suspected a
+yellow check-in; their backup showed the real cause.
+
+**Cause:** a routine step asked to be paused just before its deadline, answered the next day. Waiting for the answer it was excused,
+so it was neither done nor missed. The checklist only shows today's steps and Missed only missed ones, so it was nowhere, while
+`attention` counted every undone step with a past deadline as late, for good. The same happened to a step excused by a yellow, red
+or pause, and to any undone step without a missed-tasks agreement.
+
+**Fix (core.js):** `stepOnBoard` = the same rule as the checklist (its day is today and the routine runs today); `attention` counts a
+routine step as late only then. `activeNoticeIds` no longer keeps reminders of past routine days in the shade. One-off tasks are
+unchanged: they stay on the list, so they stay late. No stored data, points or sync changed; a partner's version doesn't matter.
+
+**Verified:** Node 175 (1 new, fails on 2.23.2), JVM 203, lint 0 errors / 24 warnings. The owner's backup: 1 hidden late before, 0 after.
+Browser preview, 2.23.2 next to 2.23.3 with the same leftovers: 4 late against 2, both of which are listed. Emulator API 33 (debug
+build): update in place, yesterday's routine reminder leaves the shade, every late item counted is on the page.
+**Not verified:** a Samsung phone.

@@ -4005,3 +4005,47 @@ test("2.23.2: before a walk, what would stop it is always said, what might only 
   for (const odd of [null, undefined, "x", [], {}]) assert.deepEqual(kinds(odd, null), [], "an app part that can't say: no question");
   assert.deepEqual(C.walkPowerWarnings({ battery: "restricted" }, "junk"), [{ kind: "restricted", sure: true }]);
 });
+
+test("2.23.3: a routine step of a day that's over never counts as late when nothing on the Tasks page shows it", () => {
+  const late = (st, me, time) => C.attention(st, me, at(time)).filter((x) => x.kind === "late").map((x) => x.id);
+  const notice = (st, time) => C.activeNoticeIds(st, at(time)).filter((id) => /^rt-.*20260301/.test(id)).length;
+  const start = () => {
+    const { owner, pup } = missedSetup();
+    const r = C.saveRoutine(owner, null, ROUTINE({ by: "20:00", steps: [{ title: "Make the bed", points: 5 }] }), O("2026-03-01T10:05")).routine;
+    syncBoth(owner, pup, at("2026-03-01T10:06"));
+    return { owner, pup, r, bed: stepsOn(pup, "2026-03-01")[0] };
+  };
+  // As it happened: asked to pause it in time, answered the next day, so the step was excused and its day was over.
+  const a = start();
+  const q = askP(a.pup, { taskId: a.bed.id, until: "2026-03-02" }, "2026-03-01T19:59").request;
+  syncBoth(a.owner, a.pup, at("2026-03-01T20:00"));
+  assert.deepEqual(late(a.pup, "d-b", "2026-03-01T21:00"), [a.bed.id], "still on today's checklist: late");
+  assert.equal(notice(a.pup, "2026-03-01T21:00"), 1);
+  assert.ok(C.answerRequest(a.owner, q.id, true, {}, O("2026-03-02T08:45")).ok);
+  syncBoth(a.owner, a.pup, at("2026-03-02T08:46"));
+  C.processMissed(a.pup, P("2026-03-02T08:47"));
+  assert.ok(a.pup.tasks.some((t) => t.id === a.bed.id && !t.deleted) && !C.foldLedger(a.pup.ledger).failed.has(a.bed.id), "excused, not missed");
+  assert.deepEqual(late(a.pup, "d-b", "2026-03-02T09:00"), []);
+  assert.equal(notice(a.pup, "2026-03-02T09:00"), 0, "its reminder may go too");
+  // Excused by a yellow (then green again).
+  const b = start();
+  C.addCheckin(b.pup, { color: "yellow" }, P("2026-03-01T19:00"));
+  C.addCheckin(b.pup, { color: "green" }, P("2026-03-01T20:30"));
+  C.processMissed(b.pup, P("2026-03-01T20:31"));
+  assert.ok(b.pup.ledger.some((e) => e.id === "l-exc-" + b.bed.id));
+  assert.deepEqual(late(b.pup, "d-b", "2026-03-02T09:00"), []);
+  // Today's own step does count once it's late, and its reminder stays from the day before.
+  const today = C.activeNoticeIds(b.pup, at("2026-03-02T09:00"));
+  C.syncRoutineTasks(b.pup, P("2026-03-02T09:00"));
+  const next = stepsOn(b.pup, "2026-03-02")[0];
+  assert.deepEqual(late(b.pup, "d-b", "2026-03-02T20:05"), [next.id]);
+  assert.ok(C.activeNoticeIds(b.pup, at("2026-03-01T22:00")).some((id) => id.includes("20260302")) && today.some((id) => id.includes("20260302")));
+  // No missed-tasks agreement: nothing ever marks it missed, and it still doesn't haunt the count.
+  const s = emptyState(at("2026-03-01T05:00"));
+  C.saveRoutine(s, null, ROUTINE(), ctx("2026-03-01T06:00"));
+  assert.equal(late(s, s.deviceId, "2026-03-01T10:00").length, 2);
+  assert.equal(late(s, s.deviceId, "2026-03-02T08:00").length, 0);
+  // A one-off task stays on the list, so it stays late.
+  const one = addT(s, { title: "Fetch", due: "2026-03-01T20:00" }, "2026-03-01T06:01");
+  assert.deepEqual(late(s, s.deviceId, "2026-03-03T08:00"), [one.id]);
+});

@@ -2151,6 +2151,14 @@
       return { routine: r, today, later, startsOn, steps, paused, pausedAll, done: steps.filter((t) => folded.done.has(t.id)).length, streak: routineStreak(state, r, now), folded };
     }).sort((a, b) => a.routine.by.localeCompare(b.routine.by) || a.routine.createdAt - b.routine.createdAt);
   }
+  /**
+   * Is this routine step on today's checklist? A step of another day isn't shown anywhere unless it was missed, so it
+   * must not count as late either (2.23.3: one excused by a yellow, a pause or a waiting request did, for good).
+   */
+  function stepOnBoard(state, t, now) {
+    const key = dateKey(new Date(now)), r = (state.routines || []).find((x) => x.id === t.routineId);
+    return !!r && String(t.due).startsWith(key) && routineScheduled(r, key);
+  }
   /** The step id a routine task was made from (the last part of its id). */
   function t2s(t) { return String(t.id).slice(String(t.id).lastIndexOf("-") + 1); }
 
@@ -2538,14 +2546,15 @@
 
   /**
    * Notification ids that should stay on screen (and keep their snoozes): open tasks, a routine's day with steps
-   * still to do, letters to this person not opened yet, and the agreement review while it's due.
+   * still to do (today's or a coming one, 2.23.3), letters to this person not opened yet, and the agreement review
+   * while it's due.
    */
   function activeNoticeIds(state, now) {
     const { open, folded } = visibleTasks(state);
     const ids = open.map((t) => t.id);
-    const groups = new Set();
+    const groups = new Set(), today = dateKey(new Date(now));
     for (const t of state.tasks) {
-      if (t.deleted || !t.routineId || folded.done.has(t.id) || folded.failed.has(t.id)) continue;
+      if (t.deleted || !t.routineId || folded.done.has(t.id) || folded.failed.has(t.id) || String(t.due).slice(0, 10) < today) continue;
       groups.add(routineNoticeId(t));
     }
     ids.push(...groups);
@@ -2692,7 +2701,7 @@
     for (const x of yb.decide.concat(yb.review)) add("yellow", x.task.id, x.checkin.at);
     const late = state.tasks.filter((t) => !t.deleted && !folded.done.has(t.id) && !folded.failed.has(t.id)
       && taskSide(state, t, me) !== "theirs" && toMillis(t.due) < now && !pendingSubmission(state, t.id));
-    for (const t of late) if (!setOutLate(state, t)) add("late", t.id, toMillis(t.due));
+    for (const t of late) if (!setOutLate(state, t) && (!t.routineId || stepOnBoard(state, t, now))) add("late", t.id, toMillis(t.due));
     return out;
   }
 

@@ -102,6 +102,8 @@ server and no third-party service**.
   ("first one Tomorrow 9:00 PM"). A one-off task given a time that's already over can still be done, but it isn't
   counted as late and is never missed under a "Missed tasks" agreement, nor is one whose deadline was moved into the past.
 - **Points ledger:** points come from an append-only ledger, each entry belonging to one person, of completions, reopens, redemptions and adjustments. A double tap or two partners completing the same task can't award points twice.
+- **Late means it's on the page (2.23.3):** a routine step only counts as late on its own day. One that was excused (a pause,
+  a check-in, a request still waiting) leaves the count and the notification shade with the checklist when the day is over.
 - **Wrong phone clocks can't undo a change (2.14.2):** every change is stamped later than the version it replaces,
   so the newest change wins on both phones even if one phone's clock is slow or was set ahead. This covers editing or
   removing tasks and rewards, your name/role/pause, and ticking a task again after undoing it. (Most other things
