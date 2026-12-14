@@ -1488,7 +1488,33 @@
 
   function relOfTask(taskId) { return relWhere((st) => st.tasks.some((x) => x.id === taskId && !x.deleted)); }
 
-  function startWalkNative(cfg, then) {
+  const WALK_POWER = {
+    restricted: ["Battery limits will stop this", "Pup Tracker's battery setting is “Restricted”, so Android stops it soon after you leave the app or switch the screen off. Tap Open settings, then Battery, and choose “Unrestricted”.", "openBatterySettings"],
+    "saver-gps": ["Power saving stops the GPS", "Power saving is on, and on this phone it stops or slows the GPS while the screen is off. Switch it off for the walk, or keep the screen on.", "openPowerSaving"],
+    saver: ["Power saving is on", "Some phones stop the GPS while the screen is off when power saving is on, and parts of the walk would be missing. It's best to switch it off for the walk.", "openPowerSaving"],
+    optimized: ["Phone in your pocket?", "Pup Tracker keeps going with the screen off and while you listen to music. Some phones (Samsung especially) still stop apps to save battery. To be safe, tap Open settings, then Battery, and choose “Unrestricted”. You're only asked this once.", "openBatterySettings"]
+  };
+  const walkPowerTold = () => { try { const x = JSON.parse(localStorage.getItem("pup_walk_power") || "[]"); return Array.isArray(x) ? x : []; } catch (e) { return []; } };
+  /** Before it starts (2.23.2): what on this phone could stop the GPS in a pocket. False: not now (they went to the settings). */
+  async function walkPowerOk() {
+    for (const w of C.walkPowerWarnings(nativeJson("walkPower"), walkPowerTold())) {
+      const [title, text, open] = WALK_POWER[w.kind];
+      const go = await ask(title, text, w.sure ? "Start anyway" : "Start", { extraLabel: "Open settings", cancelLabel: "Not now" });
+      if (go && !w.sure) localStorage.setItem("pup_walk_power", JSON.stringify([...walkPowerTold(), w.kind]));
+      if (go === "extra") { callNative(open); return false; }
+      if (!go) return false;
+    }
+    return true;
+  }
+
+  async function startWalkNative(cfg, then) {
+    // Location permission and GPS first (walkStart says so); then the battery, right before it really starts.
+    const st = nativeJson("walkState") || {};
+    if (st.permission && st.gps && !st.running) {
+      if (!await walkPowerOk()) return;
+      // A pause may have come in, or the walk been closed, while the question was open.
+      if (cfg.mode === "walk" && (!walkUi || walkUi.taskId !== cfg.taskId || !$("#walk-dialog").open || dialogRel("#walk-dialog").settings.paused)) return;
+    }
     const r = callNative("walkStart", JSON.stringify(cfg));
     if (r === "ok") { then(); return; }
     if (r === "permission") {
@@ -1722,6 +1748,7 @@
       return;
     }
     if (u.phase === "ended" || u.phase === "record-ended") {
+      if (u.ended !== "time") localStorage.removeItem("pup_walk_power"); // the phone stopped it: say it about the battery again next time
       const why = u.ended === "time" ? "It ran for 4 hours, so it stopped." : "It was stopped by the phone (or location was switched off).";
       $("#walk-map").innerHTML = u.phase === "ended" ? routeSvg(route, { a: a || undefined }) : routeSvg(null, { raw: C.cleanFixes(u.fixes) });
       stats.innerHTML = "";

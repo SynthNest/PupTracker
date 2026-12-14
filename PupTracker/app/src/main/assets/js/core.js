@@ -1230,6 +1230,23 @@
     stepStretch: 250,
     maxStride: 3
   };
+  /**
+   * What to warn about before a walk or recording starts (2.23.2), worst first: [{ kind, sure }…]. power comes from the
+   * phone (WalkService.power); told = the kinds already shown. What will stop it for sure is said every time; what only
+   * might ("optimized" is the normal setting, and most phones keep GPS on while saving power) once.
+   */
+  function walkPowerWarnings(power, told) {
+    if (!isObj(power)) return [];
+    const seen = Array.isArray(told) ? told : [], out = [];
+    if (power.battery === "restricted") out.push({ kind: "restricted", sure: true });
+    if (power.saver === true) {
+      if (power.saverGps === true) out.push({ kind: "saver-gps", sure: true });
+      else if (!seen.includes("saver")) out.push({ kind: "saver", sure: false });
+    }
+    if (power.battery === "optimized" && !seen.includes("optimized")) out.push({ kind: "optimized", sure: false });
+    return out;
+  }
+
   /** Step goals (2.20.0): the range a task may ask for. */
   const STEPS = { min: 100, max: 100000 };
 
@@ -5583,7 +5600,7 @@
     COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,
     canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel, pendingTaskRequest, openCopyOf, TASK_CHANGES, pauseTask, pauseRoutineStep, TASK_PAUSE_MAX_DAYS,
     pauseRoutine, delayTask, delayRoutine, delayedDue, durationLabel, pendingRoutineRequest, askHold, MISSED_SHOW_MS, ASK_GRACE_MS,
-    ROUTE_CORRIDORS, WALK, makeRoute, normalizeRoute, parseGpx, analyzeWalk, cleanFixes, trackLength, walkCounts, saveWalk, walkById, geoDist, projector, simplifyPath, fitPath, compass, toE5, cleanSavedRoutes, routeRequestText, STEPS, normalizeStepGoal, saveStepCount, walkSteps,
+    ROUTE_CORRIDORS, WALK, makeRoute, normalizeRoute, parseGpx, analyzeWalk, walkPowerWarnings, cleanFixes, trackLength, walkCounts, saveWalk, walkById, geoDist, projector, simplifyPath, fitPath, compass, toE5, cleanSavedRoutes, routeRequestText, STEPS, normalizeStepGoal, saveStepCount, walkSteps,
     routeLine, lineAt, lineBearing, routeTurns, turnWords, nextTurn, viewSpot, walkCourse, walkHeading, signDist, wrapDeg,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
     defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, seriesOpensAt, routineStartFrom, alignToRepeat, dueSetAt, setOutLate,

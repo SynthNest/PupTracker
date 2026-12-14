@@ -72,6 +72,9 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
     `viewSpot` decide; `Heading` = compass (no permission, switches itself off 3 s after the page stops asking; debug builds
     read degrees from `files/test-heading`); `RouteGuide.Turns` speaks the bends from the service. Browser preview with a
     pretend walk: `tools/ui-preview` (`window.__walk`); emulator: `F:\Tools\tmp\walk3d.py`.
+  - Pocket walks (2.23.2): `WalkService` holds a partial wake lock (`PupTracker:walk`) while it runs; `walkPower()` +
+    core.js `walkPowerWarnings` decide what to warn about before a start (`pup_walk_power` = told once); `Speaker` takes
+    may-duck audio focus for spoken directions only. Emulator: `cmd appops set <pkg> RUN_ANY_IN_BACKGROUND deny` = "Restricted".
   - GPX list (2.23): `GpxFiles` finds .gpx files (needs MANAGE_EXTERNAL_STORAGE, API < 30 READ_EXTERNAL_STORAGE); the page gets
     ids, never paths (`readGpxFile`). Keep it read-only and .gpx-only: that's what the person is told.
   - Welcome tour (2.23.1): `TOUR` in app.js, one entry per step (`tab`, `el` = what lights up). A new page or big feature
@@ -97,7 +100,7 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect (2.23.1): Node 173+ pass, JVM 203+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+Expect (2.23.2): Node 174+ pass, JVM 203+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
 `app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
 `RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
 stopped before believing a failure. Never claim a test passed without running it.

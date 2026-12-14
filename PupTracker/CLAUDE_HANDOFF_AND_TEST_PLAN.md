@@ -3499,3 +3499,25 @@ Existing users aren't shown the tour again by themselves.
 **Verified:** Node 173, JVM 203, lint 0 errors / 24 warnings. Browser preview: 0, 1 and 3 partners, 320x568 and 360x780. Emulator API 33: all
 steps on a paired phone, real taps, Back, taps on the page behind do nothing, a true first start through to pairing and Android's
 notification question, text at 130%. **Not verified:** a Samsung phone; light backgrounds.
+
+## 105. v2.23.2: walking with the phone in a pocket (2026-12-13)
+**Asked for:** could anything stop a recording with the screen off and music on? Of what was found, the owner chose: keep the phone
+awake and warn about battery limits, and lower the music for spoken directions. App sounds stay on media volume (moving them to
+notification volume was offered; "just 2 and 3 for now"; it would also silence the clicker on a muted phone).
+
+**Design:**
+- `WalkService.stayAwake`: partial wake lock, released in `quiet()` (every way a walk ends), 4 h 2 min at most.
+- `WalkService.power` -> `walkPower()`: battery restricted / optimized / free, power saving on, and whether it stops GPS with the
+  screen off (Android 9+ says so). `walkPowerWarnings` (core.js, tested): what stops it for sure is said every time, what only might
+  ("optimized" is the normal setting) once; told again after the phone stopped a walk. Asked in `startWalkNative` after location
+  permission and GPS are fine, so tasks, recordings and My routes all get it; a pause or a closed dialog meanwhile = no start.
+- `Speaker`: audio focus GAIN_TRANSIENT_MAY_DUCK, navigation speech only. Given back when the newest text ends, on stop, on error,
+  and after 20 s in case the speech engine never answers.
+- Nothing synced changed; partners on older versions aren't affected.
+
+**Verified:** Node 174 (1 new), JVM 203, lint 0 errors / 24 warnings. Emulator API 33: recording with the screen off, unplugged and in
+forced deep Doze: 58 fixes, longest gap 2.0 s, lock released at the end. "Restricted" really ends it about a minute after leaving
+the app (kept, and warned about again). Each warning, its settings page, Not now, Start anyway. Another app playing music: for all
+5 spoken directions Android ducked it at once and undid it after the voice; stopping mid-sentence too. Walk tasks' Start button in
+the browser preview. The release build: warning, start, wake lock.
+**Not verified:** a Samsung phone (its own battery lists can't be read by apps), hearing it, real music apps, Android 8 and older.

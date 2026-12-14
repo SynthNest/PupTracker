@@ -427,6 +427,14 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zzj. Walking with the phone in a pocket (2.23.2, only the walker's phone needs it)
+- [ ] First recording or walk after the update: "Phone in your pocket?" once. Open settings opens Pup Tracker's page (Battery ->
+      Unrestricted). With Unrestricted chosen it isn't asked.
+- [ ] Power saving on: the app says so before starting.
+- [ ] Music on, screen off, phone in a pocket for 20+ minutes: the route has no straight jumps, nothing was stopped.
+- [ ] A walk with spoken directions on and music playing: the music gets softer for each direction and comes back after it
+      (a podcast may pause instead).
+
 ## 4zzi. The tour shows every page (2.23.1)
 - [ ] Settings → 🐾 Show the tour: the ring sits evenly round each button at the bottom, also Tasks (left) and More (right).
 - [ ] Each step opens its page and lights up what it talks about; Next stays in the same place. Phone's Back = one step back.

@@ -1,6 +1,7 @@
 package com.puptracker.app;
 
 import android.Manifest;
+import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -17,6 +18,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.util.Log;
@@ -61,6 +63,7 @@ public class WalkService extends Service {
     private boolean gpsOff;
     private StepCounter steps;          // 2.20.0: steps since the walk began go with each fix
     private long stepBase = -1;
+    private PowerManager.WakeLock awake; // 2.23.2: the phone stays awake (screen off) while the walk runs
     private Speaker voice;              // 2.20.0: spoken directions, when the walker switched them on
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -83,6 +86,30 @@ public class WalkService extends Service {
     static boolean gpsOn(Context c) {
         LocationManager m = (LocationManager) c.getSystemService(Context.LOCATION_SERVICE);
         try { return m != null && m.isProviderEnabled(LocationManager.GPS_PROVIDER); } catch (RuntimeException e) { return false; }
+    }
+
+    /**
+     * What could stop GPS with the phone in a pocket (2.23.2): { battery: "restricted" (Android stops us in the background),
+     * "optimized" (the normal setting) or "free", saver: power saving is on, saverGps: …and it stops GPS with the screen
+     * off }. core.js (walkPowerWarnings) decides what to say about it.
+     */
+    @android.annotation.SuppressLint("InlinedApi") // the modes are only compared with what Android 9+ answers
+    static String power(Context c) {
+        JSONObject o = new JSONObject();
+        try {
+            PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+            ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+            boolean restricted = Build.VERSION.SDK_INT >= 28 && am != null && am.isBackgroundRestricted();
+            boolean free = pm != null && pm.isIgnoringBatteryOptimizations(c.getPackageName());
+            o.put("battery", restricted ? "restricted" : free ? "free" : "optimized");
+            boolean saver = pm != null && pm.isPowerSaveMode();
+            int mode = saver && Build.VERSION.SDK_INT >= 28 ? pm.getLocationPowerSaveMode() : PowerManager.LOCATION_MODE_NO_CHANGE;
+            o.put("saver", saver);
+            o.put("saverGps", mode == PowerManager.LOCATION_MODE_GPS_DISABLED_WHEN_SCREEN_OFF
+                    || mode == PowerManager.LOCATION_MODE_ALL_DISABLED_WHEN_SCREEN_OFF
+                    || mode == PowerManager.LOCATION_MODE_THROTTLE_REQUESTS_WHEN_SCREEN_OFF);
+        } catch (JSONException | RuntimeException e) { Log.w(TAG, "power state unknown"); }
+        return o.toString();
     }
 
     /**
@@ -235,9 +262,21 @@ public class WalkService extends Service {
         count = countLines(fixesFile(this));
         if ("ok".equals(StepCounter.get(this).status())) { steps = StepCounter.get(this); steps.listen(); }
         if (watch != null && config.optBoolean("voice")) voice = new Speaker(this, true);
+        stayAwake();
         listen();
         handler.postDelayed(tick, 60_000);
         return START_NOT_STICKY; // never restarted by Android in the background: the app offers to go on or finish
+    }
+
+    /** Keep the processor running with the screen off, so every position is saved. Let go in quiet(), or by itself. */
+    private void stayAwake() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm == null) return;
+            awake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PupTracker:walk");
+            awake.setReferenceCounted(false);
+            awake.acquire(MAX_MS + 120_000);
+        } catch (RuntimeException e) { Log.w(TAG, "can't keep the phone awake"); }
     }
 
     private void listen() {
@@ -341,6 +380,7 @@ public class WalkService extends Service {
 
     private void quiet() {
         lastSpot = null;
+        if (awake != null) { try { if (awake.isHeld()) awake.release(); } catch (RuntimeException ignored) { } awake = null; }
         if (steps != null) { steps.stop(); steps = null; }
         if (voice != null) { voice.shutdown(); voice = null; }
     }

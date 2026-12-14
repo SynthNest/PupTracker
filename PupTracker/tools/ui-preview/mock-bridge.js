@@ -16,7 +16,8 @@
   const log = (name) => function () { calls.push([name].concat(Array.from(arguments))); return undefined; };
   /**
    * A pretend walk (2.22.0): walkStart walks the route by itself. window.__walk = { path: [[x, y] m…] or null (the route),
-   * speed m/s, noise m, compass: degrees added to the real direction, or null for a phone without one, acc: 0-3 }.
+   * speed m/s, noise m, compass: degrees added to the real direction, or null for a phone without one, acc: 0-3,
+   * power: what walkPower answers (2.23.2) }.
    */
   function walkBridge() {
     const W = window.__walk = { path: null, speed: 4, noise: 2, compass: 0, acc: 3, hold: null };
@@ -38,7 +39,8 @@
     return {
       stepStatus: () => "ok", keepScreenOn: log("keepScreenOn"), walkStop: () => { clearInterval(timer); if (cfg) cfg.running = false; }, walkClear: () => { cfg = null; fixes = []; },
       walkStart: (json) => { cfg = { ...JSON.parse(json), running: true, startedAt: Date.now() }; calls.push(["walkStart", json]); fixes = []; gone = W.from || 0; clearInterval(timer); step(); timer = setInterval(step, 2000); return "ok"; },
-      walkState: () => JSON.stringify(cfg ? { ...cfg, route: undefined, count: fixes.length } : {}),
+      walkState: () => JSON.stringify({ ...(cfg ? { ...cfg, route: undefined, count: fixes.length } : {}), gps: true, permission: true }),
+      walkPower: () => JSON.stringify(W.power || { battery: "free", saver: false, saverGps: false }), openBatterySettings: log("openBatterySettings"), openPowerSaving: log("openPowerSaving"),
       walkFixes: (n) => JSON.stringify(fixes.slice(n)),
       heading: () => JSON.stringify(W.compass === null ? { none: true } : { deg: W.hold === null ? (dir + W.compass + 360) % 360 : W.hold, acc: W.acc }),
       openGpx: log("openGpx"),

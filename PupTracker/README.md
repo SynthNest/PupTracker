@@ -229,6 +229,10 @@ server and no third-party service**.
   - A routine can be set to rest for a while (the streak waits), changed (today's untouched steps follow), or removed (points already earned stay).
   - **Made after its time (2.13.3):** a routine made (or changed) after that day's time starts the next time it's on, so
     nothing shows up late. Changing the time to one that's already over moves today's steps no earlier.
+- **Phone in your pocket (2.23.2):** walks and recordings go on with the screen off and while music plays; the phone's
+  processor is kept awake for them, and only for them. Before one starts, the app says when something on the phone would stop
+  it: battery set to "Restricted", or power saving that switches GPS off with the screen (every time), and once that a phone
+  may stop apps to save battery. **Open settings** goes to the right page. Spoken directions turn the music down while they talk.
 - **Walking routes (2.19):** a task can be a walk along a set route, checked by GPS on the walker's phone.
   - Whoever sets tasks adds the route in the task form: **Record by walking it** (the phone follows the GPS, also with
     the screen off, and makes the route from it) or **Import GPX** (from any walking or hiking app; a GPX file can also

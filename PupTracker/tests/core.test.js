@@ -3991,3 +3991,17 @@ test("walking view: turns with the compass at once, and walking straight correct
   near(m.out, 200, 2);
   assert.equal(C.walkHeading({}, { compass: null, course: null, dt: 0.05 }).out, undefined);
 });
+
+test("2.23.2: before a walk, what would stop it is always said, what might only once", () => {
+  const kinds = (p, told) => C.walkPowerWarnings(p, told).map((w) => w.kind);
+  assert.deepEqual(kinds({ battery: "free", saver: false, saverGps: false }, []), []);
+  assert.deepEqual(kinds({ battery: "optimized", saver: false }, []), ["optimized"]);
+  assert.deepEqual(kinds({ battery: "optimized", saver: false }, ["optimized"]), [], "the normal setting is only mentioned once");
+  assert.deepEqual(kinds({ battery: "restricted", saver: false }, ["restricted", "optimized"]), ["restricted"], "this stops it: every time");
+  assert.deepEqual(kinds({ battery: "free", saver: true, saverGps: true }, ["saver", "saver-gps"]), ["saver-gps"], "so does this");
+  assert.deepEqual(kinds({ battery: "free", saver: true, saverGps: false }, []), ["saver"]);
+  assert.deepEqual(kinds({ battery: "free", saver: true, saverGps: false }, ["saver"]), []);
+  assert.deepEqual(kinds({ battery: "restricted", saver: true, saverGps: true }, []), ["restricted", "saver-gps"], "the worst first");
+  for (const odd of [null, undefined, "x", [], {}]) assert.deepEqual(kinds(odd, null), [], "an app part that can't say: no question");
+  assert.deepEqual(C.walkPowerWarnings({ battery: "restricted" }, "junk"), [{ kind: "restricted", sure: true }]);
+});

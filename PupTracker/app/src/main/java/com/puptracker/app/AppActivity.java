@@ -977,6 +977,15 @@ public class AppActivity extends Activity {
             });
         }
 
+        /** Android's power saving page (2.23.2). */
+        @JavascriptInterface public void openPowerSaving() {
+            if (!trusted()) return;
+            runOnUiThread(() -> {
+                try { startActivity(new Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)); }
+                catch (ActivityNotFoundException | SecurityException e) { try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch (ActivityNotFoundException ignored) { } }
+            });
+        }
+
         // --- walking routes (2.19.0)
 
         /** Start a walk or a route recording: "ok", "permission", "gps-off", "busy" or "bad" (see WalkService.start). */
@@ -986,6 +995,9 @@ public class AppActivity extends Activity {
         }
 
         @JavascriptInterface public void walkStop() { if (trusted()) WalkService.stop(AppActivity.this); }
+
+        /** What could stop a walk with the screen off (2.23.2): see WalkService.power. */
+        @JavascriptInterface public String walkPower() { return trusted() ? WalkService.power(AppActivity.this) : "{}"; }
 
         @JavascriptInterface public String walkState() { return trusted() ? WalkService.state(AppActivity.this) : "{}"; }
 
