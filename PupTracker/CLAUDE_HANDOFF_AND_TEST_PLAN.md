@@ -3539,3 +3539,46 @@ unchanged: they stay on the list, so they stay late. No stored data, points or s
 Browser preview, 2.23.2 next to 2.23.3 with the same leftovers: 4 late against 2, both of which are listed. Emulator API 33 (debug
 build): update in place, yesterday's routine reminder leaves the shade, every late item counted is on the page.
 **Not verified:** a Samsung phone.
+
+## 107. v2.24.0: switches follow the owner-and-pup rules (2026-12-14)
+**Asked for (with a backup):** in "we both lead" tasks and everything else should follow the same rules as Dom/sub: only the taskee
+does the task, tasks open on their set date, and so on.
+
+**What was different:** "equal" mode was treated like being on your own: tasks had no `assignee`, so either person could tick,
+edit, pause or delete anything and the points went to whoever ticked; rewards were redeemed without asking; anyone marked goal
+stages for themselves; missed tasks, forgiving, deductions and yellow decisions did nothing; self-clicks were free. The
+"opens on a day" rules (`notBefore`, a repeat's next copy) already applied to everyone.
+
+**Design (core.js):** each task (`assignee`), routine, goal and reward (`for`) is for one person; the other one leads it.
+`doerOf` (owner-pup: always the pup; solo: you; equal: assignee/for, a routine step its routine's, else the other one of
+createdBy/updatedBy), `leadOf`, `canLead`, `rewardFor` ("" = either, for rewards from before), `canEditReward`, `forOther`.
+Every owner-only action checks `canLead` per item (update/delete/pause/delay task, routine save/delete/pause/step pause,
+goal save/delete/mark/undo, `applyTaskChange`, forgive, skip proof); `missTarget`, `routinePerson`, `canHandIn`, `tickLocks`,
+`completeTask`'s `for`, `markStage` go by `doerOf`. Requests: only about your own tasks/routines/rewards. `redeemReward` asks
+whenever paired. `canDeduct`, `canSelfClick` (needs a price), `summary` (own open/today), `taskSide` (mine/theirs/shared),
+reminders (`forOther`), alerts (new task/routine/goal, finished routine, self-click) follow.
+`settleDoers` (load, every save, `applyMerge`) settles things from before without new timestamps: last person a completion was
+for (task, series, routine, goal stage), else the other one of the setter; owner-pup: undone tasks assigned to the owner go to
+the pup (switches who later pair as owner/pup). `keepDoer` writes it down before `updatedBy` changes.
+**Consent:** `switchReady`: a missed or deduction agreement only counts as switches once both consents are from `SWITCH_SINCE`
+(2026-12-15 UTC) on, since it had no effect when agreed; the card says so with **Agree again**. Missed only counts tasks due after.
+**Sync:** payload `data.rules: 1`. `newerFor(key)` keeps `assignee`/`for` when an older app's copy drops it and settles a tie the
+same way on both phones. `pupSide` for equal returns `{ both: true }` only once `partner.rulesAt` is set (their app was seen to
+send `rules`): then their versions of tasks they do are ignored (except routine steps and repeats, as for a pup), who a task is
+for never changes, and ledger entries for themselves are checked like a pup's (no forgive, completions only of their own tasks
+at the task's points, bonuses only streak bonuses of their own routines and refunds). Entries for the other person (what they
+lead) are taken. Until then an older partner is trusted as before, so the phones never disagree.
+**UI (app.js):** with switches, Tasks splits like several partners ("Yours to do" + "<name>'s tasks" with ＋ Task for), chips
+from/for also with one partner, buttons by `leads(item)`, dialogs "Add a … for <name>", rewards "For you / For <name> / For
+either of you" with Ask for it, the agreement hints for switches, Deduct for switches, the role text. Left as before: restoring a
+backup into a switch relationship (blocked only for a pup; blocking both would leave nobody able to restore).
+
+**Verified:** Node 185 (10 new: both directions, proof, opens later, missed/forgive/yellow, old agreements, rewards/goals/routines,
+settling older data on both phones and against an older app's copy, a tampered phone's tasks/points/forgive/goal stage/assignee
+refused, an older partner still trusted, switches who become owner/pup), JVM 203, lint 0 errors / 24 warnings. The owner's backup:
+points unchanged in all three relationships, the switch partner's task settled as theirs, nothing late. Browser preview with that
+backup: every page, dialogs, tick for them, ask for a reward, deduct, mark a stage, agreement hints. Emulators API 33 A + B (equal,
+both with real older data): A on 2.24.0 with B on 2.23.0 (B's tick arrives as before), then both on 2.24.0: both settle the same
+owners, no edit/delete for B on A's task, ask to pause → approve → moved on B, reward ask → approve, missed (−5 for B, once), forgive
+as done, goal stages only by A, countdown notifications only on B's phone, release build starts with the data. Emulators put back.
+**Not verified:** a Samsung phone; a real relay between versions (no relay code changed); photo/voice hand-in on the emulators.

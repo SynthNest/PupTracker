@@ -100,7 +100,7 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect (2.23.3): Node 175+ pass, JVM 203+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+Expect (2.24.0): Node 185+ pass, JVM 203+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
 `app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
 `RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
 stopped before believing a failure. Never claim a test passed without running it.
@@ -221,6 +221,9 @@ exe the way people start it too: double-click / no options (2.9.0 crashed only t
 - **Rules that protect points/consent** live in core.js with a test that tries the cheat (a pup forging, an old app's
   record arriving). Since 2.13.7: ticked-off tasks lock (`lockedDone`, `LOCK_SINCE`), done tasks can't be edited
   (`editLock`); "Keep for" settings (`activityCutoff`) only hide things on this phone and apply to all relationships.
+- **Switches (2.24.0):** when both lead, every task, routine, goal and reward is for one of them (`assignee` / `for`), and
+  the other leads it with the owner's rules. Use `C.doerOf`, `C.leadOf`, `C.canLead` (and `rewardFor`) for "who", never
+  `roles().pup`/`owner` alone; anything new that an owner may do and a pup may not must check `canLead` per item.
 - A feature both phones must understand (like "save for later" requests): say in the report that both need the new
   version, and what an older partner app does meanwhile.
 

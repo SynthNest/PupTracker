@@ -920,7 +920,8 @@ test("only the owner manages tasks and rewards; the pup earns the points, even w
 
 test("points are separate per person when paired as equals", () => {
   const { a, b } = linked();
-  const t = C.addTask(a, task("A's task"), as("d-a", "2026-03-01T10:00")).task;
+  const t = C.addTask(b, task("A's task"), as("d-b", "2026-03-01T10:00")).task; // what B sets is for A (2.24.0)
+  syncBoth(a, b, at("2026-03-01T10:01"));
   C.completeTask(a, t.id, as("d-a", "2026-03-01T10:01"));
   C.sendNote(a, { text: "Nice", points: 5 }, as("d-a", "2026-03-01T10:02"));
   syncBoth(a, b, at("2026-03-01T10:03"));
@@ -1159,9 +1160,8 @@ test("a pup's self-click price follows them: no free self-clicks as a switch wit
   friend.partner = { deviceId: "d-b", name: "B", role: "participant", pairedAt: 1 };
   assert.equal(C.roles(sw).mode, "equal");
   const mine = [pup, sw];
-  // Without the other relationship it would be free…
-  assert.equal(C.canSelfClick(sw, at("2026-03-01T10:00")).ok, true);
-  assert.equal(C.canSelfClick(sw, at("2026-03-01T10:00"), [sw]).ok, true, "itself doesn't count");
+  // Without the other relationship they'd agree a price here, like a pup (2.24.0; it was free before)…
+  for (const others of [undefined, [sw]]) assert.match(C.canSelfClick(sw, at("2026-03-01T10:00"), others).reason, /^Agree a self-click price with/);
   // …but they're Alex's pup and no price is agreed yet: no self-clicks anywhere.
   let c = C.canSelfClick(sw, at("2026-03-01T10:00"), mine);
   assert.equal(c.ok, false); assert.match(c.reason, /Alex's pup.*agree a price/);
@@ -1905,7 +1905,7 @@ test("2.5.11: the widgets' task-name switch is kept, on unless turned off", () =
 
 // ------------------------------------------------------------ several partners: whose task, what waits for you (2.6.0)
 
-test("taskSide: a pup's tasks are theirs on the owner's phone and mine on the pup's; equals share; alone it's mine", () => {
+test("taskSide: a pup's tasks are theirs on the owner's phone and mine on the pup's; switches each have their own; alone it's mine", () => {
   const { owner, pup } = ownerPup();
   const t = C.addTask(owner, task("Walk"), O("2026-03-01T10:00")).task;
   syncBoth(owner, pup, at("2026-03-01T10:01"));
@@ -1913,7 +1913,8 @@ test("taskSide: a pup's tasks are theirs on the owner's phone and mine on the pu
   assert.equal(C.taskSide(pup, pup.tasks.find((x) => x.id === t.id), "d-b"), "mine");
   const { a } = linked();
   const e = C.addTask(a, task("Dishes"), as("d-a", "2026-03-01T10:00")).task;
-  assert.equal(C.taskSide(a, e, "d-a"), "shared");
+  assert.equal(C.taskSide(a, e, "d-a"), "theirs", "A set it, so B does it");
+  assert.equal(C.taskSide(a, e, "d-b"), "mine");
   const solo = C.createState({ now: 1, deviceId: "d-s", empty: true });
   assert.equal(C.taskSide(solo, addT(solo, {}), "d-s"), "mine");
 });
@@ -2750,7 +2751,7 @@ test("saved rewards: handing back returns the points (the owner's phone accepts 
   }
 });
 
-test("saved rewards: gifts cost nothing; as equals a redeem can be saved; older partners lose nothing", () => {
+test("saved rewards: gifts cost nothing; as switches a reward can be saved; older partners lose nothing", () => {
   const { owner, pup, r, W } = pupWithPoints(10);
   assert.equal(C.giftTicket(owner, { title: "" }, O(W + "12:00")).ok, false);
   const g = C.giftTicket(owner, { rewardId: r.id, note: "You earned it", useBy: "" }, O(W + "12:00"));
@@ -2761,15 +2762,18 @@ test("saved rewards: gifts cost nothing; as equals a redeem can be saved; older 
   assert.equal(bal(pup), 10, "a gift costs nothing");
   assert.ok(C.returnTicket(pup, g.ticket.id, P(W + "13:00")).ok);
   assert.equal(bal(pup), 10, "and gives nothing back");
-  // As equals: redeem now or save it.
+  // As switches: asked for and approved, and it can wait as a ticket.
   const { a, b } = linked();
-  const rw = C.saveReward(a, null, { title: "Breakfast in bed", emoji: "🥞", cost: 5, description: "" }, as("d-a", W + "09:00")).reward;
-  const t = C.addTask(a, { title: "Job", due: W + "20:00", points: 10, repeat: { freq: "none" } }, as("d-a", W + "09:00")).task;
+  const rw = C.saveReward(b, null, { title: "Breakfast in bed", emoji: "🥞", cost: 5, description: "" }, as("d-b", W + "09:00")).reward;
+  const t = C.addTask(b, { title: "Job", due: W + "20:00", points: 10, repeat: { freq: "none" } }, as("d-b", W + "09:00")).task;
+  syncBoth(a, b, at(W + "09:01"));
   C.completeTask(a, t.id, as("d-a", W + "10:00"));
-  const s = C.redeemReward(a, rw.id, as("d-a", W + "11:00"), { later: true });
-  assert.ok(s.ok && s.ticket);
+  assert.equal(C.redeemReward(a, rw.id, as("d-a", W + "11:00"), { later: true }).reason, "request", "no helping yourself (2.24.0)");
+  const ask = C.sendRequest(a, { kind: "reward", rewardId: rw.id, later: true }, as("d-a", W + "11:00")).request;
+  syncBoth(a, b, at(W + "11:01"));
+  assert.ok(C.answerRequest(b, ask.id, true, {}, as("d-b", W + "11:02")).ticket);
+  syncBoth(a, b, at(W + "11:03"));
   assert.equal(C.foldLedger(a.ledger, "d-a").balance, 5);
-  assert.ok(C.alertsFor(a, "d-b", at(W + "11:05")).some((x) => x.kind === "ticket-saved"));
   // A partner on an older version sends no tickets: ours stay.
   const old = C.syncPayload(b, at(W + "11:06")); delete old.data.tickets;
   const v = C.validateSyncPayload(JSON.parse(JSON.stringify(old)));
@@ -2786,23 +2790,24 @@ test("2.14.2: a change always wins over the version it replaced, even with a slo
   assert.equal(C.nextStamp(100, 500), 500, "normal: the phone's own time");
   assert.equal(C.nextStamp(undefined, 7), 7);
 
-  // Equal partners. A's clock is an hour ahead; B edits the same task after seeing A's edit.
+  // Switches. A's clock is an hour ahead when editing their task for B, then put right (before 2.24, B could edit it too).
   const { a, b } = linked();
   const t = C.addTask(a, task("Walk"), as("d-a", "2026-03-01T10:00")).task;
   syncBoth(a, b, at("2026-03-01T10:01"));
   assert.ok(C.updateTask(a, t.id, { ...task("Walk (A, clock ahead)") }, as("d-a", "2026-03-01T11:05")).ok);
   syncBoth(a, b, at("2026-03-01T10:06"));
-  assert.ok(C.updateTask(b, t.id, { ...task("Walk (B, later)") }, as("d-b", "2026-03-01T10:07")).ok);
+  assert.ok(C.updateTask(a, t.id, { ...task("Walk (later)") }, as("d-a", "2026-03-01T10:07")).ok);
   syncBoth(a, b, at("2026-03-01T10:08"));
-  for (const s of [a, b]) assert.equal(s.tasks.find((x) => x.id === t.id).title, "Walk (B, later)", "B's later edit wins on both phones");
+  for (const s of [a, b]) assert.equal(s.tasks.find((x) => x.id === t.id).title, "Walk (later)", "the later edit wins on both phones");
 
   // Deleting with a slow clock still deletes on both phones.
-  assert.ok(C.deleteTask(b, t.id, as("d-b", "2026-03-01T09:00")).ok);
+  assert.ok(C.deleteTask(a, t.id, as("d-a", "2026-03-01T09:00")).ok);
   syncBoth(a, b, at("2026-03-01T10:09"));
   for (const s of [a, b]) assert.equal(s.tasks.find((x) => x.id === t.id).deleted, true);
 
   // Rewards: an edit and a removal made with a slow clock.
   const r = C.saveReward(a, null, { title: "Movie night", emoji: "🎬", cost: 20, description: "" }, as("d-a", "2026-03-01T11:10")).reward;
+  delete r.for; // one from before 2.24: either may change it
   syncBoth(a, b, at("2026-03-01T10:10"));
   assert.ok(C.saveReward(b, r.id, { title: "Movie night out", emoji: "🎬", cost: 25, description: "" }, as("d-b", "2026-03-01T10:11")).ok);
   syncBoth(a, b, at("2026-03-01T10:12"));
@@ -4048,4 +4053,276 @@ test("2.23.3: a routine step of a day that's over never counts as late when noth
   // A one-off task stays on the list, so it stays late.
   const one = addT(s, { title: "Fetch", due: "2026-03-01T20:00" }, "2026-03-01T06:01");
   assert.deepEqual(late(s, s.deviceId, "2026-03-03T08:00"), [one.id]);
+});
+
+// ------------------------------------------------------------------ switches follow the owner-and-pup rules (2.24.0)
+
+/** Two switches whose phones both know the 2.24 rules. W: a day after SWITCH_SINCE. */
+function switches() {
+  const { a, b } = linked();
+  syncBoth(a, b, at("2027-03-01T09:00"));
+  return { a, b, A: (t) => as("d-a", "2027-03-01T" + t), B: (t) => as("d-b", "2027-03-01T" + t), now: (t) => at("2027-03-01T" + t) };
+}
+const T27 = (title, due = "2027-03-01T20:00", more) => ({ title, due, points: 10, note: "", repeat: "none", ...more });
+const in_ = (s, id) => s.tasks.find((x) => x.id === id);
+
+test("2.24.0: as switches a task is for the other one; they do it, whoever set it leads it", () => {
+  const { a, b, A, B, now } = switches();
+  const t = C.addTask(a, T27("Dishes"), A("10:00")).task;
+  assert.equal(t.assignee, "d-b");
+  syncBoth(a, b, now("10:01"));
+  // Only A changes it.
+  assert.equal(C.updateTask(b, t.id, T27("Nothing"), B("10:02")).ok, false);
+  assert.equal(C.deleteTask(b, t.id, B("10:02")).ok, false);
+  assert.equal(C.pauseTask(b, t.id, "2027-03-03", B("10:02")).ok, false);
+  assert.equal(C.delayTask(b, t.id, 60, B("10:02")).ok, false);
+  assert.ok(C.updateTask(a, t.id, T27("Dishes and pans"), A("10:02")).ok);
+  // B can ask, A can't ask about what they set.
+  assert.equal(C.sendRequest(a, { kind: "task", taskId: t.id, change: "remove" }, A("10:03")).ok, false);
+  const q = C.sendRequest(b, { kind: "task", taskId: t.id, change: "pause", minutes: 60 }, B("10:03"));
+  assert.ok(q.ok);
+  syncBoth(a, b, now("10:04"));
+  assert.ok(C.answerRequest(a, q.request.id, true, {}, A("10:05")).ok);
+  syncBoth(a, b, now("10:06"));
+  assert.equal(in_(b, t.id).due, "2027-03-01T21:00");
+  // B's own tick earns B's points and can be undone; A's tick for B earns B's points and locks.
+  assert.equal(C.tickLocks(b, in_(b, t.id), "d-b"), false);
+  assert.equal(C.tickLocks(a, in_(a, t.id), "d-a"), true);
+  assert.ok(C.completeTask(b, t.id, B("11:00")).ok);
+  assert.ok(C.reopenTask(b, t.id, B("11:01")).ok);
+  syncBoth(a, b, now("11:02"));
+  assert.ok(C.completeTask(a, t.id, A("11:03")).ok);
+  syncBoth(a, b, now("11:04"));
+  assert.equal(C.reopenTask(b, t.id, B("11:05")).reason, "locked");
+  for (const s of [a, b]) { assert.equal(C.foldLedger(s.ledger, "d-b").balance, 10); assert.equal(C.foldLedger(s.ledger, "d-a").balance, 0); }
+  // Each sees their own to-do and their own counts.
+  const u = C.addTask(b, T27("Walk"), B("12:00")).task;
+  syncBoth(a, b, now("12:01"));
+  assert.equal(u.assignee, "d-a");
+  assert.equal(C.summary(a, now("12:02")).open, 1); assert.equal(C.summary(b, now("12:02")).open, 0);
+  assert.deepEqual([C.taskSide(a, in_(a, u.id), "d-a"), C.taskSide(b, u, "d-b")], ["mine", "theirs"]);
+  assert.ok(C.alertsFor(b, "d-a", now("12:02")).some((x) => x.id === "t:" + u.id), "A hears about the new task");
+  assert.equal(C.attention(b, "d-b", now("22:00")).filter((x) => x.kind === "late").length, 0, "what A is late with isn't late for B");
+  assert.equal(C.attention(a, "d-a", now("22:00")).filter((x) => x.kind === "late").length, 1);
+});
+
+test("2.24.0: as switches a task set for a later day opens then, for both", () => {
+  const { a, b, A, B, now } = switches();
+  const t = C.addTask(a, T27("Later", "2027-03-04T20:00", { notBefore: "2027-03-04T08:00" }), A("10:00")).task;
+  const d = C.addTask(a, T27("Daily", "2027-03-01T20:00", { repeat: { freq: "daily", interval: 1 } }), A("10:00")).task;
+  syncBoth(a, b, now("10:01"));
+  assert.equal(C.completeTask(b, t.id, B("10:02")).reason, "not-yet");
+  assert.equal(C.completeTask(a, t.id, A("10:02")).reason, "not-yet");
+  assert.equal(C.updateTask(b, t.id, T27("Later", "2027-03-01T20:00"), B("10:03")).ok, false, "B can't take the lock off");
+  const next = C.completeTask(b, d.id, B("10:04")).next;
+  assert.equal(next.assignee, "d-b");
+  assert.equal(C.completeTask(b, next.id, B("10:05")).reason, "not-yet", "tomorrow's opens tomorrow");
+  syncBoth(a, b, now("10:06"));
+  assert.ok(in_(a, next.id));
+});
+
+test("2.24.0: as switches the one who set it checks proof, or ticks it having seen it", () => {
+  const { a, b, A, B, now } = switches();
+  const t = C.addTask(a, T27("Photo", "2027-03-01T20:00", { proof: { photos: 1, voice: false } }), A("10:00")).task;
+  const u = C.addTask(a, T27("Photo 2", "2027-03-01T20:00", { proof: { photos: 1, voice: false } }), A("10:00")).task;
+  syncBoth(a, b, now("10:01"));
+  assert.equal(C.completeTask(b, t.id, B("10:02")).reason, "proof");
+  assert.equal(C.submitProof(a, t.id, { photos: ["p-" + "a".repeat(32)] }, A("10:02")).ok, false, "A can't hand in B's");
+  const pid = C.newId("ph").replace(/^ph-?/, "");
+  assert.equal(C.canHandIn(b, in_(b, t.id), "d-b"), true); assert.equal(C.canHandIn(a, t, "d-a"), false);
+  assert.equal(C.canSkipProof(a, "d-a", t), true); assert.equal(C.canSkipProof(b, "d-b", in_(b, t.id)), false);
+  assert.ok(C.completeTask(a, u.id, A("10:03")).ok, "A saw it done");
+  syncBoth(a, b, now("10:04"));
+  assert.equal(C.foldLedger(b.ledger, "d-b").balance, 10);
+  assert.ok(pid);
+});
+
+test("2.24.0: as switches missed tasks cost the one who missed them, and the other one forgives", () => {
+  const { a, b, A, B, now } = switches();
+  const g = C.saveAgreement(a, null, { kind: "missed", title: "Missed", points: 5 }, A("09:10")).agreement;
+  syncBoth(a, b, now("09:11"));
+  C.respondAgreement(b, g.id, true, B("09:12"));
+  C.sendNote(a, { text: "Hi", points: 20 }, A("09:13")); C.sendNote(b, { text: "Hi", points: 20 }, B("09:13"));
+  const t = C.addTask(a, T27("For B", "2027-03-01T10:00"), A("09:14")).task;
+  const u = C.addTask(b, T27("For A", "2027-03-01T10:00"), B("09:14")).task;
+  syncBoth(a, b, now("09:15"));
+  assert.equal(C.processMissed(a, A("10:02")).length, 2);
+  C.processMissed(b, B("10:02"));
+  syncBoth(a, b, now("10:03"));
+  for (const s of [a, b]) for (const id of ["d-a", "d-b"]) assert.equal(C.foldLedger(s.ledger, id).balance, 15, "once each");
+  assert.equal(C.completeTask(b, t.id, B("10:04")).reason, "missed");
+  assert.equal(C.forgiveMiss(b, t.id, B("10:05")).ok, false, "not your own");
+  assert.equal(C.forgiveMiss(a, u.id, A("10:05")).ok, false);
+  assert.ok(C.forgiveMiss(a, t.id, A("10:05"), true).done);
+  assert.ok(C.forgiveMiss(b, u.id, B("10:05")).ok);
+  syncBoth(a, b, now("10:06"));
+  for (const s of [a, b]) { assert.equal(C.foldLedger(s.ledger, "d-b").balance, 30); assert.equal(C.foldLedger(s.ledger, "d-a").balance, 20); }
+  // A yellow from the one doing it excuses it until the other decides.
+  const y = C.addTask(a, T27("Yellow", "2027-03-01T12:00"), A("10:10")).task;
+  C.addCheckin(b, { color: "yellow" }, B("11:00"));
+  syncBoth(a, b, now("11:01"));
+  assert.equal(C.processMissed(a, A("12:02")).length, 0);
+  assert.equal(C.decideYellow(b, y.id, true, B("12:03")).ok, false);
+  assert.equal(C.decideYellow(a, y.id, true, A("12:03")).points, 5);
+});
+
+test("2.24.0: a switch's missed-tasks or deduction agreement from before only counts once both agree again", () => {
+  const { a, b } = linked();
+  const g = C.saveAgreement(a, null, { kind: "missed", title: "Missed", points: 5 }, as("d-a", "2026-12-01T09:00")).agreement;
+  const d = C.saveAgreement(a, null, { kind: "deduction", title: "Rude", points: 5 }, as("d-a", "2026-12-01T09:00")).agreement;
+  syncBoth(a, b, at("2026-12-01T09:01"));
+  for (const x of [g, d]) C.respondAgreement(b, x.id, true, as("d-b", "2026-12-01T09:02"));
+  C.sendNote(a, { text: "Hi", points: 20 }, as("d-a", "2026-12-01T09:03"));
+  C.addTask(a, T27("Old", "2026-12-02T10:00"), as("d-a", "2026-12-01T09:04"));
+  syncBoth(a, b, at("2026-12-01T09:05"));
+  const later = (id) => as(id, "2026-12-20T10:00");
+  assert.equal(C.agreementStatus(a, a.agreements[0], later("d-a").now).active, true);
+  assert.equal(C.processMissed(a, later("d-a")).length, 0);
+  assert.match(C.deductPoints(a, d.id, { points: 2, reason: "x" }, later("d-a")).errors[0].message, /agree to this again/);
+  for (const x of [g, d]) { C.respondAgreement(a, x.id, true, later("d-a")); C.respondAgreement(b, x.id, true, later("d-b")); }
+  syncBoth(a, b, later("d-a").now);
+  assert.equal(C.processMissed(a, later("d-a")).length, 0, "and nothing due before that is missed");
+  assert.equal(C.deductPoints(a, d.id, { points: 2, reason: "x" }, later("d-a")).cost, 2);
+  assert.equal(C.foldLedger(a.ledger, "d-b").balance, 18, "from the other one, never your own");
+  assert.equal(C.deductPoints(b, d.id, { points: 2, reason: "x" }, later("d-b")).ok, false, "A has no points");
+});
+
+test("2.24.0: as switches rewards, goals and routines are for the other one too", () => {
+  const { a, b, A, B, now } = switches();
+  const r = C.saveReward(a, null, { title: "Massage", cost: 10 }, A("09:00")).reward;
+  const old = C.saveReward(a, null, { title: "Old one", cost: 10 }, A("09:00")).reward; delete old.for;
+  const g = C.saveGoal(a, null, { title: "Ritual", stages: [{ title: "One", points: 10 }, { title: "Two", points: 5 }] }, A("09:00")).goal;
+  const rt = C.saveRoutine(a, null, { title: "Evening", by: "21:00", days: [0, 1, 2, 3, 4, 5, 6], steps: [{ title: "Teeth", points: 5 }], bonus: 5, active: true }, A("09:00")).routine;
+  syncBoth(a, b, now("09:01"));
+  assert.deepEqual([r.for, g.for, rt.for], ["d-b", "d-b", "d-b"]);
+  assert.ok(C.saveReward(b, old.id, { title: "Old one", cost: 10 }, B("09:02")).ok, "one from before: either");
+  assert.equal(C.saveReward(b, r.id, { title: "Massage", cost: 1 }, B("09:02")).ok, false);
+  assert.equal(C.deleteReward(b, r.id, B("09:02")).ok, false);
+  // Goals: A marks stages done, B gets the points.
+  assert.equal(C.markStage(b, g.id, B("09:03")).ok, false);
+  assert.equal(C.saveGoal(b, g.id, { title: "Easy", stages: [] }, B("09:03")).ok, false);
+  assert.ok(C.markStage(a, g.id, A("09:03")).ok);
+  syncBoth(a, b, now("09:04"));
+  assert.equal(C.foldLedger(b.ledger, "d-b").balance, 10);
+  // Rewards: B asks, A approves; A can't ask for B's.
+  C.sendNote(b, { text: "x", points: 20 }, B("09:05"));
+  syncBoth(a, b, now("09:05"));
+  assert.equal(C.sendRequest(a, { kind: "reward", rewardId: r.id }, A("09:06")).ok, false);
+  const q = C.sendRequest(b, { kind: "reward", rewardId: r.id }, B("09:06")).request;
+  syncBoth(a, b, now("09:07"));
+  assert.ok(C.answerRequest(a, q.id, true, {}, A("09:08")).ok);
+  assert.equal(C.foldLedger(a.ledger, "d-b").balance, 0);
+  // The routine is B's: its steps, its streak bonus, and only A changes it.
+  assert.equal(C.saveRoutine(b, rt.id, { ...rt, title: "None" }, B("09:09")).ok, false);
+  assert.equal(C.deleteRoutine(b, rt.id, B("09:09")).ok, false);
+  assert.equal(C.pauseRoutine(b, rt.id, "2027-03-03", B("09:09")).ok, false);
+  const step = b.tasks.find((x) => x.routineId === rt.id && !x.deleted);
+  assert.equal(step.assignee, "d-b");
+  assert.ok(C.sendRequest(b, { kind: "task", routineId: rt.id, change: "pause", until: "2027-03-03" }, B("09:10")).ok);
+  assert.equal(C.sendRequest(a, { kind: "task", routineId: rt.id, change: "pause", until: "2027-03-03" }, A("09:10")).ok, false);
+});
+
+test("2.24.0: who older shared things are for is settled the same way on both phones, and stays", () => {
+  const { a, b } = linked();
+  // As 2.23 left them: no one named.
+  const bare = (s, x) => { delete x.assignee; delete x.for; return x; };
+  const W = "2026-12-10T";
+  const t1 = bare(a, C.addTask(a, T27("A set it", W + "20:00"), as("d-a", W + "09:00")).task);
+  const t2 = bare(a, C.addTask(a, T27("A does it daily", W + "20:00", { repeat: { freq: "daily", interval: 1 } }), as("d-a", W + "09:00")).task);
+  a.ledger.push({ id: "l-old1", type: "complete", taskId: t2.id, title: "x", points: 10, at: at(W + "10:00"), by: "d-a", for: "d-a", due: t2.due });
+  const rt = bare(a, C.saveRoutine(a, null, { title: "Evening", by: "21:00", days: [0, 1, 2, 3, 4, 5, 6], steps: [{ title: "Teeth", points: 5 }], bonus: 5, active: true }, as("d-a", W + "09:00")).routine);
+  a.tasks.forEach((t) => bare(a, t));
+  const g = bare(a, C.saveGoal(a, null, { title: "Ritual", stages: [{ title: "One", points: 10 }] }, as("d-a", W + "09:00")).goal);
+  const copy = JSON.parse(JSON.stringify(C.syncPayload(a, at(W + "11:00"))));
+  const v = C.validateSyncPayload(copy);
+  C.applyMerge(b, C.mergeShared(b, v.data), at(W + "11:00"));
+  assert.ok(C.settleDoers(a)); assert.equal(C.settleDoers(a), false, "once is enough");
+  for (const s of [a, b]) {
+    assert.equal(in_(s, t1.id).assignee, "d-b", "not for the one who set it");
+    assert.equal(in_(s, t2.id).assignee, "d-a", "whoever has been doing it goes on doing it");
+    assert.equal(s.routines[0].for, "d-b"); assert.equal(s.goals[0].for, "d-b");
+    assert.ok(s.tasks.filter((t) => t.routineId === rt.id).every((t) => t.assignee === "d-b"));
+    assert.equal(in_(s, t1.id).updatedAt, t1.updatedAt, "nothing counts as changed");
+  }
+  assert.ok(g);
+  // An older app's copy has nobody named: what we settled stays, also when that copy is newer.
+  const p = JSON.parse(JSON.stringify(C.syncPayload(b, at(W + "12:00"))));
+  delete p.data.rules;
+  for (const k of ["routines", "goals", "rewards"]) p.data[k].forEach((x) => { delete x.for; x.updatedAt += 5; });
+  p.data.tasks.forEach((x) => { delete x.assignee; x.updatedAt += 5; x.updatedBy = "d-b"; });
+  C.applyMerge(a, C.mergeShared(a, C.validateSyncPayload(p).data), at(W + "12:01"));
+  assert.equal(in_(a, t1.id).assignee, "d-b"); assert.equal(in_(a, t2.id).assignee, "d-a");
+  assert.equal(a.routines[0].for, "d-b"); assert.equal(a.goals[0].for, "d-b");
+  // Saved and loaded again.
+  const back = C.loadState(C.serializeState(a), null, as("d-a", W + "12:02")).state;
+  assert.equal(back.routines[0].for, "d-b"); assert.equal(back.goals[0].for, "d-b"); assert.equal(in_(back, t1.id).assignee, "d-b");
+});
+
+test("2.24.0: a switch's phone can't give itself points or change what was set for it", () => {
+  const { a, b, A, B, now } = switches();
+  assert.ok(a.partner.rulesAt && b.partner.rulesAt, "both apps know the rules");
+  const t = C.addTask(a, T27("Hard one"), A("10:00")).task;
+  const mineB = C.addTask(b, T27("For A"), B("10:00")).task;
+  syncBoth(a, b, now("10:01"));
+  // B's tampered phone: an easier task, more points, a made-up task, a bonus, a forgiveness, a goal stage, A's task ticked for B.
+  Object.assign(in_(b, t.id), { title: "Easy one", points: 100, due: "2027-03-09T20:00", updatedAt: now("10:05"), updatedBy: "d-b" });
+  b.tasks.push({ ...t, id: "t-fake", seriesId: "s-fake", title: "Fake", points: 100, assignee: "d-b", createdAt: now("10:05"), updatedAt: now("10:05"), updatedBy: "d-b" });
+  const L = (id, type, more) => b.ledger.push({ id, type, title: "x", at: now("10:06"), by: "d-b", for: "d-b", ...more });
+  L("l-f1", "complete", { taskId: t.id, points: 100 });
+  L("l-f2", "complete", { taskId: "t-fake", points: 100 });
+  L("l-f3", "adjust", { points: 50 });
+  L("l-f4", "forgive", { taskId: t.id, points: 50 });
+  L("l-f5", "complete", { taskId: mineB.id, points: 10 });
+  L("l-gs-zz-1-0", "adjust", { points: 50 });
+  const p = C.validateSyncPayload(JSON.parse(JSON.stringify(C.syncPayload(b, now("10:07")))));
+  assert.ok(p.ok, JSON.stringify(p.errors));
+  C.applyMerge(a, C.mergeShared(a, p.data), now("10:07"));
+  assert.equal(in_(a, t.id).title, "Hard one"); assert.equal(in_(a, t.id).points, 10);
+  assert.equal(in_(a, "t-fake"), undefined);
+  assert.equal(C.foldLedger(a.ledger, "d-b").balance, 10, "only the real task, for what it's worth");
+  // Nor can they make what they set for A their own…
+  const q = C.validateSyncPayload(JSON.parse(JSON.stringify(C.syncPayload(b, now("10:08")))));
+  q.data.tasks.find((x) => x.id === mineB.id).assignee = "d-b";
+  q.data.tasks.find((x) => x.id === mineB.id).updatedAt = now("10:08");
+  C.applyMerge(a, C.mergeShared(a, q.data), now("10:08"));
+  assert.equal(in_(a, mineB.id).assignee, "d-a");
+  // …but what they lead is theirs: an edit, a tick, a bonus for A all arrive.
+  const { a: a2, b: b2 } = switches();
+  const w = C.addTask(b2, T27("For A"), B("10:00")).task;
+  syncBoth(a2, b2, now("10:01"));
+  assert.ok(C.updateTask(b2, w.id, T27("For A, longer"), B("10:02")).ok);
+  assert.ok(C.completeTask(b2, w.id, B("10:03")).ok);
+  C.sendNote(b2, { text: "Good", points: 5 }, B("10:04"));
+  syncBoth(a2, b2, now("10:05"));
+  assert.equal(in_(a2, w.id).title, "For A, longer");
+  assert.equal(C.foldLedger(a2.ledger, "d-a").balance, 15);
+});
+
+test("2.24.0: a partner on an older app keeps working: their changes are taken as before", () => {
+  const { a, b } = linked();
+  const t = C.addTask(a, T27("Dishes"), as("d-a", "2027-03-01T10:00")).task;
+  const send = (from, to, when) => {
+    const p = JSON.parse(JSON.stringify(C.syncPayload(from, at(when)))); delete p.data.rules;
+    C.applyMerge(to, C.mergeShared(to, C.validateSyncPayload(p).data), at(when));
+  };
+  send(a, b, "2027-03-01T10:01");
+  Object.assign(in_(b, t.id), { title: "Dishes (B)", updatedAt: at("2027-03-01T10:02"), updatedBy: "d-b" });
+  b.ledger.push({ id: "l-o1", type: "complete", taskId: t.id, title: "Dishes", points: 10, at: at("2027-03-01T10:03"), by: "d-b", for: "d-b" });
+  send(b, a, "2027-03-01T10:04");
+  assert.equal(a.partner.rulesAt, undefined);
+  assert.equal(in_(a, t.id).title, "Dishes (B)");
+  assert.equal(C.foldLedger(a.ledger, "d-b").balance, 10);
+});
+
+test("2.24.0: switches who become owner and pup: what was still to do is the pup's", () => {
+  const { a, b, A, B, now } = switches();
+  const t = C.addTask(b, T27("Was A's"), B("10:00")).task;
+  syncBoth(a, b, now("10:01"));
+  for (const [s, me] of [[a, "organizer"], [b, "participant"]]) { s.profile.role = me; C.touchMember(s, now("10:02")); }
+  syncBoth(a, b, now("10:03"));
+  assert.equal(C.roles(a).owner, "d-a");
+  for (const s of [a, b]) { assert.equal(in_(s, t.id).assignee, "d-b"); assert.equal(C.taskSide(s, in_(s, t.id), "d-b"), "mine"); }
+  assert.ok(C.completeTask(b, t.id, B("10:04")).ok);
+  assert.equal(C.foldLedger(b.ledger, "d-b").balance, 10);
+  assert.ok(A);
 });

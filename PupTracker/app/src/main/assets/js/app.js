@@ -55,6 +55,7 @@
       book = C.newBook(C.createState({ now: Date.now() }));
       startupNotice = "Saved data couldn't be read, so a fresh start was made. The old data was kept aside.";
     }
+    C.bookStates(book).forEach((st) => C.settleDoers(st)); // switches: who each thing from before 2.24 is for
     state = C.bookStates(book)[0];
     firstRun = !raw && res.source !== "v1";
   })();
@@ -120,11 +121,15 @@
   function roleTag(st) {
     return withRel(st, () => (iAmOwner() ? `your ${pupWord().toLowerCase()}` : iAmPup() ? `your ${ownerWord().toLowerCase()}` : "you both lead"));
   }
-  /** With several partners shown, who an item is with: "for Sam" (you lead), "from Alex" (they lead), "with Kit". */
-  function relChip() {
-    if (!multi() || !state.partner) return "";
-    const r = R();
-    const word = r.mode === "owner-pup" ? (r.owner === state.deviceId ? "for" : "from") : "with";
+  /**
+   * With several partners shown, who an item is with: "for Sam" (you lead), "from Alex" (they lead), "with Kit". As
+   * switches (2.24.0) each task, routine or goal says which way it goes, also with one partner.
+   */
+  function relChip(item) {
+    if (!state.partner) return "";
+    const r = R(), side = item && r.mode === "equal" ? C.taskSide(state, item, state.deviceId) : "";
+    if (!multi() && (!side || side === "shared")) return "";
+    const word = r.mode === "owner-pup" ? (r.owner === state.deviceId ? "for" : "from") : side === "mine" ? "from" : side === "theirs" ? "for" : "with";
     return `<span class="rel-chip" style="${pcStyle(state.partner.deviceId)}">${word} ${esc(partnerNameOf(state))}</span> `;
   }
   /** Just the partner's colour dot, for cards that already name them. */
@@ -208,7 +213,7 @@
 
   function persist() {
     const now = Date.now();
-    for (const st of allRels()) { C.pruneActivity(st, now); C.pruneNotes(st, now); C.pruneCheckins(st, now); C.settleTickets(st, now); } // forget what's older than "Keep for"
+    for (const st of allRels()) { C.pruneActivity(st, now); C.pruneNotes(st, now); C.pruneCheckins(st, now); C.settleTickets(st, now); C.settleDoers(st); } // forget what's older than "Keep for"
     // One relationship (or none) is saved as before 2.0, so older versions still read it.
     const text = book.order.length > 1 ? C.serializeBook(book) : C.serializeState(allRels()[0]);
     if (!storageSet(STORAGE_KEY, text)) toast("Couldn't save. Storage may be full.");
@@ -553,6 +558,12 @@
     return C.summary(state, now || Date.now(), state.partner.deviceId).balance;
   }
   function canManage() { return C.canManage(state, state.deviceId); }
+  /** You both lead: what each of you sets is for the other (2.24.0). */
+  function switches() { return !!state.partner && R().mode === "equal"; }
+  /** May I change this task, routine or goal? As switches only what I set for them. */
+  function leads(x) { return C.canLead(state, x, state.deviceId); }
+  /** " for Kit" in a form's title when you both lead, so it's clear who it goes to. */
+  function forWhom() { return switches() ? ` for ${partnerNameOf(state)}` : ""; }
   function defaultDue() {
     const d = new Date(Date.now() + 30 * 60000);
     d.setMinutes(d.getMinutes() < 30 ? 30 : 60, 0, 0);
@@ -643,6 +654,7 @@
     return allRels().find((st) => {
       const r = C.roles(st);
       if (r.mode === "owner-pup") return r.owner !== st.deviceId;
+      if (r.mode === "equal") return true; // switches agree a price too (2.24.0)
       const a = C.selfClickAgreement(st, now);
       return !!(a && a.points > 0);
     }) || null;
@@ -1054,7 +1066,7 @@
     if (!done && C.needsProof(t)) {
       const sub = C.latestSubmission(state, t.id);
       const pending = sub && sub.status === "pending" ? sub : null;
-      const mayHandIn = C.canHandIn(state, t, me) && !C.canSkipProof(state, me);
+      const mayHandIn = C.canHandIn(state, t, me) && !C.canSkipProof(state, me, t);
       const extra = C.proofLabel(t.proof) ? ` + ${esc(C.proofLabel(t.proof))}` : "";
       proofMeta = t.route ? `<span class="chip-proof">🗺️ ${esc(km(t.route.len))} walk${extra}</span> `
         : t.steps ? `<span class="chip-proof">👣 ${esc(num(t.steps.goal))} steps${extra}</span> `
@@ -1065,7 +1077,7 @@
         proofMeta += `<span class="chip-wait">⏳ ${reviewer === me ? "Handed in: check it" : `Waiting for ${esc(memberName(reviewer))}`}</span> `;
         if (C.canReviewProof(state, pending, me)) proofActions = `<button class="task-action accent" data-review="${esc(pending.id)}" aria-label="Check the proof for ${esc(t.title)}">Check</button>`;
         else if (pending.by === me) proofActions = `<button class="task-action" data-withdraw="${esc(pending.id)}" aria-label="Take back what you handed in for ${esc(t.title)}">Take back</button>`;
-        if (!C.canSkipProof(state, me)) lead = `<span class="task-lock" aria-hidden="true">⏳</span>`;
+        if (!C.canSkipProof(state, me, t)) lead = `<span class="task-lock" aria-hidden="true">⏳</span>`;
       } else {
         if (sub && sub.status === "returned") proofMeta += `<span class="chip-back">↩️ Sent back${sub.reply ? `: ${esc(sub.reply)}` : ""}</span> `;
         if (mayHandIn && t.route) {
@@ -1101,7 +1113,8 @@
       if (!headless) proofActions = `<button class="task-action" data-tasknote="${esc(t.id)}" aria-label="${mine ? "Change your message on" : "Leave a message on"} ${esc(t.title)}" title="${mine ? "Change your message" : "Leave a message"}">💬</button>` + proofActions;
     }
     // Asking about this task (2.18.6): whoever doesn't set the tasks can ask to pause, change or take it off.
-    if (!done && !canManage() && state.partner && !headless) {
+    const iLead = leads(t);
+    if (!done && !iLead && state.partner && !headless) {
       const asked = C.pendingTaskRequest(state, t.id);
       if (asked) proofMeta += `<span class="chip-wait">🙋 ${asked.change === "remove" ? "Asked to take it off" : asked.change === "pause" ? `Asked to pause ${asked.routineId ? "the routine" : "it"} ${esc(pauseLength(asked))}` : "Asked to change it"}${earlier && C.askHold(state, t, Date.now()).wait ? ". It isn't missed while this waits" : ""}</span> `;
       else proofActions += `<button class="task-action" data-task-ask="${esc(t.id)}" aria-label="Ask about ${esc(t.title)}: pause, change or take it off" title="Ask to pause, change or take it off">🙋</button>`;
@@ -1111,7 +1124,7 @@
     // A routine step: its time and routine are shown on the routine card, and it's changed through the routine.
     const step = !!t.routineId;
     const when = step ? (earlier ? `<span class="chip-soft">Late</span>` : "") : `${earlier ? `<span class="chip-soft">Earlier</span> ` : ""}${esc(fmtDue(t.due))}${t.note ? " · " + esc(t.note) : ""}`;
-    const chip = step ? "" : relChip();
+    const chip = step ? "" : relChip(t);
     return tagRel(`<article class="task ${done ? "done" : ""}${t.routineId ? " step" : ""}">
       ${lead}
       <div class="task-main">
@@ -1120,10 +1133,10 @@
         ${notes.length ? `<div class="task-notes">${notes.join("")}</div>` : ""}
       </div>
       <span class="points">+${t.points} pts</span>
-      ${(canManage() && !done && !headless) || (canManage() && !step) || proofActions ? `<div class="task-actions">
+      ${(iLead && !done && !headless) || (iLead && !step) || proofActions ? `<div class="task-actions">
         ${proofActions}
-        ${canManage() && !done && !headless ? `<button class="task-action" data-task-pause="${esc(t.id)}" aria-label="Pause ${esc(t.title)} for a while" title="Pause for a while">⏸️</button>` : ""}
-        ${canManage() && !step ? `${done || C.editLock(state, t, Date.now()) ? "" : `<button class="task-action" data-edit="${esc(t.id)}" aria-label="Edit ${esc(t.title)}">Edit</button>`}
+        ${iLead && !done && !headless ? `<button class="task-action" data-task-pause="${esc(t.id)}" aria-label="Pause ${esc(t.title)} for a while" title="Pause for a while">⏸️</button>` : ""}
+        ${iLead && !step ? `${done || C.editLock(state, t, Date.now()) ? "" : `<button class="task-action" data-edit="${esc(t.id)}" aria-label="Edit ${esc(t.title)}">Edit</button>`}
         <button class="task-action delete" data-delete="${esc(t.id)}" aria-label="Delete ${esc(t.title)}">×</button>` : ""}
       </div>` : ""}
     </article>`);
@@ -1359,7 +1372,7 @@
     const auto = Number($("#route-auto").value) || 0, r = R();
     $("#route-auto-hint").textContent = r.mode === "solo" ? "It counts as soon as you finish the walk."
       : auto ? `It counts by itself once ${auto}% was walked and the finish reached, with no fake GPS and nothing faster than walking. Anything less, you check it.`
-      : r.mode === "owner-pup" ? `${personName(r.pup)} hands the walk in and you approve it, as with photos.` : "Whoever walks it hands it in, and the other person checks it.";
+      : r.mode === "owner-pup" ? `${personName(r.pup)} hands the walk in and you approve it, as with photos.` : `${partnerNameOf(state)} hands the walk in and you approve it, as with photos.`;
   }
   $("#route-auto").addEventListener("change", routeAutoHint);
   $("#route-corridor").addEventListener("change", () => { if (routeDraft) { routeDraft.corridor = Number($("#route-corridor").value); $("#route-preview").innerHTML = routeSvg(routeDraft, {}); } });
@@ -2448,10 +2461,10 @@
       <span class="task-lock" aria-hidden="true">⏰</span>
       <div class="task-main">
         <span class="task-title">${esc(t.title)}</span>
-        <div class="task-meta">${t.routineId ? "" : relChip()}<span class="chip-soft">Missed</span> was ${esc(fmtDue(t.due))}${left ? ` · leaves this list in ${left} h` : ""}</div>
+        <div class="task-meta">${t.routineId ? "" : relChip(t)}<span class="chip-soft">Missed</span> was ${esc(fmtDue(t.due))}${left ? ` · leaves this list in ${left} h` : ""}</div>
       </div>
       <span class="points minus">${pts}</span>
-      ${C.canForgive(state, state.deviceId) ? `<div class="task-actions"><button class="task-action" data-forgive="${esc(t.id)}" aria-label="Forgive ${esc(t.title)}">Forgive</button></div>` : ""}
+      ${C.canForgive(state, state.deviceId, t) ? `<div class="task-actions"><button class="task-action" data-forgive="${esc(t.id)}" aria-label="Forgive ${esc(t.title)}">Forgive</button></div>` : ""}
     </article>`);
   }
 
@@ -2473,9 +2486,9 @@
 
   const openGroups = new Set(); // people whose task group is unfolded (several partners)
   const closedGroups = new Set();
-  /** Several partners: the tasks of each person you oversee, one foldable group each. */
+  /** Several partners, or switches: the tasks of each person you oversee, one foldable group each. */
   function renderOversee(open) {
-    const groups = allRels().filter((st) => withRel(st, iAmOwner));
+    const groups = shownRels().filter((st) => withRel(st, () => iAmOwner() || switches()));
     $("#oversee-section").hidden = !groups.length;
     if (!groups.length) return;
     const now = Date.now();
@@ -2508,6 +2521,12 @@
   }, true);
   document.addEventListener("click", (e) => { if (e.target.closest("[data-add-task-for]")) openTaskDialog(null); });
 
+  /** What a switch's missed-tasks agreement means, when there is one. */
+  function missedFoot() {
+    const ma = C.missedAgreement(state, Date.now());
+    return ma ? ` Agreed: a task not done a minute after it's due is missed and locked${ma.points ? `, and costs ${ma.points} pts` : ""}; whoever set it can forgive it within 24 hours.` : "";
+  }
+
   function renderTasks() {
     renderYellowPanel();
     renderProofPanel();
@@ -2518,14 +2537,15 @@
     $("#read-tasks").dataset.speakKey = "tasks";
     $("#oversee-section").hidden = true;
     let emptyText = "";
-    if (multi()) {
-      // Yours first (what you do, and what you share with equals); what you oversee goes in each person's group.
+    if (multi() || switches()) {
+      // Yours first (what you do); what you oversee goes in each person's group. With one partner too, as switches.
       renderOversee(open);
-      const leads = allRels().filter((st) => withRel(st, iAmOwner)).length;
+      const leads = allRels().filter((st) => withRel(st, iAmOwner)).length; // a switch has things to do too
       open = open.filter((x) => x.side !== "theirs");
       $("#tasks-eyebrow").textContent = leads === allRels().length ? "NOTHING FOR YOU TO DO" : "FOR YOU";
       $("#tasks-title").textContent = "Yours to do";
-      $("#tasks-foot").textContent = "Each task shows who it's with: from someone who leads you, shared with an equal, or for someone you oversee. Tasks are agreements, not punishments: anyone can always pause, call red, or ask for a change.";
+      $("#tasks-foot").textContent = multi() ? "Each task shows who it's with: from someone who leads you, or for someone you oversee. When you both lead, what you add is for them, and what they add is for you. Tasks are agreements, not punishments: anyone can always pause, call red, or ask for a change."
+        : `You both lead: what you add is for ${partnerNameOf(state)}, and what they add is for you. Tap 🙋 on one of yours to ask to pause it, change it or take it off. Either of you can always pause or call red.${missedFoot()}`;
       emptyText = leads === allRels().length ? "You lead everyone you're paired with, so your tasks are the ones you oversee, below." : "Nothing for you to do right now. Good pup!";
     } else {
       const r = R();
@@ -2589,7 +2609,7 @@
       $("#request-open").textContent = "🙋 Ask";
       $("#request-title").textContent = "Requests";
     } else {
-      $("#request-open").textContent = iAmPup() ? `🙋 Ask ${personName(R().owner)}` : "🙋 Ask";
+      $("#request-open").textContent = iAmPup() ? `🙋 Ask ${personName(R().owner)}` : switches() ? `🙋 Ask ${partnerNameOf(state)}` : "🙋 Ask";
       $("#request-title").textContent = iAmOwner() ? `Requests from ${personName(R().pup)}` : "Requests";
     }
     const shown = rows.flat().sort((a, b) => a.at - b.at);
@@ -2598,16 +2618,19 @@
       : `<p class="muted tiny">${ownerOnly ? "Nothing to answer right now." : "Ask for a reward, permission, attention or a change to your tasks."}</p>`;
   }
 
+  /** As switches (2.24.0): a reward I set is for them. They ask for it, and I approve. */
+  function rewardIsTheirs(r) { return switches() && C.rewardFor(state, r) === state.partner.deviceId; }
   function rewardCards(sum) {
-    const rewards = state.rewards.filter((r) => !r.deleted).sort((a, b) => a.cost - b.cost);
+    const rewards = state.rewards.filter((r) => !r.deleted).sort((a, b) => rewardIsTheirs(a) - rewardIsTheirs(b) || a.cost - b.cost);
     return rewards.length ? rewards.map((r) => {
       const short = r.cost - sum.balance;
-      const action = iAmOwner() ? ""
-        : iAmPup() ? `<button class="${short > 0 ? "secondary" : "primary"} small" data-ask-reward="${esc(r.id)}" ${short > 0 ? "disabled" : ""} aria-label="Ask for ${esc(r.title)} (${r.cost} points)">${short > 0 ? `${short} to go` : "Ask for it"}</button>`
+      const theirs = rewardIsTheirs(r);
+      const action = iAmOwner() || theirs ? ""
+        : iAmPup() || switches() ? `<button class="${short > 0 ? "secondary" : "primary"} small" data-ask-reward="${esc(r.id)}" ${short > 0 ? "disabled" : ""} aria-label="Ask for ${esc(r.title)} (${r.cost} points)">${short > 0 ? `${short} to go` : "Ask for it"}</button>`
         : `<button class="${short > 0 ? "secondary" : "primary"} small" data-redeem="${esc(r.id)}" ${short > 0 ? "disabled" : ""} aria-label="Redeem ${esc(r.title)} for ${r.cost} points">${short > 0 ? `${short} to go` : "Redeem"}</button>`;
       return `<article class="reward-card">
-        <div class="reward-top"><div class="reward-emoji" aria-hidden="true">${esc(r.emoji)}</div>${canManage() ? `<button class="task-action" data-edit-reward="${esc(r.id)}" aria-label="Edit ${esc(r.title)}">Edit</button>` : ""}</div>
-        <h3>${esc(r.title)}</h3><p>${esc(r.description)}</p>
+        <div class="reward-top"><div class="reward-emoji" aria-hidden="true">${esc(r.emoji)}</div>${C.canEditReward(state, r, state.deviceId) ? `<button class="task-action" data-edit-reward="${esc(r.id)}" aria-label="Edit ${esc(r.title)}">Edit</button>` : ""}</div>
+        <h3>${esc(r.title)}</h3>${switches() ? `<p class="reward-who">${theirs ? `For ${esc(partnerNameOf(state))}` : C.rewardFor(state, r) ? "For you" : "For either of you"}</p>` : ""}<p>${esc(r.description)}</p>
         <div class="reward-foot"><span class="tag">${r.cost} points</span>${action}</div>
       </article>`;
     }).join("") : `<div class="empty">No rewards yet.${canManage() ? " Add one you both agree on." : ""}</div>`;
@@ -2725,7 +2748,7 @@
       const sum = C.summary(state, now), r0 = R();
       $("#balance-line").innerHTML = iAmOwner() ? `${esc(personName(r0.pup))} has <strong id="reward-balance">${sum.balance}</strong> points. Rewards are spent when you approve a request.`
         : iAmPup() ? `You have <strong id="reward-balance">${sum.balance}</strong> points. Ask ${esc(personName(r0.owner))} for a reward when you're ready.`
-        : `You have <strong id="reward-balance">${sum.balance}</strong> points to spend.${theirPoints(now) === null ? "" : ` ${esc(partnerNameOf(state))} has ${theirPoints(now)}.`}`;
+        : `You have <strong id="reward-balance">${sum.balance}</strong> points to spend.${theirPoints(now) === null ? "" : ` ${esc(partnerNameOf(state))} has ${theirPoints(now)}. Ask for a reward and they approve it; what you add is for them.`}`;
       $("#reward-grid").innerHTML = rewardCards(sum);
     }
     renderTickets(now);
@@ -2954,7 +2977,7 @@
     editingTaskId = task ? task.id : null;
     const form = $("#task-form"); clearErrors(form);
     relPicker(form, canManage, { editing: !!task || !!(opts && opts.fixed) });
-    $("#task-dialog-title").textContent = task ? "Edit task" : "Add a task";
+    $("#task-dialog-title").textContent = task ? "Edit task" : `Add a task${forWhom()}`;
     $("#save-task").textContent = task ? "Save changes" : "Add task";
     $("#task-title").value = task ? task.title : "";
     $("#task-due").value = task && C.parseLocal(task.due) ? task.due : defaultDue();
@@ -2984,10 +3007,10 @@
   function taskProofHint() {
     const r = R();
     $("#task-proof-hint").textContent = r.mode === "owner-pup" ? `${personName(r.pup)} hands these in from the app; the task counts (and earns its points) once you approve them. You can also send it back.`
-      : r.mode === "equal" ? "Whoever does it hands these in, and the other person checks them before it counts."
+      : r.mode === "equal" ? `${partnerNameOf(state)} hands these in from the app; the task counts (and earns its points) once you approve them. You can also send it back.`
       : "You'll add these when you finish the task. They stay on this phone.";
   }
-  relPickHooks["task-form"] = () => { taskProofHint(); if (routeDraft) routeAutoHint(); };
+  relPickHooks["task-form"] = () => { if (!editingTaskId) $("#task-dialog-title").textContent = `Add a task${forWhom()}`; taskProofHint(); if (routeDraft) routeAutoHint(); };
 
   $("#add-task-open").addEventListener("click", () => openTaskDialog(null));
 
@@ -3106,7 +3129,7 @@
     }
     // Ticking off someone else's task locks it: it can't be undone (2.13.7).
     if (e.target.checked && t && C.tickLocks(state, t, state.deviceId) && !C.needsProof(t)
-      && !await ask(`Mark done for ${memberName(t.assignee || R().pup)}?`, "Once you mark it done it's locked: nobody can undo it. The points go to them.", "Mark done")) { e.target.checked = false; return; }
+      && !await ask(`Mark done for ${memberName(C.doerOf(state, t))}?`, "Once you mark it done it's locked: nobody can undo it. The points go to them.", "Mark done")) { e.target.checked = false; return; }
     if (e.target.checked) {
       const r = C.completeTask(state, id, ctx());
       if (r.ok) {
@@ -3156,7 +3179,7 @@
       if (!w) { if (t.steps) openSteps(taskId); else openWalk(taskId); return; }
       walkId = w.id;
     }
-    if (!C.canHandIn(state, t, state.deviceId)) { toast(`Only ${personName(t.assignee || R().pup)} hands this in.`); return; }
+    if (!C.canHandIn(state, t, state.deviceId)) { toast(`Only ${personName(C.doerOf(state, t))} hands this in.`); return; }
     if (C.pendingSubmission(state, taskId)) { toast("This is already waiting to be checked."); return; }
     const f = C.foldLedger(state.ledger);
     if (f.failed.has(taskId)) { toast("That task was missed, so it's locked."); return; }
@@ -3418,7 +3441,7 @@
     editingRewardId = r ? r.id : null;
     clearErrors($("#reward-form"));
     relPicker($("#reward-form"), canManage, { editing: !!r });
-    $("#reward-dialog-title").textContent = r ? "Edit reward" : "Add a reward";
+    $("#reward-dialog-title").textContent = r ? "Edit reward" : `Add a reward${forWhom()}`;
     $("#save-reward").textContent = r ? "Save changes" : "Add reward";
     $("#reward-title").value = r ? r.title : "";
     $("#reward-emoji").value = r && REWARD_EMOJI.includes(r.emoji) ? r.emoji : "🎁";
@@ -3428,6 +3451,7 @@
     openDialog($("#reward-dialog"));
     $("#reward-title").focus();
   }
+  relPickHooks["reward-form"] = () => { if (!editingRewardId) $("#reward-dialog-title").textContent = `Add a reward${forWhom()}`; };
   $("#add-reward-open").addEventListener("click", () => openRewardDialog(null));
   $("#reward-form").addEventListener("submit", (e) => {
     e.preventDefault(); clearErrors(e.currentTarget);
@@ -3458,6 +3482,7 @@
       playSound("chime"); toast(later ? `Saved for later 🎟️ It's in Saved rewards.` : `Enjoy your treat! ${r.emoji}`); save(); renderAll();
       if (later) L.burstFrom($("#ticket-panel:not([hidden])") || rd, false); else L.unwrap(r.emoji, r.title);
     }
+    else if (res.reason === "request") openRequestDialog("reward", r.id);
     else toast(res.reason === "insufficient" ? `${res.needed} more points to go` : "Reward not found");
   });
 
@@ -4016,6 +4041,12 @@
     aftercare: { title: "Aftercare and care needs", hint: "What helps you feel safe and cared for. Only you can change or remove it." },
     location: { title: "Location sharing", hint: "Lets you find each other, only while one of you looks (More → Tracker). Agreeing shares nothing yet: each of you switches on sharing your own location, and can switch it off any time. Switching it off is always okay and never earns a consequence. Either of you can withdraw." }
   };
+  // You both lead (2.24.0): the same rules, both ways.
+  const SWITCH_HINT = {
+    missed: "A task that isn't done a minute after it's due is marked missed and locked, and this many points come off whoever it was for (0–50, never below zero). It works both ways. Only tasks due after you both agree count. Never while that person is paused or near their red check-in. Near a yellow one, the one who set the task decides after you talk whether it's still due (until then it's excused). Not while a request to pause or change it, sent before the deadline, waits for an answer. Either of you can withdraw at any time, and whoever set a task can forgive it within 24 hours; after that it leaves the list.",
+    selfclick: "What one self-click costs (0–50 points), for either of you. You can then click yourselves from the home screen. Both of you agree, and either can withdraw.",
+    deduction: "How many points either of you may take off the other at once, without asking, for a broken rule. Only works while you both agree, and never while either of you is paused or after a yellow or red check-in. At most 3 a day."
+  };
   let editingAgreementId = null;
 
   /** Whether this agreement waits for you to agree to it or acknowledge it. */
@@ -4032,7 +4063,8 @@
     let status;
     const shared = C.SHARED_KINDS.includes(a.kind);
     if (shared) {
-      status = st.active ? (partnerId ? "✅ Agreed by both of you" : "✅ In effect")
+      status = st.active && !C.switchReady(state, a) ? "⏳ This had no effect while you both lead. From version 2.24 it does, once you've both agreed again"
+        : st.active ? (partnerId ? "✅ Agreed by both of you" : "✅ In effect")
         : st.withdrawn.length ? `⏸ On hold: ${st.withdrawn.map(who).join(" and ")} withdrew`
         : `⏳ Waiting for ${st.waiting.map(who).join(" and ")}`;
     } else {
@@ -4046,7 +4078,10 @@
     const myCurrent = st.agreed.includes(me);
     const mayCorrect = partnerId && (R().mode !== "owner-pup" || iAmOwner());
     if (a.kind === "consequence" && st.active && mayCorrect) buttons.push(`<button class="secondary small" data-give-consequence="${esc(a.id)}">Give</button>`);
-    if (a.kind === "deduction" && st.active && iAmOwner()) buttons.push(`<button class="secondary small" data-deduct="${esc(a.id)}">Deduct</button>`);
+    // As switches, an old agreement that did nothing until 2.24.0 asks once more (see C.switchReady).
+    const again = st.active && !C.switchReady(state, a), iAgreedAgain = again && a.consents[me].at >= C.SWITCH_SINCE;
+    if (again && !iAgreedAgain) buttons.push(`<button class="primary small" data-agree="${esc(a.id)}" data-yes="1">Agree again</button>`);
+    if (a.kind === "deduction" && st.active && !again && (iAmOwner() || switches())) buttons.push(`<button class="secondary small" data-deduct="${esc(a.id)}">Deduct</button>`);
     if (shared) {
       buttons.push(myCurrent ? `<button class="task-action" data-agree="${esc(a.id)}" data-yes="0">Withdraw</button>` : `<button class="primary small" data-agree="${esc(a.id)}" data-yes="1">Agree</button>`);
     } else if (!mine && !myCurrent) {
@@ -4132,13 +4167,14 @@
   }
   function syncKindHint() {
     const k = $("#agreement-kind").value;
-    let hint = KIND_INFO[k].hint;
+    let hint = (withRel(formRel($("#agreement-form")), switches) && SWITCH_HINT[k]) || KIND_INFO[k].hint;
     if (C.SHARED_KINDS.includes(k) && editingAgreementId) hint += " Saving a change asks your partner to agree again.";
     $("#agreement-kind-hint").textContent = hint;
     $("#agreement-points-row").hidden = k !== "consequence" && k !== "deduction" && k !== "selfclick" && k !== "missed";
     $("#agreement-points-label").textContent = k === "deduction" ? "Most points one deduction can take (1–50)" : k === "selfclick" ? "Points per self-click (0–50)" : k === "missed" ? "Points a missed task costs (0–50)" : "Points it costs when accepted (0–50)";
   }
   $("#agreement-kind").addEventListener("change", syncKindHint);
+  relPickHooks["agreement-form"] = syncKindHint;
   $("#add-agreement-open").addEventListener("click", () => openAgreementDialog(null));
 
   $("#agreement-form").addEventListener("submit", (e) => {
@@ -4223,13 +4259,13 @@
   // ------------------------------------------------------------ requests
 
   function fillRequestRewards() {
-    const rewards = state.rewards.filter((r) => !r.deleted).sort((a, b) => a.cost - b.cost);
+    const rewards = state.rewards.filter((r) => !r.deleted && !rewardIsTheirs(r)).sort((a, b) => a.cost - b.cost);
     $("#request-reward").innerHTML = rewards.map((r) => `<option value="${esc(r.id)}">${esc(r.emoji)} ${esc(r.title)} (${r.cost} pts)</option>`).join("");
   }
   /** The open tasks a request can be about (2.18.6): mine to do, plus today's routine steps. */
   function requestableTasks() {
-    const now = Date.now(), me = state.deviceId, r = R(), list = [];
-    const mineToDo = (t) => r.mode !== "owner-pup" || (t.assignee || r.pup) === me;
+    const now = Date.now(), me = state.deviceId, list = [];
+    const mineToDo = (t) => C.canHandIn(state, t, me);
     for (const t of C.visibleTasks(state, now).open) if (mineToDo(t) && !t.routineId) list.push({ id: t.id, label: t.title });
     for (const b of C.routineBoard(state, now)) {
       if (b.today) b.steps.forEach((t) => { if (!b.folded.done.has(t.id) && !b.folded.failed.has(t.id) && mineToDo(t)) list.push({ id: t.id, label: `${b.routine.title}: ${t.title}`, step: true }); });
@@ -4238,7 +4274,7 @@
   }
   /** The routines a request can ask to pause as a whole (2.21.0). */
   function askableRoutines() {
-    return C.routineBoard(state, Date.now()).filter((b) => b.routine.active && !C.pendingRoutineRequest(state, b.routine.id)).map((b) => b.routine);
+    return C.routineBoard(state, Date.now()).filter((b) => b.routine.active && C.taskSide(state, b.routine, state.deviceId) !== "theirs" && !C.pendingRoutineRequest(state, b.routine.id)).map((b) => b.routine);
   }
   /** What the request form's chosen task or routine is due, for the pause's preview. */
   function requestedTask() {
@@ -4395,7 +4431,7 @@
     const can = C.canDeduct(state, Date.now());
     if (!can.ok) { await ask("Not right now", can.reason, "OK", { alertOnly: true }); return; }
     deductingAgreementId = a.id;
-    const pup = R().pup;
+    const pup = state.partner.deviceId;
     $("#deduct-summary").textContent = `${a.title}: up to ${a.points} pts. ${personName(pup)} has ${C.foldLedger(state.ledger, pup).balance} pts.`;
     $("#deduct-points").max = String(a.points); $("#deduct-points").value = "1";
     $("#deduct-reason").value = ""; $("#err-deduct").textContent = "";
@@ -5039,7 +5075,7 @@
       const rm = R();
       $("#role-mode").textContent = !state.partner ? (state.profile.role === "solo" ? "Just you: you set up and do everything." : "Not paired yet: you can do everything until you pair.")
         : rm.mode === "owner-pup" ? (iAmOwner() ? `You're the ${ownerWord().toLowerCase()}; ${personName(rm.pup)} is your ${pupWord().toLowerCase()}.` : `You're the ${pupWord().toLowerCase()}; ${personName(rm.owner)} is your ${ownerWord().toLowerCase()}.`)
-        : `You and ${partnerNameOf(state)} both lead: you have the same controls and your own points. To have one of you lead, choose ${ownerWord()} on one phone and ${pupWord()} on the other.`;
+        : `You and ${partnerNameOf(state)} both lead: what you set (tasks, routines, goals, rewards) is for ${partnerNameOf(state)}, and what they set is for you, with the same rules both ways. You each have your own points. To have one of you lead, choose ${ownerWord()} on one phone and ${pupWord()} on the other.`;
       $$("#role-group label").forEach((l) => { const input = $("input", l); if (input && l.lastChild && l.lastChild.nodeType === 3) l.lastChild.textContent = " " + roleLabel(input.value); });
     });
   }
@@ -6165,7 +6201,8 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     const r = b.routine, st = b.streak;
     const next = C.STREAK_BONUS.find(([d]) => st.current < d);
     let body;
-    const asked = canManage() || !state.partner ? null : C.pendingRoutineRequest(state, r.id);
+    const iLead = leads(r);
+    const asked = iLead || !state.partner ? null : C.pendingRoutineRequest(state, r.id);
     if (!r.active) body = `<p class="muted tiny">Resting for now. The streak waits.</p>`;
     else if (b.pausedAll && !b.steps.length) body = "";
     else if (b.later) body = `<p class="muted tiny">🗓️ Starts ${esc(startsLabel(b.startsOn || r.start))}.</p>`;
@@ -6180,18 +6217,18 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
       <div class="routine-head" data-fold-routine="${esc(foldKey)}">
         <span class="routine-emoji" aria-hidden="true">${esc(r.emoji)}</span>
         <div class="routine-name"><strong>${esc(r.title)}</strong>
-          <div class="task-meta">${relChip()}By ${esc(fmtTime(r.by))} · ${esc(daysLabel(r.days))}${b.today && b.steps.length ? ` · ${allDone ? "✨ " : ""}${b.done}/${b.steps.length} today` : ""}</div></div>
+          <div class="task-meta">${relChip(r)}By ${esc(fmtTime(r.by))} · ${esc(daysLabel(r.days))}${b.today && b.steps.length ? ` · ${allDone ? "✨ " : ""}${b.done}/${b.steps.length} today` : ""}</div></div>
         <span class="routine-tools"><span class="streak-chip${st.current ? "" : " cold"}" title="Best: ${st.best} days" aria-label="${st.current} days in a row, best ${st.best}"><span class="flame" aria-hidden="true">🔥</span> ${st.current}</span>
         ${native && !headless ? `<button type="button" class="task-action speak-btn" data-speak-routine="${esc(r.id)}" data-rel="${esc(relOf(state))}" data-speak-key="r:${esc(r.id)}" aria-label="Read ${esc(r.title)} aloud" title="Read aloud">🔊</button>` : ""}
-        ${headless || !r.active || b.pausedAll ? "" : canManage() ? `<button type="button" class="task-action" data-routine-pause="${esc(r.id)}" aria-label="Pause all of ${esc(r.title)}" title="Pause the whole routine">⏸️</button>`
+        ${headless || !r.active || b.pausedAll ? "" : iLead ? `<button type="button" class="task-action" data-routine-pause="${esc(r.id)}" aria-label="Pause all of ${esc(r.title)}" title="Pause the whole routine">⏸️</button>`
           : state.partner && !asked ? `<button type="button" class="task-action" data-routine-ask="${esc(r.id)}" aria-label="Ask to pause all of ${esc(r.title)}" title="Ask to pause the whole routine">🙋</button>` : ""}
-        ${canManage() ? `<button class="task-action" data-edit-routine="${esc(r.id)}" aria-label="Edit ${esc(r.title)}">Edit</button>` : ""}
+        ${iLead ? `<button class="task-action" data-edit-routine="${esc(r.id)}" aria-label="Edit ${esc(r.title)}">Edit</button>` : ""}
         <button type="button" class="routine-fold" data-fold-routine="${esc(foldKey)}" aria-expanded="${folded ? "false" : "true"}" aria-label="${folded ? "Show" : "Hide"} the steps of ${esc(r.title)}"></button></span>
       </div>
-      ${b.pausedAll ? `<p class="muted tiny routine-off">⏸️ The whole routine is paused until ${esc(fmtUseBy(C.toMillis(b.pausedAll + "T12:00")))}. The streak waits.${canManage() ? ` <button type="button" class="link-button" data-routine-resume="${esc(r.id)}">Bring it back now</button>` : ""}</p>` : ""}
+      ${b.pausedAll ? `<p class="muted tiny routine-off">⏸️ The whole routine is paused until ${esc(fmtUseBy(C.toMillis(b.pausedAll + "T12:00")))}. The streak waits.${iLead ? ` <button type="button" class="link-button" data-routine-resume="${esc(r.id)}">Bring it back now</button>` : ""}</p>` : ""}
       ${asked ? `<p class="muted tiny"><span class="chip-wait">🙋 Asked to pause the whole routine ${esc(pauseLength(asked))}</span></p>` : ""}
       ${folded ? "" : body}
-      ${folded || !b.paused.length ? "" : `<div class="routine-paused">${b.paused.map((x) => `<p class="muted tiny">⏸️ <b>${esc(x.title)}</b> is paused until ${esc(fmtUseBy(C.toMillis(x.pausedUntil + "T12:00")))}.${canManage() ? ` <button type="button" class="link-button" data-step-resume="${esc(r.id)}:${esc(x.id)}">Bring it back now</button>` : ""}</p>`).join("")}</div>`}
+      ${folded || !b.paused.length ? "" : `<div class="routine-paused">${b.paused.map((x) => `<p class="muted tiny">⏸️ <b>${esc(x.title)}</b> is paused until ${esc(fmtUseBy(C.toMillis(x.pausedUntil + "T12:00")))}.${iLead ? ` <button type="button" class="link-button" data-step-resume="${esc(r.id)}:${esc(x.id)}">Bring it back now</button>` : ""}</p>`).join("")}</div>`}
       ${folded ? "" : allDone ? `<p class="routine-done">✨ All done today${st.current > 1 ? `: ${st.current} days in a row` : ""}!</p>` : ""}
       ${bonus && !folded ? `<p class="muted tiny">${esc(bonus)}</p>` : ""}
     </article>`);
@@ -6199,7 +6236,8 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
 
   function renderRoutines() {
     // Several partners: your own routines first, then shared ones, then the ones you oversee.
-    const cards = eachShown(() => { const rank = iAmPup() || R().mode === "solo" ? 0 : iAmOwner() ? 2 : 1; return C.routineBoard(state, Date.now()).map((b) => ({ rank, html: routineCard(b) })); })
+    const RANK = { mine: 0, shared: 1, theirs: 2 };
+    const cards = eachShown(() => C.routineBoard(state, Date.now()).map((b) => ({ rank: RANK[C.taskSide(state, b.routine, state.deviceId)], html: routineCard(b) })))
       .flat().sort((a, b) => a.rank - b.rank).map((x) => x.html);
     const manage = shownRels().some((st) => withRel(st, canManage));
     const panel = $("#routine-panel");
@@ -6231,7 +6269,7 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     editingRoutineId = r ? r.id : null;
     clearErrors($("#routine-form"));
     relPicker($("#routine-form"), canManage, { editing: !!r });
-    $("#routine-dialog-title").textContent = r ? "Edit routine" : "Add a routine";
+    $("#routine-dialog-title").textContent = r ? "Edit routine" : `Add a routine${forWhom()}`;
     $("#save-routine").textContent = r ? "Save changes" : "Add routine";
     $("#routine-title").value = r ? r.title : "";
     $("#routine-emoji").value = r && ROUTINE_EMOJI.includes(r.emoji) ? r.emoji : "🌅";
@@ -6250,6 +6288,7 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     openDialog($("#routine-dialog"));
     $("#routine-title").focus();
   }
+  relPickHooks["routine-form"] = () => { if (!editingRoutineId) $("#routine-dialog-title").textContent = `Add a routine${forWhom()}`; };
   $("#add-routine-open").addEventListener("click", () => openRoutineDialog(null));
   $("#routine-add-step").addEventListener("click", () => stepRow(null).querySelector(".step-title").focus());
   $("#routine-steps").addEventListener("click", (e) => {
@@ -6306,18 +6345,18 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     const done = g.stages.filter((s) => s.doneAt).length, total = g.stages.length;
     const finished = C.goalFinished(g);
     const next = g.stages.find((s) => !s.doneAt);
-    const canMark = C.canMarkGoal(state, state.deviceId);
+    const canMark = C.canMarkGoal(state, state.deviceId, g);
     const pct = Math.round((done / total) * 100);
     const stages = g.stages.map((s) => `<li class="${s.doneAt ? "done" : s === next ? "next" : ""}"><span aria-hidden="true">${s.doneAt ? "✅" : s === next ? "👉" : "◽"}</span> ${esc(s.title)}${s.points ? ` <span class="muted tiny">+${s.points}</span>` : ""}${s.doneAt ? ` <span class="muted tiny">${esc(fmtWhen(s.doneAt))}</span>` : ""}</li>`).join("");
     const buttons = [];
     if (next && canMark) buttons.push(`<button class="primary small" data-mark-stage="${esc(g.id)}">✓ ${esc(next.title)} done</button>`);
     if (done && canMark) buttons.push(`<button class="task-action" data-undo-stage="${esc(g.id)}">Undo last</button>`);
-    if (canManage()) buttons.push(`<button class="task-action" data-edit-goal="${esc(g.id)}" aria-label="Edit ${esc(g.title)}">Edit</button>`);
+    if (leads(g)) buttons.push(`<button class="task-action" data-edit-goal="${esc(g.id)}" aria-label="Edit ${esc(g.title)}">Edit</button>`);
     return tagRel(`<article class="agreement goal ${finished ? "finished" : ""}">
       <h4><span aria-hidden="true">${esc(g.emoji)}</span> ${esc(g.title)}${finished ? ` <span class="chip-proof">🏆 Reached</span>` : ""}</h4>
       ${g.details ? `<p class="agreement-details">${esc(g.details)}</p>` : ""}
       <div class="goal-track" role="progressbar" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${done}" aria-label="${done} of ${total} stages"><div style="width:${pct}%"></div></div>
-      <p class="task-meta">${relChip()}${done} of ${total} stage${total === 1 ? "" : "s"}${!canMark && next ? ` · your ${esc(ownerWord().toLowerCase())} marks stages done` : ""}</p>
+      <p class="task-meta">${relChip(g)}${done} of ${total} stage${total === 1 ? "" : "s"}${!canMark && next ? ` · ${switches() ? esc(partnerNameOf(state)) : `your ${esc(ownerWord().toLowerCase())}`} marks stages done` : ""}</p>
       <ol class="goal-stages">${stages}</ol>
       ${buttons.length ? `<div class="task-actions">${buttons.join("")}</div>` : ""}
     </article>`);
@@ -6336,7 +6375,7 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     editingGoalId = g ? g.id : null;
     clearErrors($("#goal-form"));
     relPicker($("#goal-form"), canManage, { editing: !!g });
-    $("#goal-dialog-title").textContent = g ? "Edit goal" : "Add a goal";
+    $("#goal-dialog-title").textContent = g ? "Edit goal" : `Add a goal${forWhom()}`;
     $("#save-goal").textContent = g ? "Save changes" : "Add goal";
     $("#goal-title").value = g ? g.title : "";
     $("#goal-emoji").value = g && GOAL_EMOJI.includes(g.emoji) ? g.emoji : "🎯";
@@ -6354,9 +6393,9 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     $("#goal-title").focus();
   }
   function goalHint() {
-    $("#goal-hint").textContent = R().mode === "owner-pup" ? `You mark each stage done when ${personName(R().pup)} gets there; the points go to them.` : "Mark each stage done when you get there.";
+    $("#goal-hint").textContent = R().mode === "owner-pup" ? `You mark each stage done when ${personName(R().pup)} gets there; the points go to them.` : switches() ? `You mark each stage done when ${partnerNameOf(state)} gets there; the points go to them.` : "Mark each stage done when you get there.";
   }
-  relPickHooks["goal-form"] = goalHint;
+  relPickHooks["goal-form"] = () => { if (!editingGoalId) $("#goal-dialog-title").textContent = `Add a goal${forWhom()}`; goalHint(); };
   $("#add-goal-open").addEventListener("click", () => openGoalDialog(null));
   $("#goal-form").addEventListener("submit", (e) => {
     e.preventDefault(); clearErrors(e.currentTarget);
@@ -6647,11 +6686,11 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
     const targets = allRels().filter((st) => st.partner && !C.canClick(st)).map((st) => ({ id: relOf(st), name: partnerNameOf(st) }));
     const tasks = [];
     for (const st of allRels()) withRel(st, () => {
-      const me = state.deviceId, r = C.roles(state);
+      const me = state.deviceId;
       const add = (t, routine) => {
-        // Only what this phone's person does: an owner's list is their pup's to do.
-        if (r.mode === "owner-pup" && (t.assignee || r.pup) !== me) return;
-        const proof = C.needsProof(t) && !C.canSkipProof(state, me);
+        // Only what this phone's person does: an owner's list is their pup's to do (as switches, what you set is theirs).
+        if (C.taskSide(state, t, me) === "theirs") return;
+        const proof = C.needsProof(t) && !C.canSkipProof(state, me, t);
         tasks.push({ id: t.id, title: names ? t.title : routine ? "Routine step" : "Task", routine: names ? routine : "", due: C.toMillis(t.due) || 0,
           points: t.points, proof: proof ? 1 : 0, waiting: proof && C.pendingSubmission(state, t.id) ? 1 : 0, who: many() ? partnerNameOf(state) : "", opens: C.opensAt(state, t) });
       };

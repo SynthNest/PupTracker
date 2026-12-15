@@ -157,6 +157,7 @@ button:disabled{opacity:.55;cursor:default}
 .reward-top{display:flex;justify-content:space-between;align-items:start}
 .reward-emoji{font-size:32px}
 .reward-card h3{overflow-wrap:anywhere}
+.reward-card .reward-who{flex:none;margin:0 0 4px;font-size:12px;font-weight:600;color:var(--accent-text)}
 .reward-card p{font-size:13px;color:var(--muted);flex:1;margin:0 0 12px;overflow-wrap:anywhere}
 .reward-foot{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .tag{font-size:11px;color:var(--gold);background:var(--gold-bg);padding:5px 9px;border-radius:99px;white-space:nowrap}

@@ -517,6 +517,98 @@
   function canManage(state, by) { const r = roles(state); return r.mode !== "owner-pup" || r.owner === by; }
   const NOT_OWNER = [{ field: "_", message: "Only the owner can do this. Send a request instead." }];
 
+  // ------------------------------------------------------------ switches: who leads what (2.24.0)
+  //
+  // When both lead ("equal"), each person leads what they set for the other. So every task, routine, goal and reward is
+  // for one of them (`assignee` on a task, `for` on the rest), and the other one leads it, with exactly the rules of
+  // owner and pup: the lead sets it, changes it, checks proof, forgives, pauses; the doer does it and can ask. Nobody
+  // sets things for themselves, or a switch could give themselves points.
+
+  /** From then on a switch's "missed tasks" and "deductions" agreements do something; before, they had no effect. */
+  const SWITCH_SINCE = Date.UTC(2026, 11, 15);
+
+  /** The other person, seen from `id` (null when this isn't one of the two). */
+  function otherOf(state, id) {
+    const ids = consentMembers(state);
+    return ids.length === 2 && ids.includes(id) ? ids.find((x) => x !== id) : null;
+  }
+  /** Who a task, routine or goal is for. null: as switches, when nothing says who (then both may do it, as before). */
+  function doerOf(state, x) {
+    const r = roles(state);
+    if (r.mode === "owner-pup") return r.pup;
+    if (r.mode === "solo") return state.deviceId;
+    if (!x) return null;
+    const ids = consentMembers(state), who = x.assignee || x.for;
+    if (ids.includes(who)) return who;
+    const home = x.routineId ? (state.routines || []).find((y) => y.id === x.routineId) : null; // a step is its routine's
+    if (home) return doerOf(state, home);
+    return otherOf(state, ids.includes(x.createdBy) ? x.createdBy : x.updatedBy); // set by one, so for the other
+  }
+  /** Who leads it: the owner; as switches, the one it isn't for; on your own, you. */
+  function leadOf(state, x) {
+    const r = roles(state);
+    return r.mode === "owner-pup" ? r.owner : r.mode === "solo" ? state.deviceId : otherOf(state, doerOf(state, x));
+  }
+  /** May `by` change, pause, remove or decide about this task, routine or goal? */
+  function canLead(state, x, by) {
+    if (roles(state).mode === "solo") return true;
+    const lead = leadOf(state, x);
+    return lead === null || lead === by;
+  }
+  /** Who may ask for a reward: "" for either (as switches, one from before 2.24). */
+  function rewardFor(state, r) {
+    const m = roles(state);
+    if (m.mode !== "equal") return m.mode === "owner-pup" ? m.pup : state.deviceId;
+    return r && consentMembers(state).includes(r.for) ? r.for : "";
+  }
+  function canEditReward(state, r, by) {
+    return roles(state).mode === "equal" ? rewardFor(state, r) !== by : canManage(state, by);
+  }
+  /** What someone adds as a switch is for the other one. */
+  function forOther(state, by) { const who = roles(state).mode === "equal" ? otherOf(state, by) : null; return who ? { for: who } : {}; }
+  /** As switches: write down who a task is for before "updatedBy" changes (until then that may be what says it). */
+  function keepDoer(state, task) {
+    if (task.assignee || roles(state).mode !== "equal") return;
+    const who = doerOf(state, task);
+    if (who) task.assignee = who;
+  }
+  const NOT_LEAD = [{ field: "_", message: "This one was set for you. Ask to have it changed instead." }];
+  function notLead(state) { return roles(state).mode === "equal" ? NOT_LEAD : NOT_OWNER; }
+
+  /**
+   * Settle who everything from before 2.24 is for, the same way on both phones: whoever did it last (a repeating task,
+   * a routine, a goal's stages), else the one who didn't set it. Owner and pup: what a switch was to do, and is now
+   * the owner's, becomes the pup's. No new timestamps: nothing really changed. Returns true when something was settled.
+   */
+  function settleDoers(state) {
+    const r = roles(state);
+    let changed = false;
+    if (r.mode === "owner-pup") {
+      const f = state.tasks.some((t) => t.assignee === r.owner) ? foldLedger(state.ledger) : null;
+      if (f) for (const t of state.tasks) if (t.assignee === r.owner && !f.done.has(t.id) && !f.failed.has(t.id)) { t.assignee = r.pup; changed = true; }
+      return changed;
+    }
+    if (r.mode !== "equal") return false;
+    const ids = consentMembers(state), known = (id) => ids.includes(id);
+    const routines = (state.routines || []).filter((x) => !known(x.for)), goals = (state.goals || []).filter((x) => !known(x.for));
+    const tasks = state.tasks.filter((t) => !known(t.assignee));
+    if (!tasks.length && !routines.length && !goals.length) return false;
+    const last = new Map(), byId = new Map(state.tasks.map((t) => [t.id, t]));
+    for (const e of sortLedger(state.ledger)) {
+      const who = forOf(e);
+      if (!known(who)) continue;
+      const t = e.type === "complete" ? byId.get(e.taskId) : null;
+      if (t) { last.set("t:" + t.id, who); last.set(t.routineId ? "r:" + t.routineId : "s:" + t.seriesId, who); }
+      else if (String(e.id).startsWith("l-gs-")) for (const g of goals) if (e.id.startsWith(`l-gs-${g.id.slice(3)}-`)) last.set("g:" + g.id, who);
+    }
+    const settle = (x, key, who) => { if (who && x[key] !== who) { x[key] = who; changed = true; } };
+    for (const x of routines) settle(x, "for", last.get("r:" + x.id) || doerOf(state, x));
+    for (const x of goals) settle(x, "for", last.get("g:" + x.id) || doerOf(state, x));
+    const home = new Map((state.routines || []).map((x) => [x.id, x.for]));
+    for (const t of tasks) settle(t, "assignee", last.get("t:" + t.id) || (t.routineId ? home.get(t.routineId) : last.get("s:" + t.seriesId)) || doerOf(state, t));
+    return changed;
+  }
+
   // ------------------------------------------------------------ ledger
 
   function sortLedger(ledger) {
@@ -738,7 +830,7 @@
     if (!v.ok) return { ok: false, errors: v.errors };
     const r = roles(state);
     v.value.due = firstDueFrom(v.value, ctx.now);
-    const task = { id: newId("t"), ...v.value, ...(r.mode === "owner-pup" ? { assignee: r.pup } : {}), seriesId: newId("s"), dueSetAt: ctx.now, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
+    const task = { id: newId("t"), ...v.value, ...(r.mode === "owner-pup" ? { assignee: r.pup } : r.mode === "equal" ? { assignee: otherOf(state, ctx.by) } : {}), seriesId: newId("s"), dueSetAt: ctx.now, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
     state.tasks.push(task);
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-added", ref: task.id, text: task.title });
     return { ok: true, task };
@@ -753,6 +845,7 @@
     if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const task = findTask(state, id);
     if (!task) return { ok: false, errors: [{ field: "id", message: "Task not found." }] };
+    if (!canLead(state, task, ctx.by)) return { ok: false, errors: notLead(state) };
     const lock = editLock(state, task, ctx.now);
     if (lock) return { ok: false, reason: lock, errors: [{ field: "_", message: lock === "done" ? "This task is done, so it can't be changed." : "The next one hasn't opened yet. You can change it once it opens." }] };
     const v = validateTaskInput(input, { align: true });
@@ -764,6 +857,7 @@
     if (!v.value.notBefore) delete task.notBefore; // the lock was taken off
     if (input && input.route === null) delete task.route; // the route was taken off (2.19.0)
     if (input && input.steps === null) delete task.steps; // the step goal was taken off (2.20.0)
+    keepDoer(state, task);
     Object.assign(task, v.value, { updatedAt: nextStamp(task.updatedAt, ctx.now), updatedBy: ctx.by }, moved ? { dueSetAt: ctx.now } : {});
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-edited", ref: task.id, text: task.title });
     return { ok: true, task };
@@ -785,6 +879,8 @@
     if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const task = findTask(state, id);
     if (!task) return { ok: false };
+    if (!canLead(state, task, ctx.by)) return { ok: false, errors: notLead(state) };
+    keepDoer(state, task);
     task.deleted = true; task.updatedAt = nextStamp(task.updatedAt, ctx.now); task.updatedBy = ctx.by;
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-deleted", ref: task.id, text: task.title });
     return { ok: true, task };
@@ -802,13 +898,13 @@
     const opens = opensAt(state, task, folded);
     if (opens && ctx.now < opens) return { ok: false, reason: "not-yet", opensAt: opens };
     // A task that needs proof is done when its proof is approved; only an owner can tick it straight away.
-    if (needsProof(task) && !ctx.proofOk && !canSkipProof(state, ctx.by)) return { ok: false, reason: "proof" };
+    if (needsProof(task) && !ctx.proofOk && !canSkipProof(state, ctx.by, task)) return { ok: false, reason: "proof" };
     const pend = pendingSubmission(state, id);
     if (pend && !ctx.proofOk) closeSubmission(pend, "approved", "", ctx);
-    // The points go to the pup the task is for, even when the owner ticks it on their behalf.
+    // The points go to the one the task is for, even when the one who leads ticks it on their behalf.
     // After an undo, the new tick goes after it in the ledger even if this phone's clock is behind the undo's (2.14.2).
     const lastUndo = state.ledger.reduce((m, e) => (e.type === "reopen" && e.taskId === id && e.at > m ? e.at : m), -Infinity);
-    state.ledger.push({ id: newId("l"), type: "complete", taskId: id, title: task.title, points: task.points, at: lastUndo > -Infinity ? nextStamp(lastUndo, ctx.now) : ctx.now, by: ctx.by, for: task.assignee || ctx.earner || earnerFor(state, ctx.by), due: task.due });
+    state.ledger.push({ id: newId("l"), type: "complete", taskId: id, title: task.title, points: task.points, at: lastUndo > -Infinity ? nextStamp(lastUndo, ctx.now) : ctx.now, by: ctx.by, for: doerOf(state, task) || ctx.earner || earnerFor(state, ctx.by), due: task.due });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-completed", ref: id, text: task.title });
     const next = addNextOccurrence(state, task, ctx);
     return { ok: true, next, points: task.points };
@@ -854,6 +950,7 @@
   function addNextOccurrence(state, task, ctx) {
     const nd = nextDue({ ...task, due: usualDue(task) }, ctx.now); // a short pause (2.21.0) moved only this copy
     if (!nd || state.tasks.some((t) => !t.deleted && t.seriesId === task.seriesId && t.due === nd)) return null;
+    keepDoer(state, task);
     const { yellow, yellowAt, notBefore, dueFrom, ...base } = task; // a decision after a yellow, and a "can't be done before", were about this copy only
     const next = { ...base, id: newId("t"), due: nd, repeat: { ...task.repeat, days: (task.repeat.days || []).slice() }, dueSetAt: ctx.now, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
     state.tasks.push(next);
@@ -862,9 +959,19 @@
 
   // ------------------------------------------------------------ missed tasks (agreed in advance)
 
+  /**
+   * As switches, agreements about missed tasks and deductions did nothing before 2.24.0. One made then only counts once
+   * both have agreed to it again: nobody loses points by an update.
+   */
+  function switchReady(state, a) {
+    if (roles(state).mode !== "equal" || !["missed", "deduction"].includes(a.kind)) return true;
+    const c = a.consents || {};
+    return consentMembers(state).every((id) => c[id] && c[id].yes && c[id].at >= SWITCH_SINCE);
+  }
+
   /** The "missed tasks" agreement in effect, if both people agreed to it. Its points are taken per missed task. */
   function missedAgreement(state, now) {
-    return (state.agreements || []).filter((a) => !a.deleted && a.kind === "missed" && agreementStatus(state, a, now).active)
+    return (state.agreements || []).filter((a) => !a.deleted && a.kind === "missed" && agreementStatus(state, a, now).active && switchReady(state, a))
       .sort((x, y) => y.updatedAt - x.updatedAt)[0] || null;
   }
 
@@ -874,12 +981,8 @@
     return Math.max(0, ...consentMembers(state).map((id) => (c[id] && c[id].v === a.updatedAt && c[id].yes ? c[id].at : 0)));
   }
 
-  /** Whose points a missed task costs: the pup's tasks in owner/pup mode, your own on your own. Equals: nobody. */
-  function missTarget(state, task) {
-    const r = roles(state);
-    if (r.mode === "owner-pup") return task.assignee || r.pup;
-    return r.mode === "solo" ? state.deviceId : null;
-  }
+  /** Whose points a missed task costs: whoever it's for (the pup; as switches since 2.24.0, the one who does it). */
+  function missTarget(state, task) { return doerOf(state, task); }
 
   /**
    * A task due while its person is paused, or within a day of their red check-in, never counts as missed. Within a day
@@ -958,8 +1061,9 @@
   function decideYellow(state, taskId, due, ctx) {
     const t = state.tasks.find((x) => x.id === taskId && !x.deleted);
     if (!t) return { ok: false, reason: "That task is gone." };
+    keepDoer(state, t);
     const who = missTarget(state, t);
-    if (!who || !canDecideYellow(state, ctx.by, who)) return { ok: false, reason: "Only their owner decides this." };
+    if (!who || !canDecideYellow(state, ctx.by, who)) return { ok: false, reason: roles(state).mode === "equal" ? "The one who set it decides this." : "Only their owner decides this." };
     t.yellow = due ? "due" : "wait"; t.yellowAt = ctx.now;
     t.updatedAt = Math.max(ctx.now, t.updatedAt + 1); t.updatedBy = ctx.by;
     let points = 0;
@@ -1075,10 +1179,10 @@
     return out;
   }
 
-  /** Who may forgive a missed task: the owner in owner/pup mode; on your own, you. */
-  function canForgive(state, by) {
+  /** Who may forgive a missed task: whoever leads it (the owner; as switches, the one it isn't for); on your own, you. */
+  function canForgive(state, by, task) {
     const r = roles(state);
-    return r.mode === "owner-pup" ? r.owner === by : r.mode === "solo";
+    return r.mode === "owner-pup" ? r.owner === by : r.mode === "solo" || (!!task && leadOf(state, task) === by);
   }
 
   /**
@@ -1086,11 +1190,11 @@
    * (2.21.0) it's ticked off at once instead and earns its points, as if it had been done.
    */
   function forgiveMiss(state, taskId, ctx, asDone) {
-    if (!canForgive(state, ctx.by)) return { ok: false, reason: "Only the owner can forgive a missed task." };
     const f = foldLedger(state.ledger).failed.get(taskId);
     const task = state.tasks.find((t) => t.id === taskId);
+    if (!canForgive(state, ctx.by, task)) return { ok: false, reason: roles(state).mode === "equal" ? "Only the one who set it can forgive a missed task." : "Only the owner can forgive a missed task." };
     if (!f || !task) return { ok: false, reason: "That task isn't missed." };
-    if (asDone && needsProof(task) && !canSkipProof(state, ctx.by)) return { ok: false, reason: "This one needs proof. Forgive it so it opens again, then hand it in." };
+    if (asDone && needsProof(task) && !canSkipProof(state, ctx.by, task)) return { ok: false, reason: "This one needs proof. Forgive it so it opens again, then hand it in." };
     const when = Math.max(ctx.now, f.at);
     state.ledger.push({ id: newId("l-fg"), type: "forgive", taskId, title: cleanText(`Forgiven: ${task.title}`, 140), points: f.points ? -f.points : 0, at: when, by: ctx.by, for: forOf(f) });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "task-forgiven", ref: taskId, text: task.title });
@@ -1144,16 +1248,13 @@
     return (state.submissions || []).some((x) => !x.deleted && x.taskId === task.id && x.status !== "withdrawn" && x.at <= limit);
   }
 
-  /** Who hands in proof: the pup in owner/pup mode; otherwise anyone. */
-  function canHandIn(state, task, by) {
-    const r = roles(state);
-    return r.mode !== "owner-pup" || (task.assignee || r.pup) === by;
-  }
+  /** Who hands in proof: the one the task is for. */
+  function canHandIn(state, task, by) { return (doerOf(state, task) || by) === by; }
 
-  /** Only an owner may tick a proof task without a hand-in (say they saw it done). */
-  function canSkipProof(state, by) {
+  /** Only the one who leads it (the owner; as switches, the one it isn't for) may tick a proof task without a hand-in. */
+  function canSkipProof(state, by, task) {
     const r = roles(state);
-    return r.mode === "owner-pup" && r.owner === by;
+    return r.mode === "owner-pup" ? r.owner === by : r.mode === "equal" && !!task && leadOf(state, task) === by;
   }
 
   function closeSubmission(sub, status, reply, ctx) {
@@ -1173,7 +1274,7 @@
     const task = findTask(state, taskId);
     if (!task) return no("That task is gone.");
     if (!needsProof(task)) return no("This task doesn't need proof.");
-    if (!canHandIn(state, task, ctx.by)) return no("The pup hands in proof for their own tasks.");
+    if (!canHandIn(state, task, ctx.by)) return no(roles(state).mode === "equal" ? "The one it's for hands in the proof." : "The pup hands in proof for their own tasks.");
     const folded = foldLedger(state.ledger);
     if (folded.done.has(taskId)) return no("This task is already done.");
     if (folded.failed.has(taskId)) return no("This task was missed, so it's locked.");
@@ -1918,9 +2019,10 @@
     state.routines = state.routines || [];
     let r = id ? findRoutine(state, id) : null;
     if (id && !r) return { ok: false, errors: [{ field: "title", message: "Routine not found." }] };
+    if (r && !canLead(state, r, ctx.by)) return { ok: false, errors: notLead(state) };
     if (!r) {
       if (state.routines.filter((x) => !x.deleted).length >= LIMITS.routines) return { ok: false, errors: [{ field: "title", message: "Too many routines." }] };
-      r = { id: newId("rt"), start: dateKey(new Date(ctx.now)), createdAt: ctx.now, createdBy: ctx.by, deleted: false };
+      r = { id: newId("rt"), start: dateKey(new Date(ctx.now)), createdAt: ctx.now, createdBy: ctx.by, deleted: false, ...forOther(state, ctx.by) };
       state.routines.push(r);
     }
     // A step's pause (2.20.2) stays when the routine is edited, unless the edit says otherwise.
@@ -1956,6 +2058,7 @@
     if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const r = findRoutine(state, id);
     if (!r) return { ok: false };
+    if (!canLead(state, r, ctx.by)) return { ok: false, errors: notLead(state) };
     Object.assign(r, { deleted: true, updatedAt: Math.max(ctx.now, r.updatedAt + 1), updatedBy: ctx.by });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "routine-deleted", ref: id, text: r.title });
     syncRoutineTasks(state, ctx);
@@ -2010,7 +2113,7 @@
         if (passed && ex && !settled(ex) && toMillis(ex.due) > toMillis(due)) fields.due = ex.due; // never moved into the past
         if (ex && ex.dueFrom === due) fields.due = ex.due; // paused for some hours today (2.21.0)
         if (!ex) {
-          const task = { id, ...fields, repeat: defaultRepeat("none", due), routineId: r.id, ...(r0.mode === "owner-pup" ? { assignee: r0.pup } : {}), seriesId: `s-${r.id}-${w.step.id}`, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
+          const task = { id, ...fields, repeat: defaultRepeat("none", due), routineId: r.id, ...(r0.mode !== "solo" && doerOf(state, r) ? { assignee: doerOf(state, r) } : {}), seriesId: `s-${r.id}-${w.step.id}`, createdAt: ctx.now, updatedAt: ctx.now, updatedBy: ctx.by, deleted: false };
           state.tasks.push(task); byId.set(id, task); changed = true;
           continue;
         }
@@ -2030,11 +2133,8 @@
     return changed;
   }
 
-  /** Whose routine it is: the pup's in owner/pup mode, yours on your own, anyone's as equals (null). */
-  function routinePerson(state) {
-    const r = roles(state);
-    return r.mode === "owner-pup" ? r.pup : r.mode === "solo" ? state.deviceId : null;
-  }
+  /** Whose routine it is: the pup's, yours on your own, as switches the one it was set for. */
+  function routinePerson(state, routine) { return doerOf(state, routine); }
 
   /** Local dates (YYYY-MM-DD) on which `who` was paused or checked in yellow or red: they never break a streak. */
   function daysOff(state, who, now) {
@@ -2075,7 +2175,7 @@
       if (!byDay.has(k)) byDay.set(k, []);
       byDay.get(k).push(t);
     }
-    const off = daysOff(state, routinePerson(state), now);
+    const off = daysOff(state, routinePerson(state, r), now);
     const todayKey = dateKey(new Date(now));
     const start = parseDateKey(r.start);
     let run = 0, best = 0, runStart = "", lastBy = "";
@@ -2116,7 +2216,7 @@
       if (r.deleted || !r.bonus) continue;
       const s = routineStreak(state, r, ctx.now);
       if (!s.current || !s.runStart) continue;
-      const who = routinePerson(state) || s.lastBy;
+      const who = routinePerson(state, r) || s.lastBy;
       if (!who) continue;
       for (const [days, times] of STREAK_BONUS) {
         if (s.current < days) continue;
@@ -2165,7 +2265,7 @@
   /** Is this task done and locked (see lockedDone)? folded: foldLedger(ledger), optional. */
   function doneLocked(state, id, folded) { return lockedDone((folded || foldLedger(state.ledger)).done.get(id)); }
   /** Would `by` ticking this task off lock it (it's someone else's, 2.13.7)? */
-  function tickLocks(state, task, by) { return !!task && (task.assignee || earnerFor(state, by)) !== by; }
+  function tickLocks(state, task, by) { return !!task && (doerOf(state, task) || by) !== by; }
 
   /** Undo a completion. The next occurrence of a routine (if any) is kept. Not a locked one (2.13.7). */
   function reopenTask(state, id, ctx) {
@@ -2218,9 +2318,10 @@
     if (!v.ok) return { ok: false, errors: v.errors };
     let reward = id ? state.rewards.find((r) => r.id === id && !r.deleted) : null;
     if (id && !reward) return { ok: false, errors: [{ field: "id", message: "Reward not found." }] };
+    if (reward && !canEditReward(state, reward, ctx.by)) return { ok: false, errors: notLead(state) };
     if (!reward) {
       if (state.rewards.filter((r) => !r.deleted).length >= LIMITS.rewards) return { ok: false, errors: [{ field: "title", message: "Too many rewards." }] };
-      reward = { id: newId("r"), deleted: false };
+      reward = { id: newId("r"), deleted: false, ...forOther(state, ctx.by) };
       state.rewards.push(reward);
     }
     Object.assign(reward, v.value, { updatedAt: nextStamp(reward.updatedAt, ctx.now), updatedBy: ctx.by });
@@ -2231,7 +2332,7 @@
   function deleteReward(state, id, ctx) {
     if (!canManage(state, ctx.by)) return { ok: false };
     const r = state.rewards.find((x) => x.id === id && !x.deleted);
-    if (!r) return { ok: false };
+    if (!r || !canEditReward(state, r, ctx.by)) return { ok: false };
     r.deleted = true; r.updatedAt = nextStamp(r.updatedAt, ctx.now); r.updatedBy = ctx.by;
     addActivity(state, { at: ctx.now, by: ctx.by, type: "reward-deleted", ref: id, text: r.title });
     return { ok: true };
@@ -2240,8 +2341,8 @@
   function redeemReward(state, id, ctx, opts) {
     const r = state.rewards.find((x) => x.id === id && !x.deleted);
     if (!r) return { ok: false, reason: "missing" };
-    // In owner/pup mode the pup asks for a reward and the owner approves (see sendRequest).
-    if (roles(state).mode === "owner-pup") return { ok: false, reason: "request" };
+    // Paired, a reward is asked for and the other person approves (see sendRequest); as switches too since 2.24.0.
+    if (roles(state).mode !== "solo") return { ok: false, reason: "request" };
     const { balance } = foldLedger(state.ledger, ctx.by);
     if (balance < r.cost) return { ok: false, reason: "insufficient", needed: r.cost - balance };
     // Save it for later (2.14): the points are spent now, and a ticket waits until it's used.
@@ -2458,7 +2559,7 @@
       const dueMs = u.dueMs;
       if (!Number.isFinite(dueMs)) return;
       // The person doing the task gets the countdown; an owner gets a single reminder when the pup's task is due.
-      const forOther = r.mode === "owner-pup" && u.who !== state.deviceId;
+      const forOther = r.mode !== "solo" && !!u.who && u.who !== state.deviceId;
       const missedNote = (at) => {
         const pts = missed.points * (u.count || 1);
         out.push({
@@ -2634,9 +2735,11 @@
     const t = new Date(now);
     const monthPrefix = `${t.getFullYear()}-${pad(t.getMonth() + 1)}`;
     const monthEntries = folded.effective.filter((e) => dateKey(new Date(e.at)).startsWith(monthPrefix));
-    const { open } = visibleTasks(state);
+    // As switches, each person's own list (2.24.0).
+    const theirs = (x) => (doerOf(state, x) || person) === person;
+    const open = roles(state).mode === "equal" ? visibleTasks(state).open.filter(theirs) : visibleTasks(state).open;
     const todayKey = dateKey(t);
-    const dueToday = state.tasks.filter((x) => !x.deleted && typeof x.due === "string" && x.due.startsWith(todayKey));
+    const dueToday = state.tasks.filter((x) => !x.deleted && typeof x.due === "string" && x.due.startsWith(todayKey) && (roles(state).mode !== "equal" || theirs(x)));
     return {
       balance: folded.balance, earned: folded.earned, spent: folded.spent,
       completedTotal: folded.effective.length, open: open.length,
@@ -2652,14 +2755,12 @@
   // ------------------------------------------------------------ who does what, and what waits for you (2.6.0)
 
   /**
-   * Which side of a relationship a task is on, seen from `me`: "mine" (I do it: I'm the pup, or it's just me),
-   * "theirs" (my pup does it and I oversee it), or "shared" (equals: either of us can do it).
+   * Which side of a relationship a task (or routine, goal) is on, seen from `me`: "mine" (I do it: I'm the pup, it was
+   * set for me, or it's just me), "theirs" (they do it and I oversee it), or "shared" (nothing says who it's for).
    */
   function taskSide(state, task, me) {
-    const r = roles(state);
-    if (r.mode === "solo") return "mine";
-    if (r.mode === "equal") return "shared";
-    return (task.assignee || r.pup) === me ? "mine" : "theirs";
+    const who = roles(state).mode === "solo" ? me : doerOf(state, task);
+    return who === null ? "shared" : who === me ? "mine" : "theirs";
   }
 
   /** Today's tasks on the given sides (all when `sides` is empty): how many are due and how many are done. */
@@ -2911,7 +3012,7 @@
 
   /**
    * A pup may click themselves for the price agreed with the owner (a "selfclick" agreement).
-   * On your own, or as equals without such an agreement, it is free, unless this person is someone's pup in another
+   * As switches it's the same for both (2.24.0). On your own it is free, unless this person is someone's pup in another
    * relationship (`others`: this phone's other relationships): then they click themselves there, at the price agreed
    * with that owner (2.18.5).
    */
@@ -2929,7 +3030,7 @@
       }
     }
     const a = selfClickAgreement(state, now);
-    if (!a && r.mode === "owner-pup") return { ok: false, cost: 0, reason: "Agree a self-click price with your owner in Agreements first." };
+    if (!a && r.mode !== "solo") return { ok: false, cost: 0, reason: `Agree a self-click price with ${r.mode === "equal" ? memberNameOf(state, state.partner.deviceId) : "your owner"} in Agreements first.` };
     const cost = a ? a.points : 0;
     const bal = foldLedger(state.ledger, earnerFor(state, state.deviceId)).balance;
     if (cost > bal) return { ok: false, cost, reason: `A self-click costs ${cost} pts. You need ${cost - bal} more.` };
@@ -2993,13 +3094,13 @@
       }
       if (e.type === "forgive" && forOf(e) === toId) add(`fg:${e.id}`, e.at, "forgive", `💖 ${name} forgave a missed task`, String(e.title || "").replace(/^Forgiven:\s*/, "") + (e.points ? ` (+${Math.abs(e.points)} pts back)` : ""));
       if (e.type === "redeem" && forOf(e) === me && !String(e.id).startsWith("l-rq-") && !String(e.id).startsWith("l-tk-")) add(`ru:${e.id}`, e.at, "reward-used", `🎁 ${name} used a reward`, `${e.title} (${Math.abs(e.points)} pts)`);
-      if (String(e.id).startsWith("l-sc") && r.mode === "owner-pup" && r.owner === toId) add(`sc:${e.id}`, e.at, "self-click", `🔔 ${name} clicked themselves`, `${Math.abs(e.points)} pts`);
+      if (String(e.id).startsWith("l-sc") && (r.mode === "equal" || (r.mode === "owner-pup" && r.owner === toId))) add(`sc:${e.id}`, e.at, "self-click", `🔔 ${name} clicked themselves`, `${Math.abs(e.points)} pts`);
     }
     // A routine: once, when all of a day's steps are done (by me, for me).
     if (r.mode === "owner-pup" ? r.pup === me && r.owner === toId : r.mode === "equal") {
       const folded = foldLedger(state.ledger);
       for (const rt of state.routines || []) {
-        if (rt.deleted) continue;
+        if (rt.deleted || (r.mode === "equal" && (doerOf(state, rt) || me) !== me)) continue;
         const byDay = new Map();
         for (const t of state.tasks) if (!t.deleted && t.routineId === rt.id) { const k = String(t.due).slice(0, 10); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(t); }
         for (const [k, list] of byDay) {
@@ -3012,14 +3113,15 @@
       }
     }
     // What I did, from my activity: tasks of theirs changed or removed, rewards and goals added, agreements answered, breaks.
-    const forThem = (t) => !!t && !t.routineId && (r.mode === "owner-pup" ? (t.assignee || r.pup) === toId && r.owner === me : r.mode === "equal");
+    const leadsThem = (x) => !!x && (r.mode === "owner-pup" ? r.pup === toId && r.owner === me : r.mode === "equal" && (doerOf(state, x) || toId) === toId);
+    const forThem = (t) => !!t && !t.routineId && leadsThem(t);
     for (const a of state.activity || []) {
       if (a.by !== me || !a.at) continue;
       const t = tasks.get(a.ref);
       if (a.type === "task-edited" && forThem(t) && !t.deleted) add(`te:${a.ref}:${a.at}`, a.at, "task-edit", `✏️ ${name} changed a task`, `${t.title}${shortDue(t.due)}`);
       if (a.type === "task-deleted" && forThem(t)) add(`tx:${a.ref}:${a.at}`, a.at, "task-removed", `🗑️ ${name} removed a task`, a.text);
       if (a.type === "reward-added" && (r.mode === "owner-pup" ? r.owner === me && r.pup === toId : r.mode === "equal")) add(`rn:${a.ref}`, a.at, "reward-new", `🎁 New reward from ${name}`, a.text);
-      if (a.type === "goal-added" && (r.mode === "owner-pup" ? r.owner === me && r.pup === toId : r.mode === "equal")) add(`gn:${a.ref}`, a.at, "goal-new", `🎯 New goal from ${name}`, a.text);
+      if (a.type === "goal-added" && leadsThem((state.goals || []).find((g) => g.id === a.ref))) add(`gn:${a.ref}`, a.at, "goal-new", `🎯 New goal from ${name}`, a.text);
       if (a.type === "agreement-agreed" || a.type === "agreement-acknowledged" || a.type === "agreement-withdrawn") {
         const yes = a.type !== "agreement-withdrawn";
         add(`aa:${a.ref}:${a.at}:${yes ? "yes" : "no"}`, a.at, "agreement-answer", yes ? `📜 ${name} agreed` : `📜 ${name} withdrew from an agreement`, a.text);
@@ -3117,13 +3219,13 @@
     }
     const r = roles(state);
     for (const rt of state.routines || []) {
-      if (!rt.deleted && rt.createdBy === me && r.mode === "owner-pup" && r.pup === toId) add("rt:" + rt.id, rt.createdAt, "task", `${rt.emoji} New routine from ${name}`, rt.title);
+      if (!rt.deleted && rt.createdBy === me && r.mode !== "solo" && doerOf(state, rt) === toId) add("rt:" + rt.id, rt.createdAt, "task", `${rt.emoji} New routine from ${name}`, rt.title);
     }
     for (const e of state.ledger || []) {
       if (e.id.startsWith("l-rb-") && e.by === me && forOf(e) === toId) add("rb:" + e.id, e.at, "note", "🔥 Streak bonus!", `${String(e.title || "").replace(/^🔥\s*/, "")} (+${e.points} pts)`);
     }
     for (const g of state.goals || []) {
-      if (g.deleted || r.mode !== "owner-pup" || r.pup !== toId) continue;
+      if (g.deleted || r.mode === "solo" || doerOf(state, g) !== toId) continue;
       for (const st of g.stages) {
         if (!st.doneAt || st.doneBy !== me) continue;
         const last = st === g.stages[g.stages.length - 1];
@@ -3905,8 +4007,8 @@
   function findGoal(state, id) { return (state.goals || []).find((g) => g.id === id && !g.deleted) || null; }
   function goalFinished(g) { return !!g && g.stages.length > 0 && g.stages.every((s) => s.doneAt); }
 
-  /** Who marks stages done: the owner in owner/pup mode; otherwise anyone. */
-  function canMarkGoal(state, by) { const r = roles(state); return r.mode !== "owner-pup" || r.owner === by; }
+  /** Who marks stages done: whoever leads the goal (the owner; as switches, the one it isn't for); on your own, you. */
+  function canMarkGoal(state, by, g) { return canLead(state, g, by); }
 
   /**
    * Add or change a goal. Stages already done stay as they are (first, in order); the stages given are the
@@ -3917,6 +4019,7 @@
     const i = input || {};
     let g = id ? findGoal(state, id) : null;
     if (id && !g) return { ok: false, errors: [{ field: "title", message: "Goal not found." }] };
+    if (g && !canLead(state, g, ctx.by)) return { ok: false, errors: notLead(state) };
     const done = g ? g.stages.filter((s) => s.doneAt) : [];
     const doneIds = new Set(done.map((s) => s.id));
     const todo = (Array.isArray(i.stages) ? i.stages : []).filter((s) => !(isObj(s) && doneIds.has(s.id)))
@@ -3926,7 +4029,7 @@
     state.goals = state.goals || [];
     if (!g) {
       if (state.goals.filter((x) => !x.deleted).length >= LIMITS.goals) return { ok: false, errors: [{ field: "title", message: "Too many goals." }] };
-      g = { id: newId("gl"), createdAt: ctx.now, createdBy: ctx.by, deleted: false };
+      g = { id: newId("gl"), createdAt: ctx.now, createdBy: ctx.by, deleted: false, ...forOther(state, ctx.by) };
       state.goals.push(g);
     }
     Object.assign(g, v.value, { updatedAt: Math.max(ctx.now, (g.updatedAt || 0) + 1), updatedBy: ctx.by });
@@ -3937,7 +4040,7 @@
   function deleteGoal(state, id, ctx) {
     if (!canManage(state, ctx.by)) return { ok: false };
     const g = findGoal(state, id);
-    if (!g) return { ok: false };
+    if (!g || !canLead(state, g, ctx.by)) return { ok: false };
     Object.assign(g, { deleted: true, updatedAt: Math.max(ctx.now, g.updatedAt + 1), updatedBy: ctx.by });
     addActivity(state, { at: ctx.now, by: ctx.by, type: "goal-deleted", ref: id, text: g.title });
     return { ok: true };
@@ -3945,16 +4048,16 @@
 
   const stageKey = (g, s) => `${g.id.slice(3)}-${s.id}-${s.round}`;
 
-  /** Mark the next stage done: its points go to the pup (or whoever marks it, as equals). */
+  /** Mark the next stage done: its points go to the one the goal is for. */
   function markStage(state, goalId, ctx) {
     const g = findGoal(state, goalId);
     if (!g) return { ok: false, reason: "That goal is gone." };
-    if (!canMarkGoal(state, ctx.by)) return { ok: false, reason: "Your owner marks stages done." };
+    if (!canMarkGoal(state, ctx.by, g)) return { ok: false, reason: roles(state).mode === "equal" ? "The one who set the goal marks stages done." : "Your owner marks stages done." };
     const stage = g.stages.find((s) => !s.doneAt);
     if (!stage) return { ok: false, reason: "Every stage is done already." };
     stage.doneAt = ctx.now; stage.doneBy = ctx.by;
     g.updatedAt = Math.max(ctx.now, g.updatedAt + 1); g.updatedBy = ctx.by;
-    const who = earnerFor(state, ctx.by);
+    const who = doerOf(state, g) || earnerFor(state, ctx.by);
     const id = "l-gs-" + stageKey(g, stage);
     if (stage.points && !state.ledger.some((e) => e.id === id)) {
       state.ledger.push({ id, type: "adjust", points: stage.points, at: ctx.now, by: ctx.by, for: who, title: cleanText(`${g.emoji} ${stage.title}`, 140) });
@@ -3967,7 +4070,7 @@
   /** Undo the last stage marked done (its points come off again). */
   function undoStage(state, goalId, ctx) {
     const g = findGoal(state, goalId);
-    if (!g || !canMarkGoal(state, ctx.by)) return { ok: false };
+    if (!g || !canMarkGoal(state, ctx.by, g)) return { ok: false };
     const stage = g.stages.filter((s) => s.doneAt).pop();
     if (!stage) return { ok: false };
     const given = state.ledger.find((e) => e.id === "l-gs-" + stageKey(g, stage));
@@ -4175,10 +4278,12 @@
 
   function canDeduct(state, now) {
     const r = roles(state);
-    if (r.mode !== "owner-pup" || r.owner !== state.deviceId) return { ok: false, reason: "Only the owner can deduct points, once paired with the pup." };
+    // As switches either may, from the other one, within what both agreed (2.24.0).
+    if (r.mode === "solo" || (r.mode === "owner-pup" && r.owner !== state.deviceId)) return { ok: false, reason: "Only the owner can deduct points, once paired with the pup." };
+    const from = state.partner.deviceId;
     const notReady = partnerReadiness(state, now);
     if (notReady) return { ok: false, reason: notReady };
-    const recent = state.ledger.filter((e) => e.id.startsWith("l-d-") && forOf(e) === r.pup && now - e.at < 86400000).length;
+    const recent = state.ledger.filter((e) => e.id.startsWith("l-d-") && forOf(e) === from && now - e.at < 86400000).length;
     if (recent >= LIMITS.deductionsPerDay) return { ok: false, reason: `There have already been ${recent} deductions in the last 24 hours.` };
     return { ok: true };
   }
@@ -4191,7 +4296,8 @@
   function deductPoints(state, agreementId, input, ctx) {
     const a = state.agreements.find((x) => x.id === agreementId && !x.deleted);
     if (!a || a.kind !== "deduction") return { ok: false, errors: [{ field: "_", message: "Choose a deduction allowance you both agreed to." }] };
-    if (!agreementStatus(state, a, ctx.now).active) return { ok: false, errors: [{ field: "_", message: "Your pup needs to agree to this allowance first." }] };
+    if (!agreementStatus(state, a, ctx.now).active) return { ok: false, errors: [{ field: "_", message: roles(state).mode === "equal" ? "You both need to agree to this allowance first." : "Your pup needs to agree to this allowance first." }] };
+    if (!switchReady(state, a)) return { ok: false, errors: [{ field: "_", message: "You both need to agree to this again first: it did nothing yet when you agreed to it." }] };
     const can = canDeduct(state, ctx.now);
     if (!can.ok) return { ok: false, errors: [{ field: "_", message: can.reason }] };
     const i = input || {};
@@ -4199,9 +4305,9 @@
     if (!Number.isInteger(pts) || pts < 1 || pts > a.points) return { ok: false, errors: [{ field: "points", message: `Choose 1–${a.points} points.` }] };
     const reason = cleanText(i.reason, LIMITS.consequenceReason);
     if (!reason) return { ok: false, errors: [{ field: "reason", message: "Say briefly why." }] };
-    const pup = roles(state).pup;
+    const pup = state.partner.deviceId;
     const cost = Math.min(pts, Math.max(0, foldLedger(state.ledger, pup).balance));
-    if (cost <= 0) return { ok: false, errors: [{ field: "points", message: "Your pup has no points to take." }] };
+    if (cost <= 0) return { ok: false, errors: [{ field: "points", message: `${roles(state).mode === "equal" ? memberNameOf(state, pup) : "Your pup"} has no points to take.` }] };
     const e = { id: newId("l-d"), type: "adjust", points: -cost, at: ctx.now, by: ctx.by, for: pup, title: cleanText(`➖ ${reason}`, 140) };
     state.ledger.push(e);
     addActivity(state, { at: ctx.now, by: ctx.by, type: "points-deducted", ref: e.id, text: `${cost} pts: ${reason}` });
@@ -4302,6 +4408,7 @@
     if (i.kind === "task" && i.routineId) { // pausing a whole routine (2.21.0)
       const rt = findRoutine(state, i.routineId);
       if (!rt) return no("routineId", "That routine is gone.");
+      if ((doerOf(state, rt) || ctx.by) !== ctx.by) return no("routineId", "You set that one, so you can pause it yourself.");
       if (i.change !== "pause") return no("change", "Choose what should happen to it.");
       const why = i.minutes !== undefined ? delayRoutineError(state, rt, i.minutes, ctx.now) : pauseUntilError(null, i.until, ctx.now);
       if (why) return no("until", why);
@@ -4312,6 +4419,7 @@
       const folded = foldLedger(state.ledger);
       const t = openCopyOf(state, i.taskId, folded);
       if (!t) return no("taskId", "That task is already done or gone.");
+      if ((doerOf(state, t) || ctx.by) !== ctx.by) return no("taskId", "You set that one, so you can change it yourself.");
       if (!TASK_CHANGES.includes(i.change)) return no("change", "Choose what should happen to it.");
       let until = "", minutes = 0;
       if (i.change === "pause" && i.minutes !== undefined) { // for some hours and minutes (2.21.0)
@@ -4339,6 +4447,7 @@
     if (i.kind === "reward") {
       const rw = state.rewards.find((x) => x.id === i.rewardId && !x.deleted);
       if (!rw) return no("rewardId", "Choose a reward.");
+      if ((rewardFor(state, rw) || ctx.by) !== ctx.by) return no("rewardId", "That reward isn't for you.");
       const bal = foldLedger(state.ledger, earnerFor(state, ctx.by)).balance;
       if (bal < rw.cost) return no("rewardId", `You need ${rw.cost - bal} more points for that.`);
       rewardId = rw.id; title = rw.title; cost = rw.cost;
@@ -4365,6 +4474,8 @@
    */
   function applyTaskChange(state, q, ctx) {
     if (!canManage(state, ctx.by)) return "Only the one who sets the tasks can do that.";
+    const about = q.routineId ? findRoutine(state, q.routineId) : openCopyOf(state, q.taskId) || state.tasks.find((x) => x.id === q.taskId);
+    if (about && !canLead(state, about, ctx.by)) return "Only the one who set it can do that.";
     if (q.routineId) { // the whole routine (2.21.0)
       if (!findRoutine(state, q.routineId)) return "";
       if (q.minutes) {
@@ -4437,6 +4548,7 @@
     if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const t = openCopyOf(state, taskId);
     if (!t) return no("That task is already done or gone.");
+    if (!canLead(state, t, ctx.by)) return { ok: false, errors: notLead(state) };
     const why = pauseUntilError(t, until, ctx.now);
     if (why) return no(why);
     if (t.routineId) return pauseRoutineStep(state, t.routineId, t2s(t), until, ctx);
@@ -4477,6 +4589,7 @@
       due = `${day}T23:59`;
       if (!cap || toMillis(due) <= ctx.now) return false;
     }
+    keepDoer(state, t);
     t.dueFrom = usualDue(t);
     t.due = due;
     t.dueSetAt = ctx.now; t.updatedAt = nextStamp(t.updatedAt, ctx.now); t.updatedBy = ctx.by;
@@ -4489,6 +4602,7 @@
     if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const t = openCopyOf(state, taskId);
     if (!t) return no("That task is already done or gone.");
+    if (!canLead(state, t, ctx.by)) return { ok: false, errors: notLead(state) };
     const why = delayError(t, minutes, ctx.now);
     if (why) return no(why);
     delayDue(state, t, minutes, ctx);
@@ -4500,6 +4614,7 @@
     if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const r = findRoutine(state, routineId);
     if (!r) return no("That routine is gone.");
+    if (!canLead(state, r, ctx.by)) return { ok: false, errors: notLead(state) };
     const why = delayRoutineError(state, r, minutes, ctx.now);
     if (why) return no(why);
     const steps = openSteps(state, r.id, dateKey(new Date(ctx.now)));
@@ -4516,6 +4631,7 @@
     if (!canManage(state, ctx.by)) return { ok: false, errors: NOT_OWNER };
     const r = findRoutine(state, routineId);
     if (!r) return no("That routine is gone.");
+    if (!canLead(state, r, ctx.by)) return { ok: false, errors: notLead(state) };
     const was = routinePausedUntil(r, dateKey(new Date(ctx.now)));
     if (until) {
       const why = pauseUntilError(null, until, ctx.now);
@@ -4539,6 +4655,7 @@
     const r = findRoutine(state, routineId);
     const step = r && r.steps.find((x) => x.id === stepId);
     if (!step) return no("That step is gone.");
+    if (!canLead(state, r, ctx.by)) return { ok: false, errors: notLead(state) };
     if (until) {
       const why = pauseUntilError(null, until, ctx.now);
       if (why) return no(why);
@@ -4566,6 +4683,7 @@
       if (!(toMillis(x.due) > toMillis(usual) && toMillis(x.due) <= toMillis(due))) continue;
       x.deleted = true; x.updatedAt = nextStamp(x.updatedAt, ctx.now); x.updatedBy = ctx.by;
     }
+    keepDoer(state, t);
     if (due !== t.due) delete t.dueFrom;
     t.due = due;
     if (!t.notBefore || toMillis(t.notBefore) < from) t.notBefore = nb;
@@ -4712,10 +4830,13 @@
     validateRewardInput(r, { strict: true }).errors.forEach((e) => fail(errors, `${path}.${e.field}`, e.message));
     if (!Number.isFinite(r.updatedAt)) fail(errors, `${path}.updatedAt`, "invalid timestamp");
     if (typeof r.deleted !== "boolean") fail(errors, `${path}.deleted`, "must be true/false");
+    validateFor(r, path, errors);
   }
+  /** Who it's for, as switches (2.24.0; not there otherwise, or from an older app). */
+  function validateFor(x, path, errors) { if (x.for !== undefined && (typeof x.for !== "string" || !ID_RE.test(x.for))) fail(errors, `${path}.for`, "invalid"); }
 
   function cleanReward(r) {
-    return { id: r.id, ...validateRewardInput(r, { strict: true }).value, updatedAt: r.updatedAt, updatedBy: String(r.updatedBy || "").slice(0, LIMITS.idLength), deleted: r.deleted };
+    return { id: r.id, ...validateRewardInput(r, { strict: true }).value, updatedAt: r.updatedAt, updatedBy: String(r.updatedBy || "").slice(0, LIMITS.idLength), deleted: r.deleted, ...(r.for ? { for: r.for } : {}) };
   }
 
   function validateMeta(x, path, errors, keys) {
@@ -4791,22 +4912,24 @@
     validateMeta(r, path, errors, ["createdAt", "updatedAt"]);
     if (typeof r.createdBy !== "string") fail(errors, `${path}.createdBy`, "invalid");
     if (!parseDateKey(r.start)) fail(errors, `${path}.start`, "invalid date");
+    validateFor(r, path, errors);
     validateRoutineInput(r, { strict: true }).errors.forEach((e) => fail(errors, `${path}.${e.field}`, e.message));
   }
 
   function cleanRoutine(r) {
-    return { id: r.id, ...validateRoutineInput(r, { strict: true }).value, start: r.start, createdAt: r.createdAt, createdBy: r.createdBy, updatedAt: r.updatedAt, updatedBy: String(r.updatedBy || r.createdBy), deleted: r.deleted };
+    return { id: r.id, ...validateRoutineInput(r, { strict: true }).value, start: r.start, createdAt: r.createdAt, createdBy: r.createdBy, updatedAt: r.updatedAt, updatedBy: String(r.updatedBy || r.createdBy), deleted: r.deleted, ...(r.for ? { for: r.for } : {}) };
   }
 
   function validateGoalRecord(g, path, errors) {
     if (!isObj(g)) return fail(errors, path, "must be an object");
     validateMeta(g, path, errors, ["createdAt", "updatedAt"]);
     if (typeof g.createdBy !== "string") fail(errors, `${path}.createdBy`, "invalid");
+    validateFor(g, path, errors);
     validateGoalInput(g, { strict: true }).errors.forEach((e) => fail(errors, `${path}.${e.field}`, e.message));
   }
 
   function cleanGoal(g) {
-    return { id: g.id, ...validateGoalInput(g, { strict: true }).value, createdAt: g.createdAt, createdBy: g.createdBy, updatedAt: g.updatedAt, updatedBy: String(g.updatedBy || g.createdBy), deleted: g.deleted };
+    return { id: g.id, ...validateGoalInput(g, { strict: true }).value, createdAt: g.createdAt, createdBy: g.createdBy, updatedAt: g.updatedAt, updatedBy: String(g.updatedBy || g.createdBy), deleted: g.deleted, ...(g.for ? { for: g.for } : {}) };
   }
 
   function validateLetterRecord(l, path, errors) {
@@ -5174,6 +5297,7 @@
   function cleanPartner(p) {
     if (!isObj(p) || typeof p.deviceId !== "string" || !ID_RE.test(p.deviceId)) return null;
     const out = { deviceId: p.deviceId, name: cleanText(p.name, LIMITS.name) || "Partner", role: ROLES.includes(p.role) ? p.role : "solo", pairedAt: Number.isFinite(p.pairedAt) ? p.pairedAt : 0 };
+    if (Number.isFinite(p.rulesAt) && p.rulesAt > 0) out.rulesAt = p.rulesAt; // when their app was first seen to know the 2.24 switch rules
     const l = p.lock;
     if (isObj(l) && typeof l.owner === "string" && ID_RE.test(l.owner) && typeof l.pup === "string" && ID_RE.test(l.pup) && l.owner !== l.pup) {
       out.lock = { owner: l.owner, pup: l.pup, at: Number.isFinite(l.at) ? l.at : 0 };
@@ -5330,6 +5454,8 @@
 
   // ------------------------------------------------------------ sync (local Wi-Fi, no server)
 
+  const SWITCH_RULES = 1;
+
   /** The shared part of the state sent to a paired partner. Settings stay on each device. */
   function syncPayload(state, now) {
     touchMember(state, now);
@@ -5347,14 +5473,20 @@
         routines: state.routines || [], goals: state.goals || [], letters: state.letters || [], reviewPlan: state.reviewPlan || defaultReviewPlan(),
         reactions: state.reactions || [], chatStates: state.chatStates || [], chats: state.chats || [], tickets: state.tickets || [],
         taskNotes: state.taskNotes || [],
-        walks: state.walks || []
+        walks: state.walks || [],
+        rules: SWITCH_RULES // this app knows who leads what between switches (2.24.0)
       }
     };
   }
 
-  /** The pup's side, when this phone is the owner's (else null). Things dated before the pairing are the pup's own past. */
+  /**
+   * The pup's side, when this phone is the owner's (else null). Things dated before the pairing are the pup's own past.
+   * As switches (2.24.0) the partner is the pup of what's for them (`both`), from when their app was first seen to know
+   * these rules: an older app still lets them do more, and refusing that would only make the two phones differ.
+   */
   function pupSide(local) {
     const r = roles(local);
+    if (r.mode === "equal") return local.partner.rulesAt ? { pup: local.partner.deviceId, since: local.partner.rulesAt, both: true } : null;
     return r.mode === "owner-pup" && r.owner === local.deviceId ? { pup: r.pup, since: (local.partner && local.partner.pairedAt) || 0 } : null;
   }
 
@@ -5372,14 +5504,19 @@
     const out = [];
     for (const t of list) {
       const known = mine.get(t.id);
-      if (t.updatedBy !== side.pup || (t.createdAt || 0) < side.since) { out.push(t); continue; }
+      if (side.both) {
+        if (t.updatedBy !== side.pup || t.updatedAt < side.since) { out.push(t); continue; }
+        // What they lead is theirs to set and change; who it's for never changes.
+        const who = doerOf(local, known || t);
+        if (who !== side.pup) { out.push({ ...t, ...(who ? { assignee: who } : {}) }); continue; }
+      } else if (t.updatedBy !== side.pup || (t.createdAt || 0) < side.since) { out.push(t); continue; }
       if (known) continue; // keep this phone's version
       if (t.routineId) {
         const rt = routines.get(t.routineId), step = rt && rt.steps.find((s) => s.id === t2s(t));
-        if (step && t.id.startsWith(`t-rt-${rt.id.slice(3)}-`)) out.push({ ...t, points: Math.min(t.points, step.points), proof: step.proof ? { ...step.proof } : null });
+        if (step && doerOf(local, rt) === side.pup && t.id.startsWith(`t-rt-${rt.id.slice(3)}-`)) out.push({ ...t, points: Math.min(t.points, step.points), proof: step.proof ? { ...step.proof } : null });
         continue;
       }
-      const sib = local.tasks.find((x) => x.seriesId === t.seriesId && !x.routineId);
+      const sib = local.tasks.find((x) => x.seriesId === t.seriesId && !x.routineId && doerOf(local, x) === side.pup);
       if (sib) {
         const copy = { ...t, points: Math.min(t.points, sib.points), proof: sib.proof ? { ...sib.proof } : null, title: sib.title };
         if (sib.route) copy.route = normalizeRoute(sib.route); else delete copy.route; // 2.19.0: the route is the owner's
@@ -5408,12 +5545,14 @@
     const walks = (local.walks || []).concat(remote.walks || []).filter((w) => w && !w.deleted && w.by === pup);
     const ok = (e) => {
       if (e.by !== pup || e.at < side.since) return true;
+      if (side.both && forOf(e) !== pup) return true; // what they lead: they tick off, forgive and reward as an owner does
       if (e.type === "forgive") return false;
       // A completion is worth what the task is worth here, and only for a task this phone knows, ticked once it was
       // open (2.16.0: not before its "can't be done before").
       if (e.type === "complete") {
         const t = taskById.get(e.taskId);
         const nb = t && t.notBefore ? toMillis(t.notBefore) : 0;
+        if (t && doerOf(local, t) !== pup) return false; // points for a task that isn't theirs
         // A route task (2.19.0) counts from the pup's own phone only with a walk that's enough by the task's rule.
         if (t && (t.route || t.steps) && !walks.some((w) => w.taskId === t.id && walkCounts(t, w))) return false;
         return !!t && !(Number.isFinite(nb) && e.at < nb);
@@ -5422,7 +5561,7 @@
       let m = /^l-rb-(.+)-\d{8}-(\d+)$/.exec(e.id);
       if (m) {
         const times = (STREAK_BONUS.find(([d]) => String(d) === m[2]) || [])[1];
-        return !!times && routines.has(m[1]) && e.points <= LIMITS.praiseMax * times;
+        return !!times && routines.has(m[1]) && doerOf(local, routines.get(m[1])) === pup && e.points <= LIMITS.praiseMax * times;
       }
       m = /^l-(qr|rqr|tkr)-(.+)$/.exec(e.id);
       if (m) {
@@ -5433,7 +5572,7 @@
     };
     return list.filter(ok).map((e) => {
       // Even one dated before the pairing (a clock can be set back): never worth more than the task.
-      const t = e.type === "complete" && e.by === pup ? taskById.get(e.taskId) : null;
+      const t = e.type === "complete" && e.by === pup && (!side.both || (e.at >= side.since && forOf(e) === pup)) ? taskById.get(e.taskId) : null;
       return t && e.points > t.points ? { ...e, points: Math.max(0, t.points) } : e;
     });
   }
@@ -5468,6 +5607,19 @@
     return String(a.updatedBy) >= String(b.updatedBy) ? a : b; // deterministic tie-break
   }
 
+  /**
+   * The newer of two copies, keeping who it's for (2.24.0: `assignee` or `for`): an older app's copy doesn't have it. Two
+   * phones that settled the same untouched item differently end up with the same answer.
+   */
+  function newerFor(key) {
+    return (a, b) => {
+      const w = newer(a, b), o = w === a ? b : a;
+      if (!o[key] || o[key] === w[key]) return w;
+      if (!w[key]) return { ...w, [key]: o[key] };
+      return a.updatedAt === b.updatedAt && a.updatedBy === b.updatedBy ? { ...w, [key]: w[key] < o[key] ? w[key] : o[key] } : w;
+    };
+  }
+
   function mergeById(a, b, pick) {
     const map = new Map();
     for (const x of a) map.set(x.id, x);
@@ -5482,7 +5634,7 @@
    */
   function mergeShared(local, remote) {
     const byCreation = (x, y) => ((x.createdAt || x.updatedAt || 0) - (y.createdAt || y.updatedAt || 0)) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
-    const tasks = mergeById(local.tasks, trustedTasksFromPartner(local, remote), newer).sort(byCreation);
+    const tasks = mergeById(local.tasks, trustedTasksFromPartner(local, remote), newerFor("assignee")).sort(byCreation);
     // If both partners completed the same routine occurrence offline, each created the same
     // "next" occurrence with a different id. Keep the lowest id and tombstone the rest.
     const bySlot = new Set();
@@ -5492,7 +5644,7 @@
       if (bySlot.has(key)) tasks[i] = { ...t, deleted: true };
       else bySlot.add(key);
     }
-    const rewards = mergeById(local.rewards, remote.rewards, newer).sort(byCreation);
+    const rewards = mergeById(local.rewards, remote.rewards, newerFor("for")).sort(byCreation);
     const ledger = sortLedger(mergeById(local.ledger, trustedFromPartner(local, remote, tasks), (x) => x));
     const activity = mergeById(local.activity, remote.activity, (x) => x).sort((x, y) => (x.at - y.at) || (x.id < y.id ? -1 : 1)).slice(-LIMITS.activity);
     const members = { ...(local.members || {}) };
@@ -5505,8 +5657,8 @@
     const consequences = trimNewest(mergeById(local.consequences || [], remote.consequences || [], newer), LIMITS.consequences);
     const requests = capRouteRequests(trimNewest(mergeById(local.requests || [], remote.requests || [], mergeRequest), LIMITS.requests));
     const submissions = trimNewest(mergeById(local.submissions || [], remote.submissions || [], newer), LIMITS.submissions);
-    const routines = mergeById(local.routines || [], remote.routines || [], newer).sort(byCreation);
-    const goals = mergeById(local.goals || [], remote.goals || [], newer).sort(byCreation);
+    const routines = mergeById(local.routines || [], remote.routines || [], newerFor("for")).sort(byCreation);
+    const goals = mergeById(local.goals || [], remote.goals || [], newerFor("for")).sort(byCreation);
     const letters = trimNewest(mergeById(local.letters || [], remote.letters || [], newer), LIMITS.letters);
     const tickets = trimNewest(mergeById(local.tickets || [], remote.tickets || [], mergeTicket), LIMITS.tickets);
     // Messages on tasks (2.18.3): each is its writer's alone. Only the partner's own come in (none written in our
@@ -5518,7 +5670,7 @@
     const theirWalks = (remote.walks || []).filter((w) => partner && w.by === partner && w.by !== me);
     const walks = trimNewest(mergeById(local.walks || [], theirWalks, (l, r) => (l.by === me ? l : r.by !== l.by ? l : newer(l, r))), LIMITS.walks);
     const reviewPlan = newer(local.reviewPlan || defaultReviewPlan(), remote.reviewPlan || defaultReviewPlan());
-    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests, submissions, routines, goals, letters, tickets, taskNotes, walks, reviewPlan, ...mergeChatData(local, remote) };
+    return { tasks, rewards, ledger, activity, members, checkins, notes, agreements, consequences, requests, submissions, routines, goals, letters, tickets, taskNotes, walks, reviewPlan, rules: remote.rules || 0, ...mergeChatData(local, remote) };
   }
 
   /** Validate a partner's sync payload before merging. */
@@ -5534,7 +5686,7 @@
     const agreements = Array.isArray(p.data && p.data.agreements) ? p.data.agreements.concat(more) : p.data && p.data.agreements;
     const v = validateData({ ...p.data, agreements, agreementsMore: undefined, settings: undefined, profile: undefined });
     if (!v.ok) return v;
-    return { ok: true, errors: [], from: p.from, data: { ...v.data, members: cleanMembers(p.data.members, p.from) || {} } };
+    return { ok: true, errors: [], from: p.from, data: { ...v.data, members: cleanMembers(p.data.members, p.from) || {}, rules: p.data.rules >= SWITCH_RULES ? SWITCH_RULES : 0 } };
   }
 
   function applyMerge(state, merged, now) {
@@ -5577,6 +5729,8 @@
     // Our own profile is authoritative for our own member record.
     touchMember(state, Math.max(now, (state.members[state.deviceId] && state.members[state.deviceId].updatedAt) || 0));
     settleRoles(state, now);
+    settleDoers(state);
+    if (merged.rules && state.partner && !state.partner.rulesAt) state.partner.rulesAt = now;
     // Notes removed here, or older than "Keep for", come back with every partner sync: take them out again right away,
     // so they're never mistaken for new ones (2.7.1: the "clicked you" message came back each time the app opened).
     pruneNotes(state, now);
@@ -5604,6 +5758,7 @@
     validPhoto, avatarLook,
     CHECKIN_COLORS, NEEDS, NOTE_EMOJI, AGREEMENT_KINDS, SHARED_KINDS, CONSEQUENCE_STATUS, ROLE_NAMES, REQUEST_KINDS, REQUEST_STATUS,
     roles, roleOf, roleLock, settleRoles, roleChangeBlocked, forgetPartner, earnerFor, pointsPerson, canManage, forOf,
+    SWITCH_SINCE, otherOf, doerOf, leadOf, canLead, rewardFor, canEditReward, settleDoers, switchReady,
     PROOF_KEEP_MS, needsProof, normalizeProof, proofLabel, proofReviewer, canReviewProof, latestSubmission, pendingSubmission, handedInOnTime,
     canHandIn, canSkipProof, submitProof, reviewProof, withdrawProof, proofToReview, proofKeepIds, proofMediaIds, settleHandIns,
     COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,

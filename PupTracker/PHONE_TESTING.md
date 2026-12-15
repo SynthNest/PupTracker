@@ -427,6 +427,20 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zzl. Switches follow the owner-and-pup rules (2.24.0, both phones need it)
+With a partner you both lead with:
+- [ ] Tasks shows "Yours to do" (from them) and "<name>'s tasks" (what you set for them), labelled from / for.
+- [ ] Add a task: the dialog says "Add a task for <name>". On their phone it has no Edit, ⏸️ or ×, only 🙋.
+- [ ] They tick it: points go to them. You tick one of theirs: "Mark done for <name>?" and it's locked.
+- [ ] A photo task: only they hand it in, you check it. A task with "Can't be done before": neither of you can tick it early.
+- [ ] They 🙋 ask to pause it; you approve; it moves on their phone too.
+- [ ] Rewards: one you add says "For <name>", has no Ask button for you; they tap Ask for it, you approve, their points go.
+- [ ] Goals and routines: only the one who set them edits, pauses or marks stages; the points go to the other.
+- [ ] Missed tasks agreement (agree it new, or "Agree again" on an old one): a missed task costs the one it was for; only
+      the one who set it can forgive it. Deductions: either can deduct from the other, within the agreement.
+- [ ] Click myself needs an agreed self-click price.
+- [ ] Older tasks from before the update show for the right person on both phones (for whoever was doing them).
+
 ## 4zzk. No more "late" for something that isn't there (2.23.3, only the phone that shows it needs it)
 - [ ] The number on Tasks and "⏰ 1 late" by a partner's name are gone when nothing late is listed on the Tasks page.
 - [ ] A routine step left undone today still says late until the day is over; a late one-off task stays late until it's done.

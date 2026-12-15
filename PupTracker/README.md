@@ -13,6 +13,17 @@ server and no third-party service**.
   - **Points and rewards are per relationship:** each Dom has their own balance and reward shop for you.
   - Everything shows on the same pages, merged. With more than one partner, each item has a small label:
     "from Alex" (they lead), "for Sam" (you lead) or "with Kit" (you both lead).
+  - **Switches follow the same rules (2.24.0).** When you both lead, each of you leads what you set for the other: a
+    task, routine, goal or reward you add is for them, and what they add is for you. For each one it then works exactly
+    as between owner and pup: only the one it's for does it, hands in proof and asks (🙋) to pause, change or take it
+    off; the one who set it changes, pauses, removes, checks proof, ticks it off having seen it (then it's locked),
+    marks goal stages and forgives. Tasks that open on a later day, missed tasks, yellow check-ins, rewards (asked for
+    and approved), deductions and self-click prices work the same both ways. Tasks shows "Yours to do" and "<name>'s
+    tasks", labelled "from" and "for". Things from before 2.24 are sorted out by themselves, the same way on both phones:
+    for whoever has been doing it, else for the one who didn't set it; rewards from before stay for either of you. A
+    "missed tasks" or "deductions" agreement made while you both led did nothing then, so it only counts once you've
+    both agreed to it again. Both phones need 2.24; until the other one has it, their app still lets them do what it
+    used to.
   - When you add a task, reward, routine, goal, note, letter or request, a **With** picker asks who it's for. It only
     lists partners where you're allowed to (a sub's phone offers tasks only for partners they lead). Check-ins and
     agreements can go to **Everyone**: each partner gets their own copy. **Red** always goes to everyone.
@@ -48,6 +59,7 @@ server and no third-party service**.
   - The pup can **click themselves** for a price both agreed in Agreements ("Self-click price", 0–50 points per click). On your own, self-clicks are free.
   - Someone who is a pup in one relationship can't click themselves for free elsewhere (2.18.5): as equals ("we both
     lead") or on their own, "Click myself" is off and says to click themselves with their owner, at the agreed price.
+  - When you both lead (2.24.0), self-clicks need an agreed price too, as for a pup.
   - Nobody can be clicked while they're paused.
   - Where clicks aren't free (the pup, or anyone with a self-click price), Settings → Sounds → **Test** plays the clicker
     only as a self-click at the agreed price, and the "task done" sound is the chime instead of the clicker (2.5.11).
@@ -157,7 +169,7 @@ server and no third-party service**.
   opened it today. Open tasks, each overseen person's tasks and the routines list also scroll on their own once long.
 - **Rewards:** add, edit and delete your own rewards and redeem them with points. Redemption history appears under Progress.
 - **Saved rewards (2.14):** a reward can be kept for later, like buying it in advance. When a pup asks for a reward
-  they can tick "🎟️ Save it for later"; when you both lead, Redeem asks "Use now" or "Save for later". The points are
+  they can tick "🎟️ Save it for later"; when you both lead, the same (2.24.0; before, Redeem asked "Use now" or "Save for later"). The points are
   spent when it's approved, and the reward waits as a ticket in **🎟️ Saved rewards** on Rewards until its holder taps
   **Use it now** (the partner is told, and it moves to Treats enjoyed). Only the holder can use it; the other person
   sees it ("Waiting for Rex to use it") but can't take it back. The holder can **Hand back** a ticket for a refund of
@@ -209,7 +221,7 @@ server and no third-party service**.
   - A task that isn't done a minute after it's due is marked **missed**: it's locked (it can't be ticked any more), the agreed points come off, and a repeating task moves on to its next time. A "missed" notification says so, even with the app closed.
   - Only tasks due after you both agreed count. Points never go below zero.
   - Never while the pup is paused, or within a day of their red check-in: those tasks are excused and stay open.
-  - **After a yellow check-in** (2.10.3) yellow means "slow down and talk": the owner (as equals, the partner) gets a 💛 card in Tasks for each of the pup's tasks due within a day of it, and after talking taps **Still due** or **Can wait**. Undecided tasks are excused, as before; an excused one stays on the card for a week with **Let it go** or **Count as missed** (the agreed points come off and it locks, unless it was done since). The pup sees 💛 "Still due", "Can wait" or "<owner> will decide after you talk" on the task, and a notification when the owner decides. A new yellow means a new talk: its tasks come back to decide. Red still excuses everything.
+  - **After a yellow check-in** (2.10.3) yellow means "slow down and talk": the owner (as switches, the one who set the task) gets a 💛 card in Tasks for each of the pup's tasks due within a day of it, and after talking taps **Still due** or **Can wait**. Undecided tasks are excused, as before; an excused one stays on the card for a week with **Let it go** or **Count as missed** (the agreed points come off and it locks, unless it was done since). The pup sees 💛 "Still due", "Can wait" or "<owner> will decide after you talk" on the task, and a notification when the owner decides. A new yellow means a new talk: its tasks come back to decide. Red still excuses everything.
   - **Not while a request waits (2.21.0):** a task (or routine) with a request to pause, change or remove it, sent before the deadline and not answered yet, isn't missed. If the other phone had already counted it, that's taken back once the request arrives. A "no" (or "I'll change it") after the deadline leaves an hour to still do it; taking the request back, or asking after the deadline, changes nothing. A routine step that waited all day is excused when the day ends.
   - **Missed tasks are listed for 24 hours (2.21.0)**, with how long is left. Without a decision they leave the list by themselves; the points stay off.
   - The owner can **Forgive** a missed task: the points come back, and either it opens again so it can be done late, or (2.21.0) it counts as done and earns its points. Either of you can withdraw the agreement at any time. On your own, you can agree with yourself.
@@ -219,7 +231,7 @@ server and no third-party service**.
   - The owner is notified (also with the app closed, with Live notifications on), sees a **📸 Handed in** card on Tasks, looks at the photos full size and plays the recording, then **Approves** (the task is done and the pup gets the points) or **Sends it back** with a message, and the pup hands it in again. The pup can also take back a hand-in before it's checked.
   - The owner can still tick a proof task directly (say they saw it done), after a confirmation.
   - Handed in by the deadline counts as on time: it's never counted as missed, however long the check takes.
-  - On your own, handing in completes the task. As equals, the other person checks it.
+  - On your own, handing in completes the task. As switches, the one who set it checks it (2.24.0).
   - Proof photos are taken live with the camera (2.10.1): there's no "choose a photo", so an old picture can't be handed in.
   - Photos never go to the gallery and the app never uploads anything: the files stay in the app's private storage on the pup's phone and are copied to the owner's phone directly over your Wi-Fi, encrypted. They're deleted 30 days after being checked; backups contain only the record, not the files.
   - The microphone is only used while you're recording, and Android asks first. Leaving the app stops a recording.
@@ -296,7 +308,7 @@ server and no third-party service**.
   done); 🔊 on an opened sealed letter reads it. Tap again to stop. It uses the phone's own text-to-speech voice
   (Samsung's or Google's, as chosen in Android's settings); leaving the app stops it.
 - **Training goals** (Progress → Training goals; set by the owner): something to work towards in stages, in order, each worth some points.
-  - The owner marks the next stage done when the pup gets there (on your own or as equals, anyone can). The points go to the pup. **Undo last** takes them off again.
+  - The owner marks the next stage done when the pup gets there (on your own, you; as switches, the one who set the goal). The points go to the pup (the one it's for). **Undo last** takes them off again.
   - Editing keeps the stages already done; the stages still to do can be renamed, reordered, added or removed.
   - A reached goal becomes a 🏆 trophy among the badges.
 - **Sealed letters** (Check-in → Sealed letters): write your partner (or, unpaired, your future self) a letter that stays sealed until a date and time, or until a training goal is reached.
