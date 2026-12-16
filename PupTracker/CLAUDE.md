@@ -163,7 +163,7 @@ exe the way people start it too: double-click / no options (2.9.0 crashed only t
     visible text via uiautomator. Off-screen WebView nodes report bounds `0 0`.
   - `adb run-as com.puptracker.app cat shared_prefs/<file>.xml` (debug builds). With `MSYS_NO_PATHCONV=1`, give adb
     Windows paths (`F:/…`), not `/f/…`.
-- Test relay: `java PupRelay.java --port 48401 --data F:\Tools\tmp\upd-test-mail --updates F:\Tools\tmp\upd-test`
+- Test relay: `java relay\src\com\puptracker\relay\PupRelay.java --port 48401 --data F:\Tools\tmp\upd-test-mail --updates F:\Tools\tmp\upd-test`
   (started via `Invoke-CimMethod Win32_Process Create`); point the emulator's relay at `10.0.2.2:48401` in Settings
   → Stay in sync when apart → relay, and set it back afterwards (see `CLAUDE.local.md`). A private test relay: add
   `--key <file> --log <file> --no-update-check`; the phones' relay address is then `10.0.2.2:48401#<first line of the
