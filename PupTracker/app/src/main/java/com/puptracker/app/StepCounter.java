@@ -12,6 +12,7 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -127,24 +128,118 @@ public final class StepCounter implements SensorEventListener {
 
     private SharedPreferences prefs() { return app.getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
 
-    /** Begin counting for a task (replaces any other session). */
+    /**
+     * Whether the counter's last reading can be the start of a count (2.24.1): it arrived after the count began or went
+     * on again (waitFrom, elapsedRealtime). An older reading may be from before steps the phone took while nobody read it
+     * (the app closed, or while counting was paused), and those mustn't count. After a restart waitFrom means nothing.
+     */
+    static boolean freshEnough(long latestAt, long waitFrom, long boot, long bootNow) {
+        return waitFrom <= 0 || Math.abs(bootNow - boot) > 60_000 || latestAt >= waitFrom;
+    }
+
+    /**
+     * The count at a moment (2.24.1), from the readings kept: { count, when (ms) } pairs, oldest first. The newest
+     * reading at or before `at`; before all of them, the oldest. A pause that reached the phone later (the app was
+     * closed) is dated to when it was made, so steps taken in the break don't count.
+     */
+    static long countAt(long[][] readings, long at, long fallback) {
+        if (readings == null || readings.length == 0) return fallback;
+        long best = readings[0][0];
+        for (long[] r : readings) if (r[1] <= at) best = r[0];
+        return best;
+    }
+
+    private static final int READINGS = 30;            // kept readings, at least READING_GAP apart: 10 minutes or more
+    private static final long READING_GAP = 20_000;
+
+    /** Keep a reading, at most READINGS of them. */
+    static long[][] addReading(long[][] list, long count, long when) {
+        int n = list == null ? 0 : list.length;
+        // The newest is always current; the one before it stays if it's READING_GAP older, so the list keeps going back.
+        boolean replace = n >= 2 && when - list[n - 2][1] < READING_GAP;
+        int keep = replace ? n - 1 : n, from = Math.max(0, keep - (READINGS - 1));
+        long[][] out = new long[keep - from + 1][];
+        for (int i = from; i < keep; i++) out[i - from] = list[i];
+        out[keep - from] = new long[]{count, when};
+        return out;
+    }
+
+    private static JSONArray json(long[][] list) throws JSONException {
+        JSONArray out = new JSONArray();
+        for (long[] r : list) out.put(new JSONArray().put(r[0]).put(r[1]));
+        return out;
+    }
+
+    static long[][] readings(JSONArray list) throws JSONException {
+        int n = list == null ? 0 : list.length();
+        long[][] out = new long[n][];
+        for (int i = 0; i < n; i++) out[i] = new long[]{list.getJSONArray(i).getLong(0), list.getJSONArray(i).getLong(1)};
+        return out;
+    }
+
+    /** Begin counting for a task (replaces any other session), from the counter's next reading. */
     public synchronized void startSession(String taskId) {
         JSONObject s = new JSONObject();
         try {
             s.put("taskId", taskId);
-            s.put("startedAt", System.currentTimeMillis());
-            long total = total();
-            s.put("base", total);
+            long now = System.currentTimeMillis();
+            s.put("startedAt", now);
+            s.put("hist", json(addReading(null, 0, now)));
+            s.put("base", -1);
             s.put("carried", 0);
             s.put("seen", 0);
             s.put("boot", bootAt());
+            s.put("waitFrom", SystemClock.elapsedRealtime());
         } catch (JSONException ignored) { }
         prefs().edit().putString("session", s.toString()).apply();
     }
 
+    /**
+     * Pause the count (2.24.1: the task was paused, or the person is): the steps up to `at` (when the pause was made, ms;
+     * 0 = now) are kept and nothing more is added until resumeSession. No-op without a session or when already paused.
+     */
+    public synchronized void pauseSession(long at) {
+        String raw = prefs().getString("session", "");
+        if (raw.isEmpty()) return;
+        try {
+            JSONObject s = new JSONObject(raw);
+            if (s.optBoolean("paused")) return;
+            session(); // brings "seen" up to date
+            s = new JSONObject(prefs().getString("session", raw));
+            if (at > 0 && at < System.currentTimeMillis()) s.put("seen", countAt(readings(s.optJSONArray("hist")), at, s.optLong("seen")));
+            s.put("paused", true);
+            s.put("pausedAt", System.currentTimeMillis());
+            prefs().edit().putString("session", s.toString()).apply();
+        } catch (JSONException e) { Log.w(TAG, "bad session"); }
+    }
+
+    /** Go on counting after a pause: from the counter's next reading, on top of the steps kept. */
+    public synchronized void resumeSession() {
+        String raw = prefs().getString("session", "");
+        if (raw.isEmpty()) return;
+        try {
+            JSONObject s = new JSONObject(raw);
+            if (!s.optBoolean("paused")) return;
+            long kept = s.optLong("seen");
+            s.put("paused", false);
+            s.remove("pausedAt");
+            long now = System.currentTimeMillis();
+            s.put("resumedAt", now);
+            s.put("hist", json(addReading(null, kept, now)));
+            s.put("base", -1);
+            s.put("carried", kept);
+            s.put("boot", bootAt());
+            s.put("waitFrom", SystemClock.elapsedRealtime());
+            prefs().edit().putString("session", s.toString()).apply();
+        } catch (JSONException e) { Log.w(TAG, "bad session"); }
+    }
+
     public synchronized void clearSession() { prefs().edit().remove("session").apply(); }
 
-    /** The session now: { taskId, startedAt, steps, waiting (no reading yet), status }, or { status } when there's none. */
+    /**
+     * The session now: { taskId, startedAt, resumedAt, steps, waiting (no reading yet), paused, pausedAt, status }, or
+     * { status } when there's none.
+     */
     public synchronized String session() {
         JSONObject out = new JSONObject();
         try {
@@ -152,11 +247,25 @@ public final class StepCounter implements SensorEventListener {
             String raw = prefs().getString("session", "");
             if (raw.isEmpty()) return out.toString();
             JSONObject s = new JSONObject(raw);
-            long[] r = since(s.optLong("base", -1), s.optLong("carried"), s.optLong("boot"), s.optLong("seen"), total(), bootAt());
-            s.put("base", r[1]); s.put("carried", r[2]); s.put("boot", r[3]); s.put("seen", r[0]);
-            prefs().edit().putString("session", s.toString()).apply();
             out.put("taskId", s.optString("taskId"));
             out.put("startedAt", s.optLong("startedAt"));
+            if (s.has("resumedAt")) out.put("resumedAt", s.optLong("resumedAt"));
+            if (s.optBoolean("paused")) {
+                out.put("steps", s.optLong("seen"));
+                out.put("waiting", false);
+                out.put("paused", true);
+                out.put("pausedAt", s.optLong("pausedAt"));
+                return out.toString();
+            }
+            long total = total(), base = s.optLong("base", -1);
+            if (base < 0 && testTotal() < 0 && !freshEnough(latestAt, s.optLong("waitFrom"), s.optLong("boot"), bootAt())) total = -1;
+            long[] r = since(base, s.optLong("carried"), s.optLong("boot"), s.optLong("seen"), total, bootAt());
+            if (total >= 0 && r[1] >= 0) {
+                long when = testTotal() >= 0 || latestAt <= 0 ? System.currentTimeMillis() : bootAt() + latestAt;
+                s.put("hist", json(addReading(readings(s.optJSONArray("hist")), r[0], when)));
+            }
+            s.put("base", r[1]); s.put("carried", r[2]); s.put("boot", r[3]); s.put("seen", r[0]);
+            prefs().edit().putString("session", s.toString()).apply();
             out.put("steps", r[0]);
             out.put("waiting", r[1] < 0);
         } catch (JSONException e) { Log.w(TAG, "bad session"); }

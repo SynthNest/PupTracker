@@ -1040,6 +1040,21 @@ public class AppActivity extends Activity {
         /** The counting session: { status, taskId, startedAt, steps, waiting } (no taskId when none). */
         @JavascriptInterface public String stepsState() { return trusted() ? StepCounter.get(AppActivity.this).session() : "{}"; }
 
+        /** Pause the count, keeping the steps up to when the pause was made (ms, "" = now) (2.24.1). */
+        @JavascriptInterface public void stepsPause(String at) {
+            if (!trusted()) return;
+            long when = 0;
+            try { when = Long.parseLong(at == null ? "" : at.trim()); } catch (NumberFormatException ignored) { }
+            StepCounter.get(AppActivity.this).pauseSession(when);
+        }
+
+        /** Go on counting after a pause, from the next reading. */
+        @JavascriptInterface public void stepsResume() {
+            if (!trusted()) return;
+            StepCounter.get(AppActivity.this).resumeSession();
+            runOnUiThread(() -> listenSteps(true));
+        }
+
         @JavascriptInterface public void stepsClear() {
             if (!trusted()) return;
             StepCounter.get(AppActivity.this).clearSession();

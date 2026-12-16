@@ -1,6 +1,8 @@
 package com.puptracker.app;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
@@ -36,5 +38,45 @@ public class StepCounterTest {
     @Test public void aCounterBelowItsStartMeansARestartToo() {
         long[] r = StepCounter.since(5000, 0, BOOT, 400, 100, BOOT);
         assertEquals(500, r[0]);
+    }
+
+    @Test public void goingOnAfterAPauseCountsOnlyNewSteps() {
+        // 1200 counted, then paused; the phone took 800 steps during the break that nobody read.
+        // Going on: carried = 1200, base = -1, and an old reading (from before the break) isn't a start.
+        assertFalse(StepCounter.freshEnough(5_000, 9_000, BOOT, BOOT));
+        long[] r = StepCounter.since(-1, 1200, BOOT, 1200, -1, BOOT);   // no usable reading yet: still 1200
+        assertEquals(1200, r[0]); assertEquals(-1, r[1]);
+        // The first new reading (total 7800, after the break) is the start: the break's steps don't count.
+        assertTrue(StepCounter.freshEnough(9_500, 9_000, BOOT, BOOT));
+        r = StepCounter.since(r[1], r[2], r[3], r[0], 7800, BOOT);
+        assertEquals(1200, r[0]);
+        r = StepCounter.since(r[1], r[2], r[3], r[0], 8100, BOOT);
+        assertEquals(1500, r[0]);
+    }
+
+    @Test public void aRestartMakesTheWaitMeaningless() {
+        assertTrue(StepCounter.freshEnough(100, 9_000, BOOT, BOOT + 3_600_000L));
+        assertTrue(StepCounter.freshEnough(0, 0, BOOT, BOOT));
+    }
+
+    @Test public void aPauseThatArrivedLateKeepsOnlyTheStepsBeforeIt() {
+        long[][] r = StepCounter.addReading(null, 0, 1_000_000);                 // counting began
+        for (int i = 1; i <= 12; i++) r = StepCounter.addReading(r, i * 50, 1_000_000 + i * 5_000);  // walking, app open
+        assertEquals(600, r[r.length - 1][0]);
+        // Readings closer than 20 s replace each other, so the list reaches back in time.
+        assertTrue(r.length < 13);
+        // The app was closed at 1 060 000; the pause was made at 1 300 000; the app was opened at 2 000 000 (3 000 steps).
+        r = StepCounter.addReading(r, 3000, 2_000_000);
+        assertEquals("the break's steps don't count", 600, StepCounter.countAt(r, 1_300_000, 3000));
+        assertEquals(3000, StepCounter.countAt(r, 2_100_000, 0));
+        assertEquals("before the first reading: the start", 0, StepCounter.countAt(r, 999_000, 3000));
+        assertEquals(42, StepCounter.countAt(new long[0][], 5, 42));
+    }
+
+    @Test public void readingsAreCapped() {
+        long[][] r = null;
+        for (int i = 0; i < 100; i++) r = StepCounter.addReading(r, i, i * 60_000L);
+        assertEquals(30, r.length);
+        assertEquals(99, r[29][0]); assertEquals(70, r[0][0]);
     }
 }

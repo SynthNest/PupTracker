@@ -4326,3 +4326,50 @@ test("2.24.0: switches who become owner and pup: what was still to do is the pup
   assert.equal(C.foldLedger(b.ledger, "d-b").balance, 10);
   assert.ok(A);
 });
+
+test("2.24.1: pausing a step task pauses the count on the pup's phone, keeping the steps so far", () => {
+  const { owner, pup } = ownerPup();
+  const t = C.addTask(owner, { ...task("3k steps"), steps: { goal: 3000 } }, O("2026-03-01T09:00")).task;
+  const before = C.addTask(owner, { ...task("Paused first"), steps: { goal: 3000 } }, O("2026-03-01T09:00")).task;
+  assert.ok(C.delayTask(owner, before.id, 60, O("2026-03-01T09:30")).ok);
+  syncBoth(owner, pup, at("2026-03-01T09:31"));
+  const session = { taskId: t.id, startedAt: at("2026-03-01T10:00") };
+  const now = (s) => at(s);
+  assert.equal(C.stepsShouldPause(pup, pup.tasks.find((x) => x.id === t.id), session, now("2026-03-01T10:20")), false, "counting");
+  assert.equal(C.stepsShouldPause(pup, pup.tasks.find((x) => x.id === before.id), { ...session, taskId: before.id }, now("2026-03-01T10:20")), false, "a pause before counting began doesn't stop it");
+  // An edit that moves the deadline isn't a pause.
+  C.updateTask(owner, t.id, { ...task("3k steps"), due: "2026-03-01T21:00", steps: { goal: 3000 } }, O("2026-03-01T10:10"));
+  syncBoth(owner, pup, at("2026-03-01T10:11"));
+  assert.equal(C.stepsShouldPause(pup, pup.tasks.find((x) => x.id === t.id), session, now("2026-03-01T10:20")), false);
+  // Paused for two hours (the owner, or approving the pup's request): counting pauses; it may go on at once.
+  assert.ok(C.delayTask(owner, t.id, 120, O("2026-03-01T10:30")).ok);
+  syncBoth(owner, pup, at("2026-03-01T10:31"));
+  assert.equal(C.stepsShouldPause(pup, pup.tasks.find((x) => x.id === t.id), session, now("2026-03-01T10:31")), true);
+  assert.equal(C.stepsShouldPause(pup, pup.tasks.find((x) => x.id === t.id), { ...session, paused: true }, now("2026-03-01T10:31")), false, "already paused");
+  assert.equal(C.stepsGoOnError(pup, pup.tasks.find((x) => x.id === t.id), now("2026-03-01T10:40")), "", "a short pause can be ended early");
+  const goneOn = { ...session, resumedAt: at("2026-03-01T10:45") };
+  assert.equal(C.stepsShouldPause(pup, pup.tasks.find((x) => x.id === t.id), goneOn, now("2026-03-01T10:46")), false, "going on isn't undone by the same pause");
+  // Paused until a day: paused, and it can't go on before then.
+  assert.ok(C.pauseTask(owner, t.id, "2026-03-03", O("2026-03-01T11:00")).ok);
+  syncBoth(owner, pup, at("2026-03-01T11:01"));
+  assert.equal(C.stepsShouldPause(pup, pup.tasks.find((x) => x.id === t.id), goneOn, now("2026-03-01T11:01")), true);
+  assert.match(C.stepsGoOnError(pup, pup.tasks.find((x) => x.id === t.id), now("2026-03-02T15:00")), /paused until Mar 3/);
+  assert.equal(C.stepsGoOnError(pup, pup.tasks.find((x) => x.id === t.id), now("2026-03-03T08:00")), "");
+  // The pup's own pause (or red) keeps it from going on too.
+  pup.settings.paused = true;
+  assert.match(C.stepsGoOnError(pup, pup.tasks.find((x) => x.id === t.id), now("2026-03-03T08:00")), /paused/);
+});
+
+test("2.24.1: a step count's pause is dated to when it was made, not when it arrived", () => {
+  const { owner, pup } = ownerPup();
+  const t = C.addTask(owner, { ...task("3k steps"), steps: { goal: 3000 } }, O("2026-03-01T09:00")).task;
+  syncBoth(owner, pup, at("2026-03-01T09:01"));
+  const s = { taskId: t.id, startedAt: at("2026-03-01T10:00") };
+  assert.ok(C.delayTask(owner, t.id, 60, O("2026-03-01T10:30")).ok);
+  syncBoth(owner, pup, at("2026-03-01T11:15")); // reached the pup's phone 45 minutes later
+  const mine = pup.tasks.find((x) => x.id === t.id);
+  assert.equal(C.stepsPausedSince(pup, mine, s, at("2026-03-01T11:15")), at("2026-03-01T10:30"));
+  assert.equal(C.stepsPausedSince(pup, mine, { ...s, resumedAt: at("2026-03-01T10:40") }, at("2026-03-01T11:15")), at("2026-03-01T10:40"), "never before it went on");
+  pup.settings.paused = true; pup.settings.pausedAt = at("2026-03-01T10:50");
+  assert.equal(C.stepsPausedSince(pup, mine, s, at("2026-03-01T11:15")), at("2026-03-01T10:50"), "the person's own pause");
+});

@@ -3582,3 +3582,34 @@ both with real older data): A on 2.24.0 with B on 2.23.0 (B's tick arrives as be
 owners, no edit/delete for B on A's task, ask to pause → approve → moved on B, reward ask → approve, missed (−5 for B, once), forgive
 as done, goal stages only by A, countdown notifications only on B's phone, release build starts with the data. Emulators put back.
 **Not verified:** a Samsung phone; a real relay between versions (no relay code changed); photo/voice hand-in on the emulators.
+
+## 108. v2.24.1: pausing a step goal didn't pause the count (2026-12-16)
+**Reported by the owner:** their pup had a 3,000-step task with counting on, asked to pause it, the owner approved, and the
+count kept going.
+
+**Cause:** pausing a task only moves its deadline (`delayDue`: `dueFrom` + new `dueSetAt`) or locks it until a day
+(`moveTaskTo`: `notBefore`). The counting session lives in the phone (`StepCounter`, prefs `pup_steps`) and only stopped
+for the person's own pause or red, and then threw the count away.
+
+**Fix:**
+- core.js `stepsShouldPause(state, t, session, now)`: the task can't be done now (`opensAt`), or was paused for some hours after
+  the count began or went on (`dueFrom` and `dueSetAt` > max(startedAt, resumedAt)). An ordinary edit that moves the
+  deadline isn't a pause. `stepsGoOnError`: not before the day it opens, not while the person is paused.
+  `stepsPausedSince`: the person's `pausedAt`, else the task's `dueSetAt`, never before the count began or went on.
+- `StepCounter`: `pauseSession(at)` freezes `seen` at the count when the pause was made, from a short list of readings
+  (`hist`, at most 30, at least 20 s apart, newest always current; `countAt`). Needed because the chip is only read while
+  the app is open: a pause arriving while it was closed would otherwise freeze at a reading taken after the break.
+  `resumeSession` carries the kept steps; start and resume wait for a reading newer than themselves (`freshEnough`), so
+  steps the chip counted while nobody read it aren't added. Paused sessions return `paused`, `pausedAt`, `resumedAt`.
+- app.js: `stopStepsIfPaused` pauses (person paused/red too, which used to discard the count) and says so; a gone task
+  still ends the count. The steps dialog: kept count, why, Stop counting / Save the count / ▶️ Go on counting (grey with
+  the reason while it can't go on). Task chip "⏸️ Paused at N".
+Nothing synced changed; only the counting phone needs 2.24.1.
+
+**Verified:** Node 187 (2 new), JVM 207 (3 new), lint 0 errors / 24 warnings. Emulators API 33 (A leads, B counts, through a
+test relay, `files/test-steps`): pause for an hour → B paused at once with the steps so far, later steps not added; Go on
+counting carries on; pause until a day → paused, Go on grey; with B's app in the background during the pause and 600
+steps taken in the break: kept 400 (the count when the pause was made); B pausing everything pauses (kept) instead of
+clearing. Release build starts with existing data. Emulators restored.
+**Not verified:** a real step chip (Samsung), and a pause that reaches an open app more than ~10 minutes after it was made
+while walking (the oldest kept reading is used then).

@@ -301,7 +301,11 @@ server and no third-party service**.
 - **Step goals (2.20.0):** a task can ask for a number of steps (Add task → 👣 Step goal, 100 to 100,000), either
   checked by the other person or counting by itself once reached. The one doing it taps 👣 → **Start counting**; the
   phone counts from then on, even with the app closed, and the task shows "👣 Counting: 1,234". **Save the count**
-  hands it in (with a message, like proof). Pausing or a red check-in stops a count. The owner's phone only accepts a
+  hands it in (with a message, like proof). **Pausing pauses the count (2.24.1):** when the task is paused (for some
+  hours or until a day, also by approving a request to pause it), or the person pauses or checks in red, counting stops
+  at the steps made until the pause was made, even if the app was closed when it arrived; steps taken in the break don't
+  count. The task shows "⏸️ Paused at 1,234"; **Go on counting** carries on from there (after a pause until a day, once
+  that day comes), and the count can still be saved or stopped. The owner's phone only accepts a
   completion backed by a count that reaches the goal. A task is a walking route or a step goal, not both.
 - **Read aloud (2.20.0):** 🔊 next to Add task reads today's open tasks as the list shows them (yours, then each
   person you oversee by name, 2.20.1); 🔊 on a routine reads its steps (and which are

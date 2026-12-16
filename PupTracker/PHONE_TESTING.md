@@ -427,6 +427,15 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zzm. Pausing a step goal pauses the count (2.24.1, the phone that counts needs it)
+- [ ] The pup starts counting a step goal and walks a bit. The one who leads it pauses the task for an hour (or approves
+      the pup's request to pause it): within seconds the pup's phone says "Step counting paused at …", the task shows
+      ⏸️ Paused at …, and walking on doesn't add steps.
+- [ ] The same with the pup's app closed (phone in a pocket): open it after walking some more; the count is the one from
+      when the pause was made.
+- [ ] 👣 → Go on counting: it carries on from the kept number. Paused until a day: Go on counting is grey until then.
+- [ ] Pausing everything or checking in red pauses the count too (it used to throw it away); Save the count still works.
+
 ## 4zzl. Switches follow the owner-and-pup rules (2.24.0, both phones need it)
 With a partner you both lead with:
 - [ ] Tasks shows "Yours to do" (from them) and "<name>'s tasks" (what you set for them), labelled from / for.

@@ -1090,7 +1090,7 @@
           // A step goal (2.20.0): 👣 opens the counter; a saved count can be handed in.
           const ss = stepSession(), counting = ss.taskId === t.id, kept = unusedWalk(t);
           lead = `<button class="task-proof-btn" data-steps="${esc(t.id)}" aria-label="${counting ? "See the step count" : "Count steps"}: ${esc(t.title)}">👣</button>`;
-          if (counting) proofMeta += `<span class="chip-wait">👣 Counting: ${esc(num(ss.steps || 0))}</span> `;
+          if (counting) proofMeta += `<span class="chip-wait">${ss.paused ? "⏸️ Paused at" : "👣 Counting:"} ${esc(num(ss.steps || 0))}</span> `;
           else if (kept && !headless) { proofMeta += `<span class="chip-wait">Counted: ${esc(num(kept.steps))}</span> `; proofActions = `<button class="task-action accent" data-handin="${esc(t.id)}" aria-label="Hand in the steps for ${esc(t.title)}">Hand in</button>`; }
         } else if (mayHandIn) lead = `<button class="task-proof-btn" data-handin="${esc(t.id)}" aria-label="Hand in proof: ${esc(t.title)}">📸</button>`;
       }
@@ -2042,6 +2042,7 @@
     if (!home) return;
     state = home;
     stepsUi = { taskId, timer: setInterval(pollSteps, 2000) };
+    $("#steps-body").dataset.mode = "";
     const d = $("#steps-dialog");
     d.dataset.rel = relOf(state);
     stepSession(true);
@@ -2071,6 +2072,7 @@
     const count = $("#steps-count"), bar = $("#steps-bar"), status = $("#steps-status"), body = $("#steps-body");
     const setBar = (pct) => { bar.setAttribute("aria-valuenow", String(pct)); bar.firstElementChild.style.width = pct + "%"; };
     $("#steps-title").textContent = t ? t.title : u.saved ? u.saved.title : "Steps";
+    if (u.saved || !t || !t.steps) body.dataset.mode = "";
     if (u.saved) {
       const w = u.saved;
       count.innerHTML = `${esc(num(w.steps))}<small>of ${esc(num(w.goal))} steps</small>`;
@@ -2086,16 +2088,33 @@
       const n = ss.steps || 0, pct = Math.min(100, Math.floor(n / goal * 100));
       count.innerHTML = `${esc(num(n))}<small>of ${esc(num(goal))} steps</small>`;
       setBar(pct);
+      if (ss.paused) {
+        // Paused (2.24.1): the task or the person was paused. The steps so far stay; new ones don't count until going on.
+        const why = C.stepsGoOnError(state, t, Date.now());
+        status.textContent = `⏸️ Counting is paused, and your ${num(n)} steps so far are kept. Steps you take meanwhile don't count. ${why ? why + " You can go on counting after that." : "Tap Go on counting when you're ready."}`;
+        if (body.dataset.mode !== "paused") {
+          body.dataset.mode = "paused";
+          body.innerHTML = `<div class="dialog-actions"><button type="button" class="secondary" id="steps-cancel">Stop counting</button><span class="spacer"></span><button type="button" class="secondary" id="steps-save">✓ Save the count</button></div>
+            <div class="dialog-actions"><span class="spacer"></span><button type="button" class="primary" id="steps-resume">▶️ Go on counting</button></div>`;
+        }
+        $("#steps-resume").disabled = !!why;
+        $("#steps-save").textContent = n >= goal ? "🏁 Save and hand in" : "✓ Save the count";
+        return;
+      }
       if (n >= goal) {
         status.textContent = "🏁 Goal reached! Save it to hand it in.";
         status.classList.add("on");
         if (!u.cheered) { u.cheered = true; L.burstFrom(count, true); }
       } else status.textContent = ss.waiting ? "Waiting for the step counter… take a few steps." : "Counting. It goes on with the screen off or the app closed, so you can put the phone away.";
-      if (!body.querySelector("#steps-save")) body.innerHTML = `<div class="dialog-actions"><button type="button" class="secondary" id="steps-cancel">Stop counting</button><span class="spacer"></span><button type="button" class="primary" id="steps-save">✓ Save the count</button></div>
+      if (body.dataset.mode !== "counting") {
+        body.dataset.mode = "counting";
+        body.innerHTML = `<div class="dialog-actions"><button type="button" class="secondary" id="steps-cancel">Stop counting</button><span class="spacer"></span><button type="button" class="primary" id="steps-save">✓ Save the count</button></div>
         <div class="button-row walk-stop-row"><button type="button" class="link-button" id="steps-read">🔊 Say the count</button></div>`;
+      }
       $("#steps-save").textContent = n >= goal ? "🏁 Save and hand in" : "✓ Save the count";
       return;
     }
+    body.dataset.mode = "";
     count.innerHTML = `${esc(num(goal))}<small>steps to go</small>`;
     setBar(0);
     const st = native ? ss.status || callNative("stepStatus") : "";
@@ -2148,6 +2167,15 @@
         saveStepsNow(t);
         break;
       }
+      case "steps-resume": {
+        const why = C.stepsGoOnError(state, t, Date.now());
+        if (why) { toast(why); return; }
+        callNative("stepsResume");
+        stepSession(true);
+        toast("Counting again 👣");
+        renderSteps(); renderTasks();
+        break;
+      }
       case "steps-cancel":
         if (!await ask("Stop counting?", "The steps counted so far are thrown away.", "Stop", { danger: true })) return;
         callNative("stepsClear");
@@ -2162,12 +2190,22 @@
     }
   });
 
-  // A pause stops counting (red check-in, or pausing in Settings), like a walk.
+  // A pause pauses counting (2.24.1, the steps so far are kept): the person's (red check-in, pausing in Settings), or
+  // the task's (paused for some hours or until a day, also by approving a request). A task that's gone ends it.
   function stopStepsIfPaused() {
     const ss = stepSession();
     if (!ss.taskId) return;
     const home = relWhere((x) => x.tasks.some((k) => k.id === ss.taskId && !k.deleted));
-    if (!home || home.settings.paused) { callNative("stepsClear"); stepSession(true); }
+    if (!home) { callNative("stepsClear"); stepSession(true); return; }
+    if (ss.paused) return;
+    const t = home.tasks.find((k) => k.id === ss.taskId && !k.deleted);
+    if (!home.settings.paused && !C.stepsShouldPause(home, t, ss, Date.now())) return;
+    callNative("stepsPause", String(C.stepsPausedSince(home, t, ss, Date.now())));
+    const now = stepSession(true);
+    if (!now.paused) return;
+    toast(`⏸️ Step counting paused at ${num(now.steps || 0)}. The steps so far are kept.`);
+    renderTasks();
+    if (stepsUi && $("#steps-dialog").open) withRel(dialogRel("#steps-dialog"), renderSteps);
   }
 
   // --- reading aloud (2.20.0), with the phone's own voice

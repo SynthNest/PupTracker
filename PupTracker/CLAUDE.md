@@ -67,6 +67,9 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
   - Steps and read-aloud (2.20): `StepCounter` (TYPE_STEP_COUNTER; walks add `steps` to each fix; step-goal sessions in
     prefs `pup_steps`; debug builds read a fake total from `files/test-steps`, since emulators have no step chip),
     `Speaker` (TextToSpeech; spoken walk directions, 🔊 buttons). Walk/steps rules: `walkSteps`, `saveStepCount` in core.js.
+    2.24.1: a count pauses (`stepsShouldPause`, `stepsPausedSince` in core.js; `pauseSession(at)` keeps readings in the
+    session's `hist` so a pause that arrived late is dated back) and goes on (`resumeSession`); the chip is only read
+    while the app is open, so never trust a reading taken after a gap.
     `F:\Tools\tmp\stepwalk.py` feeds a walk with steps and a no-step stretch.
   - Walking view (2.22): `assets/js/walkview.js` draws (canvas only, no rules); core.js `routeLine`, `routeTurns`, `walkHeading`,
     `viewSpot` decide; `Heading` = compass (no permission, switches itself off 3 s after the page stops asking; debug builds
@@ -100,7 +103,7 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect (2.24.0): Node 185+ pass, JVM 203+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+Expect (2.24.1): Node 187+ pass, JVM 207+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
 `app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
 `RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
 stopped before believing a failure. Never claim a test passed without running it.

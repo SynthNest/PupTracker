@@ -1831,6 +1831,33 @@
    * Save a step count for a step-goal task (2.20.0) on the counting phone, kept like a walk (kind "steps") so it syncs,
    * shows and is handed in the same way. count: { steps (since counting began), at, end (ms), mock }. Returns { ok, walk }.
    */
+  /**
+   * Whether counting steps for task t has to pause (2.24.1): it was paused for some hours after the count began or last
+   * went on (`dueFrom` and a newer `dueSetAt`), or it can't be done now (paused until a day, "can't be done before").
+   * s = this phone's counting session { startedAt, resumedAt, paused }.
+   */
+  function stepsShouldPause(state, t, s, now) {
+    if (!t || t.deleted || !s || s.paused) return false;
+    if (opensAt(state, t) > now) return true;
+    return !!t.dueFrom && dueSetAt(t) > Math.max(s.startedAt || 0, s.resumedAt || 0);
+  }
+  /**
+   * When the pause that stops a count was made (ms), so steps taken after it don't count even if it reached this phone
+   * later: the person's own pause, else the task's last change of deadline; never before the count began or went on.
+   */
+  function stepsPausedSince(state, t, s, now) {
+    const from = Math.max((s && s.startedAt) || 0, (s && s.resumedAt) || 0);
+    const at = state.settings && state.settings.paused ? state.settings.pausedAt || now : t ? dueSetAt(t) : now;
+    return Math.min(now, Math.max(from, Number.isFinite(at) ? at : now));
+  }
+  /** Why a paused count can't go on yet, or "" when it can. */
+  function stepsGoOnError(state, t, now) {
+    if (!t || t.deleted) return "That step task is gone.";
+    if (state.settings && state.settings.paused) return "Everything is paused right now.";
+    const open = opensAt(state, t);
+    return open > now ? `It's paused until ${shortDate(dateKey(new Date(open)))}.` : "";
+  }
+
   function saveStepCount(state, taskId, count, opts, ctx) {
     const task = findTask(state, taskId);
     if (!task || !task.steps) return { ok: false, errors: [{ field: "_", message: "That step task is gone." }] };
@@ -5767,7 +5794,7 @@
     ROUTE_CORRIDORS, WALK, makeRoute, normalizeRoute, parseGpx, analyzeWalk, walkPowerWarnings, cleanFixes, trackLength, walkCounts, saveWalk, walkById, geoDist, projector, simplifyPath, fitPath, compass, toE5, cleanSavedRoutes, routeRequestText, STEPS, normalizeStepGoal, saveStepCount, walkSteps,
     routeLine, lineAt, lineBearing, routeTurns, turnWords, nextTurn, viewSpot, walkCourse, walkHeading, signDist, wrapDeg,
     newId, parseLocal, parseDateKey, toDate, toMillis, formatLocal, dateKey, parseHHMM, weekday,
-    defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, seriesOpensAt, routineStartFrom, alignToRepeat, dueSetAt, setOutLate,
+    stepsShouldPause, stepsPausedSince, stepsGoOnError, defaultRepeat, normalizeRepeat, nextDue, repeatLabel, opensAt, seriesOpensAt, routineStartFrom, alignToRepeat, dueSetAt, setOutLate,
     createState, defaultSettings, defaultProfile, touchMember,
     foldLedger, isDone, visibleTasks,
     validateTaskInput, addTask, updateTask, deleteTask, completeTask, reopenTask,
