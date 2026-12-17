@@ -111,3 +111,23 @@ The owner's second list (EXPERIMENTAL_SYNC_IDEAS.md), checked against the code:
 | 4. UDP side channel | No. Mobile networks forget quiet UDP within about 30–60 s, far sooner than TCP: keeping it alive costs more wake-ups than the line itself, and its death says little about the TCP line. |
 | 5. Partner-assisted delivery | No. The partner's phone sits behind its own carrier NAT and is only reachable through the same relay; on the same Wi-Fi the phones already talk directly; letters wait on the relay. |
 | 6. HTTP/2 or QUIC framing | Parked. The WebSocket/TLS way on 443 exists; QUIC is UDP (see 4). Only if the diary shows a carrier killing the current line quickly. |
+
+## 7. The mobile-data guide (2026-12-16, relay 2.9.11)
+
+The owner's third list (a "mobile data connectivity and battery" guide), checked against app 2.24.1:
+
+| Idea | Verdict |
+|---|---|
+| Happy Eyeballs IPv6/IPv4 race | Already covered differently: the family that holds longest is learned per network (2.18); racing every connect costs a second connection each time. |
+| Tailscale / ZeroTier | No: third party (accounts, their servers and relays), and an always-on VPN on each phone. Only worth it if the relay's home internet ever loses its public address. |
+| Own WireGuard | No: an extra app per phone, and ~25 s keepalives on mobile versus the TCP line's learned 8–25 min. |
+| Port 443 fallback | There since 2.8; **built (relay 2.9.11)**: the relay itself also answers on 443, for routers that only forward a port to the same port. |
+| Screen/charging-aware keepalives | Not needed: pings are already learned per network and at most every 25 min. |
+| NetworkCallback teardown | There since 2.5.8. |
+| UDP ≤ 1200 bytes, capped punching | There (MSS 1100; slots back off, P4). |
+| Resumable photo chunks | Not now: only if photos fail on mobile in practice. |
+| 1-RTT resumption, gzip | Lines stay open (handshakes are rare); letters are deflated. |
+| Idempotent ids, backoff with jitter | There (content hashes, P3). |
+| WorkManager, Eco mode | WorkManager is a library (no third-party code); JobScheduler is used. Android's own battery saver already limits the app. |
+| Symmetric-NAT detection | Needs an address answer (#1 above, owner's call). |
+| Diagnostics | Connection diary (P6). |

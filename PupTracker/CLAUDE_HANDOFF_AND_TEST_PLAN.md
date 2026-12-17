@@ -3613,3 +3613,34 @@ steps taken in the break: kept 400 (the count when the pause was made); B pausin
 clearing. Release build starts with existing data. Emulators restored.
 **Not verified:** a real step chip (Samsung), and a pause that reaches an open app more than ~10 minutes after it was made
 while walking (the oldest kept reading is used then).
+
+## 109. Relay 2.9.11: the relay also answers on port 443 (2026-12-16)
+**Asked:** the owner read an outside guide on mobile-data connections (IPv6 racing, Tailscale/WireGuard, port 443,
+adaptive keepalives, network callbacks, small UDP packets, resumable photos, Eco mode, diagnostics). Checked against the
+code: nearly all of it was already there (network callback since 2.5.8, per-network ping learning 2.15, IPv4/IPv6 per
+network 2.18, web way on 443 since 2.8, UDP MSS 1100, jittered backoff, slot back-off, deflated letters, Connection
+diary). Tailscale: a third party (accounts, their coordination servers and DERP relays) and an always-on VPN; own
+WireGuard needs ~25 s keepalives on mobile, far more wake-ups than the TCP line's learned 8–25 min. Not taken. The one
+gap: the web-on-443 way only works if the router passes outside 443 to the relay.
+
+**Found:** the owner forwarded TCP 443 in their router's app, which only takes one port number, so it goes to this PC's
+port 443, where nothing listened (public:443 timed out; public:48400 answered). The firewall rule also allowed TCP
+48400 only.
+
+**Fix (relay 2.9.11, no app change):**
+- `PupRelay.alsoListen(bind)`: a second ServerSocket with its own accept thread into the same relay (same limits, keys,
+  mailbox, lines); returns false, changing nothing, when the port is taken. `extraPorts()`; `close()` closes them.
+  Script relay: `--also-port 443` (opt-in).
+- `RelayApp.startRelay`: also listens on 443 when its port isn't 443 (`web443`); logs "also on port 443" or that another
+  program has it. The firewall rule covers `firewallPorts()` (48400,443); `checkFirewall` says `ports` when an allow rule
+  lacks 443 (and isn't Any), and the window then asks to Allow (one Windows prompt, done by the owner).
+- `publish-update.ps1 -RelayOnly`: a relay update without a new app: uploads the new PupRelay jar/zip to the published
+  release, replaces the signed relay-latest.txt(.sig), removes the old relay files.
+
+**Verified:** JVM 209 (2 new in `WebRelayTest`: a blocked phone gets in through the extra port as web traffic, the plain
+page answers there and the port closes with the relay; a taken port is skipped). A test copy of RelayApp (compiled
+classes, `--port 48401`, own data folder) bound 443: public IPv4:443 answered plain and TLS (200) through the router,
+IPv6:443 too, so the owner's forward works. The script relay with `--also-port 48402` answered on both. The
+firewall check (read-only) against the real rule: 48400 → ok, 48400+443 → not ok.
+**Owner must:** after the relay updates itself, open PupRelay from the tray, click Allow next to Windows firewall, and
+Yes on the Windows prompt. Until then 443 is blocked by the firewall (48400 works as before).

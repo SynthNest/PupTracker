@@ -205,9 +205,13 @@ A phone tries the plain way first. If the relay never answers that way, the next
 port, then on **port 443**. Each phone remembers what worked and starts over on a new network.
 
 **Optional: port 443.** Some networks block every port except the web's. For phones on those, add a second port
-forward on the router: outside **TCP 443** → this computer's **TCP 48400** (same computer, same relay; nothing else
-changes). Only do this if nothing else in your home already uses port 443 from outside. Without it, the web way still
-helps on networks that filter what traffic looks like rather than which port it uses.
+forward on the router: outside **TCP 443** → this computer, either to **TCP 443** or to **TCP 48400** (same computer,
+same relay; nothing else changes). Many home routers (and their phone apps) only forward a port to the same port, so
+since relay 2.9.11 PupRelay.exe also answers on port 443 itself, unless another program on this computer already has
+it (the relay log says which). Its setup window then asks to let 443 through the Windows firewall too ("Allow", then
+Yes on the Windows prompt). The script relay does the same with `--also-port 443`. Only do this if nothing else in
+your home already uses port 443 from outside. Without it, the web way still helps on networks that filter what
+traffic looks like rather than which port it uses.
 
 "Check on it" in the app (Run this relay yourself?) also says how many connections came as secure web traffic since the relay started.
 

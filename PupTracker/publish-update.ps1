@@ -4,9 +4,11 @@
 # signed with the relay update key (relays install nothing that isn't signed with it).
 # Phones check about once a day when the app is opened, and from Settings > App updates any time; relays 3x a day.
 #   powershell -ExecutionPolicy Bypass -File publish-update.ps1 [-Notes "What's new"] [-RelayNotes "..."] [-NoBuild]
-#        [-UpdatesDir folder] [-NoGitHub] [-GitHubOnly]
+#        [-UpdatesDir folder] [-NoGitHub] [-GitHubOnly] [-RelayOnly]
 # -UpdatesDir: for PupRelay.exe it's the "updates" folder inside its "data" folder.
 # -GitHubOnly: only the GitHub release, from what is already in relay\updates (e.g. after committing and pushing).
+# -RelayOnly (2.9.11): a relay update without a new app: puts the new PupRelay files and a newly signed relay-latest.txt
+#   on the app's release that is already published (v<versionName>), replacing the old relay files. Phones see nothing.
 # Bump versionCode and versionName in app\build.gradle first: phones only take a higher versionCode. Bump VERSION in
 # relay\src\com\puptracker\relay\PupRelay.java when the relay changed: relays only take a higher version.
 # Needs keystore.properties (never committed) pointing at the signing key, and the relay update key
@@ -14,9 +16,10 @@
 # GitHub needs a token that may write the repository's releases: F:\PupTracker-keys\github-token.txt or
 # $env:GITHUB_TOKEN, else the login git itself uses for github.com.
 param([string]$Notes = "", [string]$RelayNotes = "", [switch]$NoBuild, [string]$UpdatesDir = "", [switch]$NoGitHub,
-      [switch]$GitHubOnly, [string]$Repo = "SynthNest/PupTracker", [string]$RelayKey = "F:\PupTracker-keys\relay-update.key")
+      [switch]$GitHubOnly, [switch]$RelayOnly, [string]$Repo = "SynthNest/PupTracker", [string]$RelayKey = "F:\PupTracker-keys\relay-update.key")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
+if ($RelayOnly) { $GitHubOnly = $true; $NoGitHub = $false }
 if (Test-Path "F:\Tools\env.ps1") { . "F:\Tools\env.ps1" }
 
 $gradle = Get-Content (Join-Path $root "app\build.gradle") -Raw
@@ -100,9 +103,12 @@ $manifest = "pup-relay-update 1`nversion=$rv`njar=$dl/PupRelay-$rv.jar`nsize=$((
 [System.IO.File]::WriteAllText((Join-Path $stage "relay-latest.txt"), $manifest, (New-Object System.Text.UTF8Encoding $false))
 cmd /c "`"$java`" `"$(Join-Path $root 'relay\setup\UpdateSigner.java')`" sign `"$RelayKey`" `"$(Join-Path $stage 'relay-latest.txt')`" 2>nul"
 if ($LASTEXITCODE -ne 0) { Write-Host "Signing relay-latest.txt failed."; exit 1 }
-Copy-Item (Join-Path $updates $file), $latestFile, $jar, $zip $stage
-# The same APK under a name that never changes (2.13.2): releases/latest/download/PupTracker.apk is the app's share link.
-Copy-Item (Join-Path $updates $file) (Join-Path $stage "PupTracker.apk")
+if ($RelayOnly) { Copy-Item $jar, $zip $stage }
+else {
+    Copy-Item (Join-Path $updates $file), $latestFile, $jar, $zip $stage
+    # The same APK under a name that never changes (2.13.2): releases/latest/download/PupTracker.apk is the app's share link.
+    Copy-Item (Join-Path $updates $file) (Join-Path $stage "PupTracker.apk")
+}
 
 # The token: a file, the environment, or git's own login for github.com (never printed, never saved by this).
 $token = ""
@@ -124,6 +130,36 @@ if (-not $token) { Write-Host "No GitHub token: put one in $tokenFile (fine-grai
 $h = @{ Authorization = "Bearer $token"; Accept = "application/vnd.github+json"; "X-GitHub-Api-Version" = "2022-11-28"; "User-Agent" = "PupTracker-publish" }
 $api = "https://api.github.com/repos/$Repo"
 
+$types = @{ ".apk" = "application/vnd.android.package-archive"; ".json" = "application/json"; ".jar" = "application/java-archive"; ".zip" = "application/zip"; ".txt" = "text/plain"; ".sig" = "text/plain" }
+function Send-Asset($rel, $f) {
+    $up = "https://uploads.github.com/repos/$Repo/releases/$($rel.id)/assets?name=$([uri]::EscapeDataString($f.Name))"
+    Invoke-RestMethod -Headers $h -Uri $up -Method Post -InFile $f.FullName -ContentType $types[$f.Extension] | Out-Null
+    Write-Host "  uploaded $($f.Name)"
+}
+
+if ($RelayOnly) {
+    # The app's release stays as it is; only the relay files change. New jar and zip first (new names), then the
+    # signed relay-latest.txt that points at them, then the old relay files go. A relay asking in between finds the
+    # old version or, for a moment, nothing, and asks again later.
+    $rel = $null
+    try { $rel = Invoke-RestMethod -Headers $h -Uri "$api/releases/tags/$tag" -Method Get } catch { $rel = $null }
+    if (-not $rel -or $rel.draft) { Write-Host "Release $tag isn't published on GitHub: publish the app first."; exit 1 }
+    $isRelayFile = { param($n) $n -match '^PupRelay-.*\.(jar|zip)$' -or $n -match '^relay-latest\.txt(\.sig)?$' }
+    $old = @($rel.assets | Where-Object { $_ -and (& $isRelayFile $_.name) })
+    $new = @(Get-ChildItem $stage -File)
+    foreach ($a in $old) { if ($new.Name -contains $a.name -and $a.name -like "PupRelay-*") { Write-Host "$($a.name) is already on ${tag}: bump VERSION in PupRelay.java."; exit 1 } }
+    foreach ($f in $new | Where-Object { $_.Name -like "PupRelay-*" }) { Send-Asset $rel $f }
+    foreach ($a in $old | Where-Object { $_.name -like "relay-latest*" }) { Invoke-RestMethod -Headers $h -Uri "$api/releases/assets/$($a.id)" -Method Delete | Out-Null }
+    foreach ($f in $new | Where-Object { $_.Name -like "relay-latest*" }) { Send-Asset $rel $f }
+    foreach ($a in $old | Where-Object { $_.name -like "PupRelay-*" }) { Invoke-RestMethod -Headers $h -Uri "$api/releases/assets/$($a.id)" -Method Delete | Out-Null; Write-Host "  removed $($a.name)" }
+    if ($RelayNotes) {
+        $body = @{ body = "$($rel.body)`n`nRelay $rv`: $RelayNotes" } | ConvertTo-Json
+        Invoke-RestMethod -Headers $h -Uri "$api/releases/$($rel.id)" -Method Patch -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType "application/json" | Out-Null
+    }
+    Write-Host "Relay $rv is on $tag on GitHub: https://github.com/$Repo/releases/tag/$tag"
+    exit 0
+}
+
 # A draft first, so nobody sees the release until every file is there; then it's published as the latest.
 $rel = $null
 try { $rel = Invoke-RestMethod -Headers $h -Uri "$api/releases/tags/$tag" -Method Get } catch { $rel = $null }
@@ -137,12 +173,7 @@ if (-not $rel) {
     $rel = Invoke-RestMethod -Headers $h -Uri "$api/releases" -Method Post -Body ([Text.Encoding]::UTF8.GetBytes($body)) -ContentType "application/json"
 }
 foreach ($a in @($rel.assets)) { if ($a) { Invoke-RestMethod -Headers $h -Uri "$api/releases/assets/$($a.id)" -Method Delete | Out-Null } }
-$types = @{ ".apk" = "application/vnd.android.package-archive"; ".json" = "application/json"; ".jar" = "application/java-archive"; ".zip" = "application/zip"; ".txt" = "text/plain"; ".sig" = "text/plain" }
-foreach ($f in Get-ChildItem $stage -File) {
-    $up = "https://uploads.github.com/repos/$Repo/releases/$($rel.id)/assets?name=$([uri]::EscapeDataString($f.Name))"
-    Invoke-RestMethod -Headers $h -Uri $up -Method Post -InFile $f.FullName -ContentType $types[$f.Extension] | Out-Null
-    Write-Host "  uploaded $($f.Name)"
-}
+foreach ($f in Get-ChildItem $stage -File) { Send-Asset $rel $f }
 $pub = @{ draft = $false; make_latest = "true" } | ConvertTo-Json
 Invoke-RestMethod -Headers $h -Uri "$api/releases/$($rel.id)" -Method Patch -Body $pub -ContentType "application/json" | Out-Null
 Write-Host "Published $tag on GitHub (relay $rv): https://github.com/$Repo/releases/tag/$tag"

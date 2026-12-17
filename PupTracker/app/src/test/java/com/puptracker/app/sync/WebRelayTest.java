@@ -2,6 +2,7 @@ package com.puptracker.app.sync;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -184,6 +185,52 @@ public class WebRelayTest {
             assertEquals(RelayTransport.Way.WEB_443, RelayTransport.preferred(hole));
             assertEquals(1, relay.webConnections());
         }
+    }
+
+    /**
+     * 2.9.11: the relay itself also answers on "443" (some home routers forward outside 443 only to port 443), so
+     * a phone whose network blocks the relay's port gets in there, as web traffic, to the very same relay.
+     */
+    @Test public void theRelayAlsoAnsweringOn443LetsBlockedPhonesIn() throws Exception {
+        assertTrue(relay.alsoListen(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0)));
+        int extra = relay.extraPorts().get(0);
+        assertTrue(extra != relay.port());
+        try (ServerSocket blackHole = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            Thread t = new Thread(() -> {
+                List<Socket> held = new ArrayList<>();
+                try { while (true) held.add(blackHole.accept()); } catch (IOException ignored) { }
+                for (Socket s : held) RelayLink.close(s);
+            });
+            t.setDaemon(true);
+            t.start();
+            InetSocketAddress hole = new InetSocketAddress(InetAddress.getLoopbackAddress(), blackHole.getLocalPort());
+            RelayTransport.webPort = extra;
+            RelayLink.check(hole, 1500);
+            assertEquals(RelayTransport.Way.WEB_443, RelayTransport.preferred(hole));
+            assertEquals(1, relay.webConnections());
+        }
+        // The plain page answers there too, and closing the relay closes that port as well.
+        try (Socket s = new Socket(InetAddress.getLoopbackAddress(), extra)) {
+            s.setSoTimeout(5000);
+            s.getOutputStream().write("GET / HTTP/1.0\r\nHost: relay\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            String answer = new String(readAll(s.getInputStream()), StandardCharsets.UTF_8);
+            assertTrue(answer, answer.startsWith("HTTP/1.1 200"));
+        }
+        relay.close();
+        boolean refused = false;
+        try (Socket s = new Socket()) { s.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), extra), 2000); }
+        catch (IOException e) { refused = true; }
+        assertTrue("port " + extra + " closed with the relay", refused);
+    }
+
+    /** Another program already has the port: the relay goes on without it. */
+    @Test public void aTakenExtraPortIsSkipped() throws Exception {
+        try (ServerSocket taken = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            assertFalse(relay.alsoListen(new InetSocketAddress(InetAddress.getLoopbackAddress(), taken.getLocalPort())));
+            assertTrue(relay.extraPorts().isEmpty());
+        }
+        RelayLink.check(at, 3000);
+        assertEquals(RelayTransport.Way.PLAIN, RelayTransport.preferred(at));
     }
 
     /** When the relay's port can't be reached at all, the 443 way is tried straight away. */

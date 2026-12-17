@@ -70,6 +70,8 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class PupRelay {
     public static final int DEFAULT_PORT = 48400;
+    /** The web's own port. Phones try it when the relay's port is blocked (2.8); the relay can answer there too (2.9.11). */
+    public static final int WEB_PORT = 443;
     public static final byte[] MAGIC = "PUPRLY1".getBytes(StandardCharsets.US_ASCII);
     public static final int TOKEN_LEN = 32, PHONE_LEN = 16, HELLO_LEN = 7 + TOKEN_LEN + PHONE_LEN;
     public static final byte WAIT = 'W', GO = 'G', NO = 'X';
@@ -90,6 +92,9 @@ public final class PupRelay {
     public static final long DUPLICATE_MS = 8000;
 
     private final ServerSocket server;
+    // 2.9.11: more ports the same relay answers on (port 443, for routers that can only forward a port to the same
+    // port). Same relay, same rules and limits: only the way in differs.
+    private final List<ServerSocket> extraPorts = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final SecureRandom random = new SecureRandom();
     private final Object lock = new Object();
     private final Map<String, List<Waiting>> waiting = new HashMap<>();    // by token, guarded by lock
@@ -146,16 +151,48 @@ public final class PupRelay {
 
     /** Accept connections until {@link #close()}, on a background thread. */
     public PupRelay start() {
-        Thread t = new Thread(this::acceptLoop, "relay-accept");
+        Thread t = new Thread(() -> acceptLoop(server), "relay-accept");
         t.setDaemon(true);
         t.start();
         return this;
+    }
+
+    /**
+     * Also answer on another port (2.9.11), e.g. 443 on a computer whose router can only forward outside port 443 to
+     * port 443. Returns false, changing nothing, when that port can't be had (another program has it).
+     */
+    public boolean alsoListen(InetSocketAddress bind) {
+        if (closed) return false;
+        ServerSocket ss = null;
+        try {
+            ss = new ServerSocket();
+            ss.setReuseAddress(true);
+            ss.bind(bind, 128);
+        } catch (IOException | RuntimeException e) {
+            if (ss != null) try { ss.close(); } catch (IOException ignored) { }
+            return false;
+        }
+        extraPorts.add(ss);
+        final ServerSocket accepting = ss;
+        Thread t = new Thread(() -> acceptLoop(accepting), "relay-accept-" + ss.getLocalPort());
+        t.setDaemon(true);
+        t.start();
+        if (closed) { try { ss.close(); } catch (IOException ignored) { } return false; }
+        return true;
+    }
+
+    /** The other ports this relay answers on (2.9.11). */
+    public List<Integer> extraPorts() {
+        List<Integer> l = new ArrayList<>();
+        for (ServerSocket ss : extraPorts) if (!ss.isClosed()) l.add(ss.getLocalPort());
+        return l;
     }
 
     public void close() {
         closed = true;
         saveInboxes();
         try { server.close(); } catch (IOException ignored) { }
+        for (ServerSocket ss : extraPorts) try { ss.close(); } catch (IOException ignored) { }
         synchronized (lock) {
             for (List<Waiting> l : waiting.values()) for (Waiting w : l) closeQuietly(w.s);
             waiting.clear();
@@ -163,10 +200,10 @@ public final class PupRelay {
         }
     }
 
-    private void acceptLoop() {
-        while (!closed) {
+    private void acceptLoop(ServerSocket server) {
+        while (!closed && !server.isClosed()) {
             Socket s;
-            try { s = server.accept(); } catch (IOException e) { if (closed) return; continue; }
+            try { s = server.accept(); } catch (IOException e) { if (closed || server.isClosed()) return; continue; }
             String addr = addrKey(s.getInetAddress());
             boolean ok;
             Socket makeRoom = null;
@@ -1315,7 +1352,7 @@ public final class PupRelay {
     // relay → phone: 'O' | length(2) | JSON | HMAC(key, "PUPADMOK1" | challenge | command | JSON)
     //                or 'X' reason (ADMIN_WRONG, ADMIN_CANT, ADMIN_UNKNOWN)
 
-    public static final String VERSION = "2.9.10";
+    public static final String VERSION = "2.9.11";
     public static final byte[] ADMIN_MAGIC = "PUPADMN1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_KEY_LABEL = "PUPADMINKEY1".getBytes(StandardCharsets.US_ASCII);
     static final byte[] ADMIN_ASK_LABEL = "PUPADMIN1".getBytes(StandardCharsets.US_ASCII);
@@ -2012,6 +2049,7 @@ public final class PupRelay {
         boolean verbose = false, updateCheck = true;
         File logFile = null, adminFile = null, restartWith = null, keyFile = null;
         List<InetSocketAddress> alsoAtArgs = new java.util.ArrayList<>();
+        List<Integer> alsoPorts = new java.util.ArrayList<>();
         for (int i = 0; i < args.length; i++) {
             if ("--port".equals(args[i]) && i + 1 < args.length) port = Integer.parseInt(args[++i]);
             else if ("--data".equals(args[i]) && i + 1 < args.length) data = new File(args[++i]);
@@ -2022,6 +2060,7 @@ public final class PupRelay {
             else if ("--restart-with".equals(args[i]) && i + 1 < args.length) restartWith = new File(args[++i]);
             else if ("--key".equals(args[i]) && i + 1 < args.length) keyFile = new File(args[++i]);
             else if ("--no-update-check".equals(args[i])) updateCheck = false;
+            else if ("--also-port".equals(args[i]) && i + 1 < args.length) alsoPorts.add(Integer.parseInt(args[++i])); // 2.9.11, e.g. 443
             else if ("--also-at".equals(args[i]) && i + 1 < args.length) { // 2.9.6: "203.0.113.5:48400,[2001:db8::5]:48400"
                 for (String a : args[++i].split(",")) {
                     InetSocketAddress at = literalAddress(a);
@@ -2032,7 +2071,7 @@ public final class PupRelay {
             else {
                 System.err.println("Usage: java PupRelay.java [--port " + DEFAULT_PORT + "] [--data mailbox-folder] [--updates updates-folder] [--verbose]"
                         + " [--log relay.log] [--admin admin-code.txt] [--key relay-key.txt] [--restart-with start-relay.ps1] [--no-update-check]"
-                        + " [--also-at public-ipv4:port,[ipv6]:port]");
+                        + " [--also-at public-ipv4:port,[ipv6]:port] [--also-port 443]");
                 System.exit(2);
             }
         }
@@ -2085,8 +2124,13 @@ public final class PupRelay {
             };
         }
         r.log("Pup Tracker relay " + VERSION + " listening on port " + r.port() + " (IPv6 and IPv4). Leave this running; Ctrl+C stops it.");
+        for (int extra : alsoPorts) {
+            if (extra == r.port()) continue;
+            if (r.alsoListen(new InetSocketAddress(InetAddress.getByName("::"), extra))) r.log("Also answering on port " + extra + ".");
+            else r.log("Couldn't also answer on port " + extra + ": another program may be using it.");
+        }
         if (updateCheck) r.noticeUpdates();
-        r.acceptLoop();
+        r.acceptLoop(r.server);
     }
 
     /**

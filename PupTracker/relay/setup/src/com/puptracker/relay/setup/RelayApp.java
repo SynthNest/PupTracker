@@ -115,6 +115,8 @@ public final class RelayApp {
     volatile RouterSetup router;
     volatile String v4 = "", v6 = "", localV4 = "", gateway = "";
     volatile boolean forwarded, v6Opened, busy;
+    /** The relay also answers on port 443 (2.9.11): some home routers can only forward outside 443 to port 443. */
+    volatile boolean web443;
     Process awake;
 
     JFrame frame;
@@ -334,6 +336,7 @@ public final class RelayApp {
             r.restartAction = () -> work.execute(this::restartRelay); // asked from the owner's phone: same window, new relay
             r.onNewerApp = v -> work.execute(() -> newerApp(v)); // a phone has a newer app than this relay knows of (2.13)
             relay = r.start();
+            web443 = port != PupRelay.WEB_PORT && r.alsoListen(new InetSocketAddress(InetAddress.getByName(bind), PupRelay.WEB_PORT));
             String ok = System.getProperty("puprelay.okFile"); // started by Launcher as an update: it works here
             if (ok != null) {
                 Launcher.touch(new File(ok));
@@ -342,7 +345,8 @@ public final class RelayApp {
             }
             relayProblem = "";
             log("Relay " + PupRelay.VERSION + " listening on port " + port + ("::".equals(bind) ? " (IPv6 and IPv4)" : " on " + bind + " only")
-                    + (r.privateOnly ? ", private (only phones with the relay key)" : ", open to any Pup Tracker phone"));
+                    + (r.privateOnly ? ", private (only phones with the relay key)" : ", open to any Pup Tracker phone")
+                    + (web443 ? "; also on port " + PupRelay.WEB_PORT : port == PupRelay.WEB_PORT ? "" : "; port " + PupRelay.WEB_PORT + " is used by another program, so not there"));
         } catch (BindException e) {
             relayProblem = "Port " + port + " is already in use on this computer. Is the relay already running another way (start-relay.ps1)? Stop that first.";
             log(relayProblem);
@@ -523,23 +527,34 @@ public final class RelayApp {
         }
     }
 
-    /** "ok", "blocked" (Windows was told to block it), "none" or "" (can't tell). */
+    /** The ports the firewall rule should let in: the relay's, and 443 when the relay answers there too (2.9.11). */
+    String firewallPorts() { return web443 ? port + "," + PupRelay.WEB_PORT : String.valueOf(port); }
+
+    /**
+     * "ok", "blocked" (Windows was told to block it), "ports" (allowed, but not on every port the relay answers on),
+     * "none" or "" (can't tell).
+     */
     String checkFirewall() {
         if (!WINDOWS) return "ok";
+        StringBuilder all = new StringBuilder();
+        for (String p : firewallPorts().split(",")) all.append(all.length() == 0 ? "" : " -and ").append("($p -contains '").append(p).append("')");
         String out = ps("$r = Get-NetFirewallApplicationFilter -Program " + q(exe) + " -ErrorAction SilentlyContinue | Get-NetFirewallRule | "
                 + "Where-Object { $_.Direction -eq 'Inbound' -and $_.Enabled -eq 'True' }; "
-                + "if ($r | Where-Object { $_.Action -eq 'Block' }) { 'blocked' } elseif ($r | Where-Object { $_.Action -eq 'Allow' }) { 'ok' } else { 'none' }", 20).trim();
+                + "$a = @($r | Where-Object { $_.Action -eq 'Allow' }); "
+                + "if ($r | Where-Object { $_.Action -eq 'Block' }) { 'blocked' } elseif ($a.Count -eq 0) { 'none' } "
+                + "else { $p = @($a | Get-NetFirewallPortFilter | ForEach-Object { $_.LocalPort }); "
+                + "if (($p -contains 'Any') -or (" + all + ")) { 'ok' } else { 'ports' } }", 20).trim();
         cfg.setProperty("firewall", out);
         return out;
     }
 
-    /** Replaces any firewall rules for this program with one that allows only TCP on the relay's port. */
+    /** Replaces any firewall rules for this program with one that allows only TCP on the relay's port (and 443). */
     boolean allowFirewall() {
         String script = "$ErrorActionPreference = 'Stop'; $p = " + q(exe) + "; "
                 + "Get-NetFirewallApplicationFilter -Program $p -ErrorAction SilentlyContinue | Get-NetFirewallRule | Remove-NetFirewallRule; "
                 + "Get-NetFirewallRule -DisplayName " + q(RULE) + " -ErrorAction SilentlyContinue | Remove-NetFirewallRule; "
-                + "New-NetFirewallRule -DisplayName " + q(RULE) + " -Description 'Lets Pup Tracker phones reach the relay (TCP " + port + " only).' "
-                + "-Direction Inbound -Action Allow -Protocol TCP -LocalPort " + port + " -Program $p -Profile Any | Out-Null";
+                + "New-NetFirewallRule -DisplayName " + q(RULE) + " -Description 'Lets Pup Tracker phones reach the relay (TCP " + firewallPorts().replace(",", " and ") + " only).' "
+                + "-Direction Inbound -Action Allow -Protocol TCP -LocalPort " + firewallPorts() + " -Program $p -Profile Any | Out-Null";
         int code = elevated(script);
         log("Firewall rule: " + (code == 0 ? "added" : code == 1223 ? "the Windows prompt was declined" : "failed (" + code + ")"));
         checkFirewall();
@@ -869,7 +884,11 @@ public final class RelayApp {
 
         String fw = cfg.getProperty("firewall", "");
         if (!WINDOWS) say(fwState, DIM, "Not needed here");
-        else if ("ok".equals(fw)) { say(fwState, OK, "✓ Allowed (only this program, only TCP " + port + ")"); fwButton.setText("Allow again"); }
+        else if ("ok".equals(fw)) { say(fwState, OK, "✓ Allowed (only this program, only TCP " + firewallPorts().replace(",", " and ") + ")"); fwButton.setText("Allow again"); }
+        else if ("ports".equals(fw)) {
+            say(fwState, WARN, "Port " + PupRelay.WEB_PORT + " isn't allowed yet (for networks that block other ports). Click Allow, then Yes on the Windows prompt.");
+            fwButton.setText("Allow");
+        }
         else if ("blocked".equals(fw)) say(fwState, BAD, "✗ Windows is blocking the relay. Click Allow.");
         else if (done) say(fwState, WARN, "Not allowed yet. Click Allow, then Yes on the Windows prompt.");
         else say(fwState, DIM, "Not done yet");

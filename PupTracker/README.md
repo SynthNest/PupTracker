@@ -633,7 +633,8 @@ Some networks (work, school, hotels, some mobile carriers) let only web browsing
 reached the plain way, the phone reaches it as secure web traffic instead: TLS and a WebSocket, on the relay's usual
 port, and then on port 443 (the web's own port). Each phone remembers which way worked. This is only an envelope:
 what's inside is sealed with your own keys exactly as before. For port 443 to work from outside, the relay's router has
-to pass TCP 443 on to the relay computer's port 48400 too (optional; see relay/README.md). The relay needs 2.8 for this.
+to pass TCP 443 on to the relay computer (to port 443, or to 48400; optional; see relay/README.md). The relay needs 2.8
+for this; since relay 2.9.11 PupRelay.exe answers on port 443 itself too, for routers that can't change the port.
 
 ### Several partners, several relays (2.12)
 Partners don't have to share one relay. Each phone uses its own relay plus the ones its partners tell it about, so two

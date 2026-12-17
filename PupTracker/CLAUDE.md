@@ -103,7 +103,7 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect (2.24.1): Node 187+ pass, JVM 207+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+Expect (2.24.1, relay 2.9.11): Node 187+ pass, JVM 209+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
 `app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
 `RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
 stopped before believing a failure. Never claim a test passed without running it.
@@ -126,7 +126,9 @@ stopped before believing a failure. Never claim a test passed without running it
    (`-GitHubOnly` takes the APK and `latest.json` from the updates folder: without the same `-UpdatesDir` it says
    "Nothing published … yet"):
    builds PupRelay (exe zip + update jar), signs `relay-latest.txt` with `F:\PupTracker-keys\relay-update.key`, and
-   publishes GitHub release `v<version>` (draft → all files → latest). Phones check when opened, at most every 8 h (2.18.1); PupRelay.exe installs a newer
+   publishes GitHub release `v<version>` (draft → all files → latest). A relay-only fix (no new app): bump `VERSION` in
+   PupRelay.java only, test, commit, then `publish-update.ps1 -RelayOnly -UpdatesDir <same folder> -RelayNotes "..."`
+   (2.9.11): it swaps the relay files and `relay-latest.txt` on the already published app release. Phones check when opened, at most every 8 h (2.18.1); PupRelay.exe installs a newer
    relay within ~8 h or when a phone with the new app asks it. Check
    `curl -sL "https://github.com/SynthNest/PupTracker/releases/latest/download/latest.json?x=$RANDOM"` (GitHub may
    serve the previous release for a minute or two; retry before worrying). Send the APK with
