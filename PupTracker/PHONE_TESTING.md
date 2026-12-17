@@ -427,6 +427,12 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zzn. IPv6 to the relay comes back by itself (2.24.2)
+- [ ] At home on Wi-Fi, Settings → Stay in sync when apart → Connection diary says "IPv6 on this network: couldn't
+      connect lately". Restart the relay computer's PupRelay (or wait for an update) and check again about 20 minutes
+      later: the line is "connected over IPv6" again (it used to take 12 hours), with longer pings than IPv4's.
+- [ ] Moving between Wi-Fi and mobile data still syncs as before.
+
 ## 4zzm. Pausing a step goal pauses the count (2.24.1, the phone that counts needs it)
 - [ ] The pup starts counting a step goal and walks a bit. The one who leads it pauses the task for an hour (or approves
       the pup's request to pause it): within seconds the pup's phone says "Step counting paused at …", the task shows

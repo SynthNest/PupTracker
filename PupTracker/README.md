@@ -132,7 +132,9 @@ server and no third-party service**.
 - **IPv4 or IPv6 (2.18.0, relay 2.9.6):** the relay tells phones both of its addresses (its public IPv4 and its
   lasting IPv6). On each network the phone learns separately how far apart the relay's pings may be over each one and
   uses the one that lets them be furthest apart (fewer radio wake-ups). A new network tries IPv6 first; where IPv4
-  already manages the longest pings, IPv6 isn't tried; an address that can't be reached is skipped there for 12 hours.
+  already manages the longest pings, IPv6 isn't tried; an address that can't be reached is skipped there for a while: 15 minutes after the first failure, then 1 hour,
+  4 hours and at most 12 hours while it keeps failing; one success forgets it (2.24.2: a relay restarting or a phone
+  that had only just joined Wi-Fi used to cost IPv6 for 12 hours).
   Settings → Connection diary says which one is in use and what the other one did on this network.
 - **Welcome tour (2.17.1, every page since 2.23.1):** a new install starts with a tour of about three minutes. It opens
   each page and lights up the part it talks about, with a ring round the button that leads there: home, tasks, rewards,

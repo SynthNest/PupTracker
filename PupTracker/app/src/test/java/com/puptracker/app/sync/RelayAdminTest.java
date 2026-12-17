@@ -36,13 +36,14 @@ public class RelayAdminTest {
     private InetSocketAddress at;
 
     @Before public void start() throws IOException {
+        No443.on();
         relay = new PupRelay(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0)).quiet();
         relay.adminCode(CODE);
         relay.start();
         at = new InetSocketAddress(InetAddress.getLoopbackAddress(), relay.port());
     }
 
-    @After public void stop() { relay.close(); }
+    @After public void stop() { relay.close(); No443.off(); }
 
     private static byte[] key(String code) { return RelayAdmin.key(RelayAdmin.normalizeCode(code)); }
 

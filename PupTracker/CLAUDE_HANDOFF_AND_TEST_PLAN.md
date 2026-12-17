@@ -3644,3 +3644,33 @@ IPv6:443 too, so the owner's forward works. The script relay with `--also-port 4
 firewall check (read-only) against the real rule: 48400 → ok, 48400+443 → not ok.
 **Owner must:** after the relay updates itself, open PupRelay from the tray, click Allow next to Windows firewall, and
 Yes on the Windows prompt. Until then 443 is blocked by the firewall (48400 works as before).
+
+## 110. v2.24.2: IPv6 to the relay no longer written off for 12 hours (2026-12-16)
+**Reported by the owner:** the Connection diary on their Samsung, at home on Wi-Fi: "Relay: connected over IPv4, pings
+every 4 min. IPv6 on this network: couldn't connect lately", although it had shown both working before.
+
+**Cause:** one failed IPv6 try (RelayLine `kindFailed`) marked IPv6 unreachable on that network for 12 h
+(`NetMemory.UNREACHABLE_KEEP_MS`). A single bad moment is enough: the relay restarting (IPv6 gets 4 s, the IPv4 try
+that follows waits up to 8 s and can land after the relay is back, which marks IPv6 as the failure; the owner's relay
+restarted twice that evening), or a phone that has just joined Wi-Fi and has its IPv4 address before its IPv6 one.
+At home IPv4 goes out through the router and back in (hairpin NAT), which forgets quiet connections: pings every 4
+min. IPv6 goes straight to the PC on the same network, so longer pings are likely. The relay side was fine: its
+lasting IPv6 address (DHCPv6) hasn't changed since 2026-12-14, the firewall allows it, it answers.
+
+**Fix (phone only):** `NetMemory` keeps `failures` per (network, relay, kind) as a 9th saved field; a mark lasts
+`UNREACHABLE_STEPS_MS` = 15 min, 1 h, 4 h, 12 h for 1, 2, 3, 4+ failures in a row; failing again while still marked
+doesn't grow it; one success (`noteReachable`) clears both. Lines saved by 2.18-2.24.1 (8 fields) load as one failure.
+Once a mark ends, the next ping (`otherKindIsBetter`) moves the line back, as before.
+
+**Tests:** `RelayFamilyTest.anUnreachableMarkGrowsOnlyWhileItKeepsFailing`. New `No443` test helper: tests that expect
+"nothing answers there" point the app's web-on-443 way at a closed port, because the PC's real relay (2.9.11) now
+answers on 443 and answered for every refused address in RelayFamilyTest/RelayLinkTest (seen as failures).
+
+**Verified:** JVM 210 (1 new), Node 187, lint 0 errors / 24 warnings. Emulator A (API 33, 2.24.2 debug, test relay on
+48401 with `--also-at "10.0.2.2:48401,[fec0::2]:48401"`): the new 9-field memory is saved and read, the line runs over
+IPv4 and then IPv6 (fec0::2), an injected IPv6 mark (failures 1) that expired doesn't move the line off IPv6 at the
+next ping. Seen: right after the app starts the network isn't known yet, so the first connection ignores marks (as in
+2.18). The emulator's NAT drops quiet connections within minutes, so the "marked → IPv4 → back at the next ping"
+sequence wasn't caught there; it's covered by the JVM tests and 2.18's switching tests. A's netmem and relay setting
+were put back.
+**Not verified:** the owner's Samsung at home (PHONE_TESTING 4zzn).

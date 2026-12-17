@@ -48,6 +48,7 @@ public class RelayFamilyTest {
     }
 
     @Before public void start() throws IOException {
+        No443.on();
         relay = new PupRelay(new InetSocketAddress(V4, 0)).quiet();
         relay.start();
         port = relay.port();
@@ -57,6 +58,7 @@ public class RelayFamilyTest {
         for (RelayLine l : open) l.close();
         for (AutoCloseable c : closeMe) c.close();
         relay.close();
+        No443.off();
     }
 
     private static final class Heard implements RelayLine.Handler {
@@ -347,6 +349,45 @@ public class RelayFamilyTest {
         Thread.sleep(25 * 60 * 3 + 1000); // three pings
         assertEquals(0, m6.connections.get());
         assertEquals(1, m4.connections.get());
+    }
+
+    /**
+     * 2.24.2: one failure (a relay restarting, a phone just on Wi-Fi without its IPv6 address yet) costs that kind 15
+     * minutes, not 12 hours; failing again after each wait makes it 1 h, 4 h, then 12 h; one success forgets it all.
+     */
+    @Test public void anUnreachableMarkGrowsOnlyWhileItKeepsFailing() {
+        long t = 1_000_000_000_000L, min = 60_000L;
+        NetMemory m = new NetMemory(null, null);
+        m.useNetwork("wifi|home", t);
+        m.noteUnreachable("r|6", t);
+        assertTrue(m.unreachable("r|6", t + 14 * min));
+        assertFalse("tried again after 15 minutes", m.unreachable("r|6", t + 15 * min));
+        // Failing again while still marked doesn't make the wait longer.
+        m.noteUnreachable("r|6", t + 5 * min);
+        assertFalse(m.unreachable("r|6", t + 20 * min + 1));
+        long[] want = {60 * min, 4 * 60 * min, 12 * 60 * min, 12 * 60 * min};
+        long at = t + 21 * min;
+        for (long w : want) {
+            m.noteUnreachable("r|6", at);
+            assertTrue(m.unreachable("r|6", at + w - 1));
+            assertFalse(m.unreachable("r|6", at + w));
+            at += w + 1;
+        }
+        // Kept across restarts.
+        NetMemory kept = new NetMemory(m.saved(), null);
+        kept.useNetwork("wifi|home", t);
+        kept.noteUnreachable("r|6", at);
+        assertTrue(kept.unreachable("r|6", at + 12 * 60 * min - 1));
+        // One success: the next failure is back to 15 minutes.
+        kept.noteReachable("r|6");
+        assertFalse(kept.unreachable("r|6", at + 1));
+        kept.noteUnreachable("r|6", at + 2);
+        assertFalse(kept.unreachable("r|6", at + 2 + 15 * min));
+        // A mark saved by 2.18-2.24.1 (eight fields) loads as a first failure.
+        NetMemory old = new NetMemory(NetMemory.hash("wifi|home") + "\t" + t + "\t" + NetMemory.hash("r|6") + "\t0\t25\t0\tPLAIN\t" + t + "\n", null);
+        old.useNetwork("wifi|home", t);
+        assertTrue(old.unreachable("r|6", t + 1000));
+        assertFalse(old.unreachable("r|6", t + 15 * min));
     }
 
     @Test public void anUnreachableMarkIsForgottenAfterAWhileAndOnSuccess() {

@@ -41,6 +41,7 @@ public class RelayKeyTest {
     private final List<RelayLine> lines = new ArrayList<>();
 
     @Before public void start() throws IOException {
+        No443.on();
         relay = new PupRelay(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0)).quiet();
         relay.relayKeyCode(KEY);
         relay.adminCode(ADMIN);
@@ -52,6 +53,7 @@ public class RelayKeyTest {
         for (RelayLine l : lines) l.close();
         relay.close();
         RelayKey.remember(at, null);
+        No443.off();
     }
 
     private static byte[] key(String code) { return RelayKey.key(RelayKey.normalize(code)); }

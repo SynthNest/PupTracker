@@ -41,7 +41,7 @@ public class RelayLineTest {
     private int port;
     private final List<RelayLine> open = new ArrayList<>();
 
-    @Before public void startRelay() throws IOException { startRelay(0, null); }
+    @Before public void startRelay() throws IOException { No443.on(); startRelay(0, null); }
 
     private void startRelay(int p, File dir) throws IOException {
         relay = new PupRelay(new InetSocketAddress(InetAddress.getLoopbackAddress(), p)).quiet();
@@ -53,6 +53,7 @@ public class RelayLineTest {
     @After public void stop() {
         for (RelayLine l : open) l.close();
         relay.close();
+        No443.off();
     }
 
     /** What a line heard. */

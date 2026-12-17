@@ -35,11 +35,12 @@ public class RelayLinkTest {
     private InetSocketAddress at;
 
     @Before public void startRelay() throws IOException {
+        No443.on();
         relay = new PupRelay(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0)).quiet().start();
         at = new InetSocketAddress(InetAddress.getLoopbackAddress(), relay.port());
     }
 
-    @After public void stopRelay() { relay.close(); }
+    @After public void stopRelay() { relay.close(); No443.off(); }
 
     private byte[] phone() { return SyncCrypto.randomBytes(random, RelayLink.PHONE_LEN); }
 
