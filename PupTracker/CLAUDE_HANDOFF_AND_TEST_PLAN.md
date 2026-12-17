@@ -3707,3 +3707,30 @@ B said "Getting it from Pup's phone…" and the photo came as soon as A was open
 "doesn't have it" from an earlier answer; a new request now clears it). Test task removed, relays put back.
 **Not verified:** a phone with several real relationships (emulators have one each; the rule is Node-tested and the
 wiring is `allRels()`), the 15-minute give-up text, Samsung.
+
+## 112. v2.24.4: pages fold up when left; the Live notification comes back when swiped (2026-12-17)
+**Asked by the owner:** unfolded things should fold when you go to another tab; the "Live notifications are on"
+notification could be swiped away on their Samsung, after which Live seemed off although the app said on (they had to
+switch it off and on), so it shouldn't be swipeable; other notifications stay swipeable.
+
+**Folding (app.js `foldAway(viewId)`, called by `selectTab` when the tab changes):** closes every open `<details>` on
+the page left, except, while a pairing is under way (same test as the partner list's `busy`), `#add-partner`,
+`#join-box`, `#pair-trace`. Person groups and reward shelves aren't closed directly (their toggle listeners would
+remember that as the person's choice): `openGroups`/`closedGroups` and `openShops`/`closedShops` are cleared and the page
+drawn again, so they start as they normally do (open with one or two people, folded with more). Routine folds: "o:<day>"
+entries (opened after all done) are dropped, so done routines fold again; "c" (folded by hand) stays. Also hides
+"Not syncing?" boxes (`helpOpen` cleared), `#relay-guide` and `#diary-box`. Chat extras (inputs) are left alone.
+
+**Live notification:** since Android 14 even an ongoing foreground-service notification can be swiped away (only call,
+media and device-policy notifications can't). The service keeps running, but the notification is gone. Now it has a
+delete intent to `LiveDismissReceiver` (new, not exported), which calls `LiveService.showAgain`: post it again at once
+when the service runs and Live (or a pairing) is still wanted; otherwise `sync` (start it if it should run, which Android
+may refuse from the background, as before). Turning Live off stops the service; Android doesn't send the delete intent
+then, so it stays gone.
+
+**Verified:** Node 187, JVM 210, lint 0 errors / 24 warnings. PupTest35 (API 35, paired, debug 2.24.4): Live on, swiped
+the notification in the shade: events log `notification_canceled … reason 2` (user) then `notification_enqueue` 6 ms
+later, notification still listed; Live off: gone, and stays gone. PupTest33 A (API 33): Done section opened, to Rewards
+and back: folded; connection diary + "Not syncing?" opened, to Tasks and back: both closed; the person group folded by
+hand opened again after leaving (one partner: starts open). No console errors. Live left off on PupTest35.
+**Not verified:** Samsung (One UI 6+), three partners' groups and reward shelves (emulators have one partner each).

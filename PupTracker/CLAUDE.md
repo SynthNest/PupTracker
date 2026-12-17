@@ -85,7 +85,8 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
   - Widgets (2.5.11): `ClickerWidget`, `TasksWidget`, `CheckinWidget`, `WidgetTapReceiver` (not exported),
     `WidgetRunner` (headless WebView when the app is closed), `Widgets`, `WidgetPickActivity`.
   - Updates (2.5.12–13): `Updater`, `UpdateResultReceiver`.
-  - Reminders, live notifications: `ReminderScheduler`, `LiveService`, `LiveAlerts`, `MailCheckJob`.
+  - Reminders, live notifications: `ReminderScheduler`, `LiveService`, `LiveAlerts`, `MailCheckJob`; `LiveDismissReceiver`
+    (2.24.4) puts the Live notification back when it's swiped away (Android 14+ allows that).
 - `relay/`: `PupRelay.java` (plain Java, no libraries: joins pairs, always-on lines, sealed mailbox, `/open` invite
   page, `/pup-update/` files, signed self-updates from GitHub), `start-relay.ps1`, `stop-relay.ps1`, `setup/`
   (PupRelay.exe: `Launcher` starts the newest verified downloaded relay, `RelayApp` setup window + update checks,
@@ -103,7 +104,7 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect (2.24.3, relay 2.9.11): Node 187+ pass, JVM 210+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+Expect (2.24.4, relay 2.9.11): Node 187+ pass, JVM 210+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
 `app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
 `RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
 stopped before believing a failure. Never claim a test passed without running it.

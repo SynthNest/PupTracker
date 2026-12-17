@@ -427,6 +427,13 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zzp. Tidy pages, Live notification stays (2.24.4, each phone on its own)
+- [ ] Unfold something (Done, a person's tasks with three partners, Recent check-ins, a reward shelf, Not syncing?, the
+      connection diary), go to another tab and back: it's folded again. With one or two partners, their task groups
+      open again as they start. A routine folded by hand stays folded.
+- [ ] Live on, app closed: swipe the "Live notifications are on" notification away. It comes straight back (Samsung
+      with Android 14 or later). Turn Live off in Settings: it goes and stays gone. Other notifications swipe away as before.
+
 ## 4zzo. Proof photos stay on the pup's phone with more partners (2.24.3, the pup's phone needs it)
 - [ ] On a phone with two or more partners: hand in a photo task to one partner, then use the app with another partner
       open for more than 6 hours (close and open it a few times). The one who checks it opens it later: the photo

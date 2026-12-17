@@ -184,6 +184,7 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_checkin"/>
         </receiver>
         <receiver android:name=".WidgetTapReceiver" android:exported="false"/>
+        <receiver android:name=".LiveDismissReceiver" android:exported="false"/>
         <!-- Android's answer when an update is installed (2.5.12). Only our own PendingIntent reaches it. -->
         <receiver android:name=".UpdateResultReceiver" android:exported="false"/>
         <activity android:name=".WidgetPickActivity" android:exported="false"

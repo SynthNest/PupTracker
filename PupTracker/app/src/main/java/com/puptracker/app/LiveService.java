@@ -68,6 +68,22 @@ public class LiveService extends Service {
 
     private void refreshSoon() { handler.post(check); }
 
+    /**
+     * Its notification was swiped away (allowed since Android 14, though the service keeps running): show it again, so
+     * Live can't look off while it's on, or seem gone while it still runs (2.24.4). Not running: start it if it should run.
+     */
+    static void showAgain(Context c) {
+        LiveService s = running;
+        if (s != null) s.handler.post(s::repost);
+        else sync(c);
+    }
+
+    private void repost() {
+        if (running != this || mode == NONE || wanted(this) == NONE) { refresh(); return; }
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        try { if (nm != null) nm.notify(NOTIFICATION_ID, notification(mode)); } catch (RuntimeException e) { Log.w(TAG, "can't show again: " + e.getClass().getSimpleName()); }
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         int want = wanted(this);
         try {
@@ -145,6 +161,8 @@ public class LiveService extends Service {
                 .setOngoing(true)
                 .setShowWhen(false)
                 .setContentIntent(LiveAlerts.openApp(this, 2))
+                .setDeleteIntent(android.app.PendingIntent.getBroadcast(this, 3, new Intent(this, LiveDismissReceiver.class),
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE))
                 .build();
     }
 

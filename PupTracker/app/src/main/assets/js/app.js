@@ -2944,6 +2944,7 @@
   const MORE_TABS = { history: ["📊", "Progress"], tracker: ["📍", "Tracker"], profile: ["🐾", "Profile"], settings: ["⚙️", "Settings"] };
   function selectTab(id, focus, scroll) {
     const was = currentTab;
+    if (was !== id) foldAway(was);
     currentTab = id;
     $$("[data-tab]").forEach((t) => {
       const on = t.dataset.tab === id;
@@ -2966,6 +2967,44 @@
     if (id === "agreements") renderReviewPlan();
     if (id === "history") fitActivityList();
     if (id === "tracker") renderTracker(); else stopLooking();
+  }
+  /**
+   * Leaving a page folds up what was opened on it, so it's tidy when you come back (2.24.4): every unfolded section,
+   * "Not syncing?", the relay set-up and the connection diary. Groups that start open (one or two people) open again;
+   * a routine you folded stays folded. A pairing that's under way stays open.
+   */
+  function foldAway(viewId) {
+    const v = document.getElementById(viewId);
+    if (!v) return;
+    const pairingBusy = !!(pairing || pairView || syncStatus.remoteInvite || syncStatus.remoteJoin || syncStatus.nearby || joinBusy);
+    let tasks = false, shops = false;
+    v.querySelectorAll("details[open]").forEach((d) => {
+      if (d.dataset.group) { tasks = true; return; } // drawn again below, as they start
+      if (d.dataset.shop) { shops = true; return; }
+      if (pairingBusy && d.matches("#add-partner, #join-box, #pair-trace")) return;
+      d.open = false;
+    });
+    if (v.querySelector("[data-group]") && (openGroups.size || closedGroups.size)) tasks = true;
+    if (v.querySelector("[data-shop]") && (openShops.size || closedShops.size)) shops = true;
+    // Routines opened today after they were all done fold again; ones folded by hand stay folded.
+    if (viewId === "tasks" && Object.keys(routineFolds).some((k) => routineFolds[k] !== "c")) {
+      Object.keys(routineFolds).forEach((k) => { if (routineFolds[k] !== "c") delete routineFolds[k]; });
+      storageSet("pup_routine_folds", JSON.stringify(routineFolds));
+      tasks = true;
+    }
+    if (tasks) { openGroups.clear(); closedGroups.clear(); renderTasks(); }
+    if (shops) { openShops.clear(); closedShops.clear(); renderRewards(); }
+    v.querySelectorAll("[data-peer-help]").forEach((b) => {
+      const box = b.closest("[data-rel]") && b.closest("[data-rel]").querySelector(".peer-help");
+      if (box) box.hidden = true;
+      b.setAttribute("aria-expanded", "false");
+    });
+    helpOpen.clear();
+    [["#relay-guide", "#relay-guide-toggle"], ["#diary-box", "#diary-toggle"]].forEach(([box, btn]) => {
+      const b = v.querySelector(box), t = v.querySelector(btn);
+      if (b) b.hidden = true;
+      if (t) t.setAttribute("aria-expanded", "false");
+    });
   }
   function openMore() { $("#more-menu").hidden = false; $("#tab-more").setAttribute("aria-expanded", "true"); const f = $("#more-menu .more-item"); if (f) f.focus(); }
   function closeMore() { $("#more-menu").hidden = true; $("#tab-more").setAttribute("aria-expanded", "false"); }
