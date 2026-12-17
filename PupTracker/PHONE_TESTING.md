@@ -427,6 +427,14 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zzo. Proof photos stay on the pup's phone with more partners (2.24.3, the pup's phone needs it)
+- [ ] On a phone with two or more partners: hand in a photo task to one partner, then use the app with another partner
+      open for more than 6 hours (close and open it a few times). The one who checks it opens it later: the photo
+      arrives, and on the pup's phone it still shows when opened from Handed in.
+- [ ] A photo that really is gone (e.g. checked over 30 days ago) says "<name>'s phone doesn't have it any more", not
+      "Couldn't reach … same Wi-Fi". With the other phone's app closed it says "Getting it…" and the photo comes as soon
+      as that app is opened.
+
 ## 4zzn. IPv6 to the relay comes back by itself (2.24.2)
 - [ ] At home on Wi-Fi, Settings → Stay in sync when apart → Connection diary says "IPv6 on this network: couldn't
       connect lately". Restart the relay computer's PupRelay (or wait for an update) and check again about 20 minutes

@@ -1960,6 +1960,16 @@
     return out;
   }
 
+  /**
+   * The same for every relationship on this phone. Proof files share one folder, so pruning with only the open
+   * relationship's list deleted the photos sent to the other partners (2.24.3).
+   */
+  function proofKeepIdsAll(states, now) {
+    const out = [];
+    for (const st of states || []) if (st) out.push(...proofKeepIds(st, now));
+    return out;
+  }
+
   /** Ids of the files a set of hand-ins refers to. */
   function proofMediaIds(subs) {
     const out = [];
@@ -5787,7 +5797,7 @@
     roles, roleOf, roleLock, settleRoles, roleChangeBlocked, forgetPartner, earnerFor, pointsPerson, canManage, forOf,
     SWITCH_SINCE, otherOf, doerOf, leadOf, canLead, rewardFor, canEditReward, settleDoers, switchReady,
     PROOF_KEEP_MS, needsProof, normalizeProof, proofLabel, proofReviewer, canReviewProof, latestSubmission, pendingSubmission, handedInOnTime,
-    canHandIn, canSkipProof, submitProof, reviewProof, withdrawProof, proofToReview, proofKeepIds, proofMediaIds, settleHandIns,
+    canHandIn, canSkipProof, submitProof, reviewProof, withdrawProof, proofToReview, proofKeepIds, proofKeepIdsAll, proofMediaIds, settleHandIns,
     COUNTDOWN, MISS_GRACE_MS, missedAgreement, agreedSince, missTarget, processMissed, canForgive, forgiveMiss,
     canDeduct, deductPoints, canClick, canSelfClick, selfClick, selfClickAgreement, alertsFor, sendRequest, answerRequest, withdrawRequest, requestLabel, pendingTaskRequest, openCopyOf, TASK_CHANGES, pauseTask, pauseRoutineStep, TASK_PAUSE_MAX_DAYS,
     pauseRoutine, delayTask, delayRoutine, delayedDue, durationLabel, pendingRoutineRequest, askHold, MISSED_SHOW_MS, ASK_GRACE_MS,

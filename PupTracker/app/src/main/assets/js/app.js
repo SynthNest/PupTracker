@@ -3201,7 +3201,8 @@
   let draft = null;          // { taskId, photos: [ids], audio: id, submitted }
   let recording = null;      // { started, timer } while the microphone is on
   let reviewingId = null;
-  let mediaFetch = { busy: false, failedAt: 0, failed: false };
+  // gone: ids the partner's phone answered for but doesn't have (2.24.3), so the text doesn't blame the Wi-Fi.
+  let mediaFetch = { busy: false, failedAt: 0, failed: false, gone: new Set() };
 
   function mediaUrl(id) { return String(callNative("mediaUrl", id) || ""); }
 
@@ -3376,21 +3377,32 @@
     const missing = [];
     $("#review-photos").innerHTML = x.photos.map((id, i) => {
       const url = mediaUrl(id);
-      if (!url) { missing.push(id); return `<div class="proof-missing">Photo ${i + 1}<br>not here yet</div>`; }
+      if (!url) { missing.push(id); return `<div class="proof-missing">Photo ${i + 1}<br>${mediaFetch.gone.has(id) ? "not kept any more" : "not here yet"}</div>`; }
       return `<button type="button" class="proof-thumb" data-view-photo="${esc(id)}" aria-label="View photo ${i + 1} full size"><img src="${esc(url)}" alt="Photo ${i + 1}"></button>`;
     }).join("");
     if (x.audio) {
       const url = mediaUrl(x.audio);
       if (!url) missing.push(x.audio);
-      $("#review-audio").innerHTML = url ? `<audio controls preload="metadata" src="${esc(url)}" aria-label="Their recording"></audio>` : `<div class="proof-missing" style="aspect-ratio:auto;padding:14px">🎙️ Recording not here yet</div>`;
+      $("#review-audio").innerHTML = url ? `<audio controls preload="metadata" src="${esc(url)}" aria-label="Their recording"></audio>` : `<div class="proof-missing" style="aspect-ratio:auto;padding:14px">🎙️ Recording ${mediaFetch.gone.has(x.audio) ? "not kept any more" : "not here yet"}</div>`;
     } else $("#review-audio").innerHTML = "";
     const canAnswer = x.status === "pending" && C.canReviewProof(state, x, state.deviceId);
     $("#review-answer").hidden = !canAnswer;
     let status = "";
     if (missing.length) {
-      status = mediaFetch.busy ? `Getting it from ${memberName(x.by)}'s phone…`
-        : mediaFetch.failed ? `Couldn't reach ${memberName(x.by)}'s phone. Both phones need to be on the same Wi-Fi with the app open (or Live notifications on). It'll try again.`
-        : `Getting it from ${memberName(x.by)}'s phone…`;
+      const gone = missing.every((id) => mediaFetch.gone.has(id));
+      if (x.by === state.deviceId) {
+        // Their own hand-in: the file should be here; the partner may still have a copy.
+        const who = partnerNameOf(state) || "your partner";
+        status = gone ? `It isn't on this phone or ${who}'s any more.`
+          : mediaFetch.failed ? `It isn't on this phone any more, and ${who}'s phone couldn't be reached to look for a copy. It'll try again.`
+          : `It isn't on this phone any more. Asking ${who}'s phone for a copy…`;
+      } else {
+        const who = memberName(x.by);
+        status = gone ? `${who}'s phone doesn't have it any more.`
+          : mediaFetch.busy ? `Getting it from ${who}'s phone…`
+          : mediaFetch.failed ? `Couldn't reach ${who}'s phone. Their app needs to be open (or Live notifications on). It'll try again.`
+          : `Getting it from ${who}'s phone…`;
+      }
     }
     if (!canAnswer) {
       const label = x.status === "approved" ? "✅ Approved" : x.status === "returned" ? "↩️ Sent back" : x.status === "withdrawn" ? "Taken back" : "";
@@ -3411,6 +3423,7 @@
       if (!ids.length) continue;
       const missing = nativeJson("missingMedia", JSON.stringify(ids)) || [];
       if (!missing.length) continue;
+      for (const id of missing) mediaFetch.gone.delete(id); // asking again: their phone may have it by now
       if (callNative("fetchMedia", st.partner.deviceId, JSON.stringify(missing))) started = true; else failed = true;
     }
     if (started) mediaFetch.busy = true;
@@ -3427,12 +3440,15 @@
 
   function onMediaReady(data) {
     mediaFetch.busy = false;
-    mediaFetch.failed = !data.ok || (Array.isArray(data.missing) && data.missing.length > 0);
+    const missing = Array.isArray(data.missing) ? data.missing : [];
+    // Their phone answered but has no such file: asking again won't help.
+    if (data.ok) { for (const id of missing) mediaFetch.gone.add(id); for (const id of data.got || []) mediaFetch.gone.delete(id); }
+    mediaFetch.failed = !data.ok || missing.length > 0;
     if (mediaFetch.failed) mediaFetch.failedAt = Date.now();
     if (reviewingId && $("#review-dialog").open) {
       renderReview();
       // Still looking at it: try again in a little while (the partner may just be opening the app).
-      if (mediaFetch.failed) setTimeout(() => { if (reviewingId && $("#review-dialog").open) withRel(dialogRel("#review-dialog"), () => fetchProofMedia(true, reviewMediaIds())); }, 15000);
+      if (mediaFetch.failed && !(data.ok && missing.every((id) => mediaFetch.gone.has(id)))) setTimeout(() => { if (reviewingId && $("#review-dialog").open) withRel(dialogRel("#review-dialog"), () => fetchProofMedia(true, reviewMediaIds())); }, 15000);
     }
   }
 
@@ -3462,10 +3478,14 @@
   });
   $("#photo-viewer").addEventListener("close", () => { $("#photo-viewer-img").removeAttribute("src"); });
 
-  /** Let go of proof files nothing needs any more (kept 30 days after they were checked). */
+  /**
+   * Let go of proof files nothing needs any more (kept 30 days after they were checked). The files of every
+   * relationship share one folder, so all of them count (2.24.3: only the open one did, and photos sent to the
+   * other partners went after 6 h). Not after a load problem (the saved data is incomplete) or in the widget runner.
+   */
   function pruneProofMedia() {
-    if (!native) return;
-    const keep = C.proofKeepIds(state, Date.now()).concat(draft ? draft.photos.concat(draft.audio ? [draft.audio] : []) : []);
+    if (!native || headless || startupNotice) return;
+    const keep = C.proofKeepIdsAll(allRels().concat(book.solo ? [book.solo] : []), Date.now()).concat(draft ? draft.photos.concat(draft.audio ? [draft.audio] : []) : []);
     callNative("pruneMedia", JSON.stringify(keep));
   }
 

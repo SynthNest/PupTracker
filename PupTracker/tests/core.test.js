@@ -1420,6 +1420,11 @@ test("proof: the pup hands in photos and a recording; the owner approves and the
   // Files are kept while recent, then let go.
   assert.ok(C.proofKeepIds(pup, at("2026-03-02T00:00")).includes(AU));
   assert.equal(C.proofKeepIds(pup, at("2026-04-15T00:00")).length, 0);
+  // With more partners, one folder holds every relationship's files: keep them all, not only the open one's (2.24.3).
+  const other = C.createState({ now: at("2026-03-01T09:00"), deviceId: "d-b", empty: true });
+  const all = C.proofKeepIdsAll([other, pup, null], at("2026-03-02T00:00"));
+  assert.ok(all.includes(PH(1)) && all.includes(AU), "the photos sent to another partner stay");
+  assert.deepEqual(C.proofKeepIdsAll([other], at("2026-03-02T00:00")), []);
   assert.ok(C.validateData(JSON.parse(C.serializeState(pup))).ok);
 });
 

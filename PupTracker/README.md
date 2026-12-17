@@ -235,7 +235,7 @@ server and no third-party service**.
   - Handed in by the deadline counts as on time: it's never counted as missed, however long the check takes.
   - On your own, handing in completes the task. As switches, the one who set it checks it (2.24.0).
   - Proof photos are taken live with the camera (2.10.1): there's no "choose a photo", so an old picture can't be handed in.
-  - Photos never go to the gallery and the app never uploads anything: the files stay in the app's private storage on the pup's phone and are copied to the owner's phone directly over your Wi-Fi, encrypted. They're deleted 30 days after being checked; backups contain only the record, not the files.
+  - Photos never go to the gallery and the app never uploads anything: the files stay in the app's private storage on the pup's phone and are copied to the owner's phone directly over your Wi-Fi, encrypted. They're kept while waiting to be checked and deleted 30 days after being checked (2.24.3: for every partner; before, a phone with more than one partner deleted the photos sent to the others after 6 hours); backups contain only the record, not the files.
   - The microphone is only used while you're recording, and Android asks first. Leaving the app stops a recording.
 - **Routines** (Tasks → Routines; set up by the owner, or by you on your own): a checklist for the morning or evening, on the days you choose, all due by one time.
   - Up to 10 steps, each with its own points, and each can ask for proof (photos and/or a recording) like any task.

@@ -3674,3 +3674,36 @@ next ping. Seen: right after the app starts the network isn't known yet, so the 
 sequence wasn't caught there; it's covered by the JVM tests and 2.18's switching tests. A's netmem and relay setting
 were put back.
 **Not verified:** the owner's Samsung at home (PHONE_TESTING 4zzn).
+
+## 111. v2.24.3: proof photos sent to one partner were deleted by the others' (2026-12-16)
+**Reported by the owner:** a photo hand-in, approved by their owner 14 h later without seeing it. Both phones
+said "Photo 1 not here yet"; the owner's said "Couldn't reach <name>'s phone. Both phones need to be on the same
+Wi-Fi…" while both were on the same Wi-Fi, and the pup's own phone said "Couldn't reach You's phone".
+
+**Cause:** `pruneProofMedia` (app start) built its keep list with `C.proofKeepIds(state, …)`, i.e. only the relationship
+open on screen, but every relationship's files share one folder (`files/proof`), and `ProofFiles.prune` deletes
+anything not kept that is older than 6 h. The owner has three partners, so photos handed in to one partner went the
+first time the app started more than 6 h later with another partner open. The owner's phone only fetches a photo when
+the hand-in is opened, so by then there was nothing to fetch. The fetch did reach the pup's phone (`mediaReady` ok:
+true, missing: [id]), but the page treated every miss as "couldn't reach".
+
+**Fix:** core.js `proofKeepIdsAll(states, now)`; `pruneProofMedia` keeps the files of `allRels()` (+ `book.solo`), and
+doesn't prune in the widget runner (`headless`) or after a load problem (`startupNotice`: the saved data may be
+incomplete). Review text: `mediaFetch.gone` = ids the partner's phone answered for without having them ("<name>'s phone
+doesn't have it any more", placeholder "not kept any more", no 15 s retries for those); cleared when asked again. A
+person's own hand-in missing here: "It isn't on this phone any more. Asking <partner>'s phone for a copy…" / "…or
+<partner>'s any more" (the partner may still have a copy, which then comes back). "Couldn't reach" no longer mentions
+the same Wi-Fi (the fetch also goes through the relay). The lost photo can't be brought back (deleted on the pup's
+phone, never fetched by the owner's).
+
+**Tests:** core.test.js proof test: `proofKeepIdsAll` keeps another relationship's files.
+
+**Verified:** Node 187, JVM 210, lint 0 errors / 24 warnings. Emulators A+B (API 33, 2.24.3 debug, test relay 48401 with
+the test key): a photo hand-in made by putting a JPEG in A's `files/proof` and feeding `proofPhoto` to the open hand-in
+dialog; aged to 7 h with an old unreferenced file beside it, app restarted: the hand-in's photo stayed, the other went.
+B opened the review: the photo came through the relay. Deleted on both: B said "Pup's phone doesn't have it any more";
+A (its own) said "It isn't on this phone or Wren's any more". Only B had it: A got the copy back. A's app closed:
+B said "Getting it from Pup's phone…" and the photo came as soon as A was opened (found and fixed on the way: B kept
+"doesn't have it" from an earlier answer; a new request now clears it). Test task removed, relays put back.
+**Not verified:** a phone with several real relationships (emulators have one each; the rule is Node-tested and the
+wiring is `allRels()`), the 15-minute give-up text, Samsung.
