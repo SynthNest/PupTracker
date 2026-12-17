@@ -3775,3 +3775,24 @@ address when it is one of ours. Discovery already skipped our own addresses. Onl
 `{ok:true, got:[id]}`); the same the other way on A. Test files deleted, `peerHost`s and relay settings put back.
 **Not verified:** Samsung, and that this is what happened on the owner's phone (no logs from it); the reviewer seeing
 "Getting it…" until the partner's phone is reachable is the expected result now.
+
+## 115. v2.24.7: proof files go through the relay with the hand-in (2.24.7, 2026-12-17)
+**Asked by the owner** after §114: "shouldn't the recording be sent through the relay or held there until it's sent".
+
+**Design:** on Hand in (not for hand-ins that complete by themselves), the page calls `sendProofFiles(partner, ids)`.
+`LanSync` keeps a queue (prefs `pup_sync` `filesOut`, at most 60, a week each) and, on its own thread (`fileWork`, so
+incoming letters aren't held up), posts each file as a kept letter of kind `Mailbox.FILE` ('F') whenever a line to that
+partner's relay is up (also when a line connects later). Payload `PUPFILE1\n<id>\n<base64>` (`Mailbox.fileLetter` /
+`readFileLetter`: strict base64, `ProofFiles.looksRight` on the bytes). Slots 3..9 in turn per partner (`fileSlot`): the
+relay keeps one letter per slot, so an eighth file before the first was collected replaces it and that one is fetched
+from the phone as before. A 6 MB recording fits a letter (test). Receiving: handled before the sequence check (a file is
+the same whenever it comes), never replaces a file already there (proof stays as it came), at most 400 files in the
+folder; event `mediaArrived` redraws an open review. Older apps ack and drop unknown kept letters (they keep only SYNC
+and REPLY), so nothing changes for them; the relay needed no change (slots 0..9, 9 MB letters, 30 days).
+
+**Verified:** Node 187, JVM 212 (2 new in `RelayLineTest`: file letters round-trip and refuse damage, a 6 MB recording
+kept for an offline phone), lint 0 errors / 24 warnings. Emulators (API 33, debug 2.24.7) on a private test relay: B
+offline, A handed in a recording (relay log "slot 3: nobody there, kept"), A force-stopped, B opened: file arrived
+byte-identical (md5), review showed the player. B on the published 2.24.6: a file letter was handed over, acked and
+dropped (no kept files left at the relay), no crash, sync went on. Test task deleted, files removed, relays set back.
+**Not verified:** Samsung, real photos/recordings over mobile data, the week-long wait for a line.

@@ -115,6 +115,53 @@ public class RelayLineTest {
         try { Mailbox.open(key, inboxOf(idB), Mailbox.SLOT_SYNC, blob); fail("changed"); } catch (GeneralSecurityException expected) { }
     }
 
+    /** A recording of n bytes that looks like one (an MP4 box), the rest random so it doesn't compress. */
+    private byte[] recording(int n) {
+        byte[] b = SyncCrypto.randomBytes(random, n);
+        b[0] = 0; b[1] = 0; b[2] = 0; b[3] = 24; b[4] = 'f'; b[5] = 't'; b[6] = 'y'; b[7] = 'p';
+        return b;
+    }
+
+    @Test public void proofFileLettersCarryTheExactBytesAndNothingElse() throws Exception {
+        for (int n : new int[]{12, 13, 14, 1000, 1001, 1002}) {
+            byte[] data = recording(n);
+            Object[] f = Mailbox.readFileLetter(Mailbox.fileLetter("au-Abcdefgh123", data));
+            assertNotNull(f);
+            assertEquals("au-Abcdefgh123", f[0]);
+            assertArrayEquals(data, (byte[]) f[1]);
+        }
+        String text = Mailbox.fileLetter("au-Abcdefgh123", recording(300));
+        assertNull("not a file letter", Mailbox.readFileLetter("{\"format\":1}"));
+        assertNull("damaged base64", Mailbox.readFileLetter(text.substring(0, text.length() - 1)));
+        assertNull("bad character", Mailbox.readFileLetter(text.substring(0, text.length() - 4) + "ab!d"));
+        assertNull("padding inside", Mailbox.readFileLetter(text.substring(0, text.length() - 8) + "ab==abcd"));
+        assertNull("a bad id", Mailbox.readFileLetter(text.replace("au-Abcdefgh123", "au-x/../evil")));
+        // A photo id with recording bytes (or the other way round) isn't taken.
+        assertNull(Mailbox.readFileLetter(text.replace("au-Abcdefgh123", "ph-Abcdefgh123")));
+        try { Mailbox.fileLetter("ph-Abcdefgh123", recording(50)); fail("not a JPEG"); } catch (IllegalArgumentException expected) { }
+        // A real photo goes through too.
+        byte[] jpeg = SyncCrypto.randomBytes(random, 5000); jpeg[0] = (byte) 0xFF; jpeg[1] = (byte) 0xD8;
+        assertArrayEquals(jpeg, (byte[]) Mailbox.readFileLetter(Mailbox.fileLetter("ph-Abcdefgh123", jpeg))[1]);
+    }
+
+    @Test public void aBigRecordingWaitsAtTheRelayForAnOfflinePhone() throws Exception {
+        registerB();
+        Heard ha = new Heard(), hb = new Heard();
+        RelayLine a = line(idA, idB, ha);
+        byte[] data = recording(ProofFiles.MAX_AUDIO_BYTES); // the largest a recording may be: still fits in one letter
+        byte[] blob = letter(Mailbox.SLOT_FILE_FIRST, Mailbox.FILE, 9, Mailbox.fileLetter("au-Abcdefgh123", data));
+        assertTrue("fits " + blob.length, blob.length <= PupRelay.MAX_MESSAGE);
+        assertEquals(RelayLine.KEPT, a.post(inboxOf(idB), passB(), true, Mailbox.SLOT_FILE_FIRST, blob, 20000));
+        RelayLine b = line(idB, idA, hb);
+        Object[] got = hb.letters.poll(20, TimeUnit.SECONDS);
+        assertNotNull(got);
+        Mailbox.Letter l = Mailbox.open(key, inboxOf(idB), (Integer) got[2], (byte[]) got[3]);
+        assertEquals(Mailbox.FILE, l.kind);
+        assertArrayEquals(data, (byte[]) Mailbox.readFileLetter(l.payload)[1]);
+        b.ack((byte[]) got[1]);
+        waitFor(() -> relay.keptMessages() == 0);
+    }
+
     @Test public void claimsDependOnKeyAndPhoneAndDontShowTheKey() throws Exception {
         assertArrayEquals(claimOf(idA), Mailbox.claim(key.clone(), idA));
         assertFalse(java.util.Arrays.equals(claimOf(idA), claimOf(idB)));

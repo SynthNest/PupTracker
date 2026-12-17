@@ -3233,6 +3233,7 @@ public final class LanSync {
             }
             if (connected) {
                 try { letterWork.execute(LanSync.this::sendAllWaiting); } catch (RuntimeException ignored) { }
+                sendWaitingFilesSoon();
             }
         }
 
@@ -3296,6 +3297,7 @@ public final class LanSync {
             else if (l.kind == Mailbox.LOCATION) takeLocationLetter(peer, l.payload);
             return;
         }
+        if (l.kind == Mailbox.FILE) { takeFileLetter(peer, l.payload); line.ack(id); return; }
         SharedPreferences p = peerPrefs(peer);
         if (l.seq <= p.getLong("mailInSeq", 0) || (l.kind != Mailbox.SYNC && l.kind != Mailbox.REPLY)) { line.ack(id); return; }
         String reply;
@@ -3388,6 +3390,100 @@ public final class LanSync {
         List<String> ids;
         synchronized (remoteLock) { ids = new ArrayList<>(pending.keySet()); }
         for (String id : ids) ringIfWaiting(id);
+    }
+
+    // ----------------------------------------------------------------- proof files by letter (2.24.7)
+
+    /** Files waiting to go out: [{p: partner, id, at}] in prefs, so they still go after the app was closed. */
+    private static final String FILES_OUT = "filesOut";
+    private static final int MAX_FILES_OUT = 60;
+    private static final long FILE_OUT_MS = 7L * 24 * 3600 * 1000;
+    /** A partner can't fill this phone: files beyond this many aren't taken (the app lets go of old ones). */
+    private static final int MAX_PROOF_FILES = 400;
+    private final ExecutorService fileWork = Executors.newSingleThreadExecutor();
+    private final Object filesOutLock = new Object();
+
+    /**
+     * Send a hand-in's photos and recording to the partner who checks it, as sealed letters the relay keeps until
+     * their phone collects them. Without a relay line now, they wait here and go when one comes up (for a week).
+     */
+    public boolean sendProofFiles(String peer, List<String> ids) {
+        if (!isPeer(peer) || ids.isEmpty()) return false;
+        ProofFiles files = proofFiles(ctx);
+        synchronized (filesOutLock) {
+            JSONArray q = filesOut();
+            long now = System.currentTimeMillis();
+            for (String id : ids) {
+                if (!ProofFiles.validId(id) || !files.has(id)) continue;
+                boolean there = false;
+                for (int i = 0; i < q.length(); i++) { JSONObject o = q.optJSONObject(i); if (o != null && peer.equals(o.optString("p")) && id.equals(o.optString("id"))) there = true; }
+                if (there) continue;
+                try { q.put(new JSONObject().put("p", peer).put("id", id).put("at", now)); } catch (JSONException ignored) { }
+            }
+            while (q.length() > MAX_FILES_OUT) q.remove(0);
+            prefs().edit().putString(FILES_OUT, q.toString()).apply();
+        }
+        sendWaitingFilesSoon();
+        return true;
+    }
+
+    private JSONArray filesOut() {
+        try { return new JSONArray(prefs().getString(FILES_OUT, "[]")); } catch (JSONException e) { return new JSONArray(); }
+    }
+
+    private void sendWaitingFilesSoon() {
+        try { fileWork.execute(this::sendWaitingFiles); } catch (RuntimeException ignored) { }
+    }
+
+    /** One pass over the waiting files: each goes out if a line to that partner's relay is up. */
+    private void sendWaitingFiles() {
+        JSONArray q;
+        synchronized (filesOutLock) { q = filesOut(); }
+        if (q.length() == 0) return;
+        ProofFiles files = proofFiles(ctx);
+        long now = System.currentTimeMillis();
+        java.util.Set<String> done = new java.util.HashSet<>();
+        for (int i = 0; i < q.length(); i++) {
+            JSONObject o = q.optJSONObject(i);
+            if (o == null) continue;
+            String peer = o.optString("p"), id = o.optString("id");
+            String key = peer + "|" + id;
+            if (!isPeer(peer) || !ProofFiles.validId(id) || !files.has(id) || now - o.optLong("at") > FILE_OUT_MS) { done.add(key); continue; }
+            if (linesFor(peer, false).isEmpty()) continue; // no relay line now: when one comes up
+            byte[] data = files.read(id);
+            if (data == null || !ProofFiles.looksRight(id, data)) { done.add(key); continue; }
+            int slot;
+            synchronized (this) {
+                SharedPreferences pp = peerPrefs(peer);
+                int n = pp.getInt("fileSlot", 0);
+                slot = Mailbox.SLOT_FILE_FIRST + ((n % Mailbox.FILE_SLOTS) + Mailbox.FILE_SLOTS) % Mailbox.FILE_SLOTS;
+                pp.edit().putInt("fileSlot", (n + 1) % Mailbox.FILE_SLOTS).apply();
+            }
+            int st = postLetter(peer, Mailbox.FILE, slot, Mailbox.fileLetter(id, data));
+            if (st > 0) done.add(key); // kept at the relay, or handed to their phone right now
+            if (com.puptracker.app.BuildConfig.DEBUG) Log.d(TAG, "proof file by letter: " + (st > 0 ? "sent" : "not now") + " (" + data.length + " bytes, slot " + slot + ")");
+        }
+        if (done.isEmpty()) return;
+        synchronized (filesOutLock) {
+            JSONArray now2 = filesOut(), keep = new JSONArray();
+            for (int i = 0; i < now2.length(); i++) {
+                JSONObject o = now2.optJSONObject(i);
+                if (o != null && !done.contains(o.optString("p") + "|" + o.optString("id"))) keep.put(o);
+            }
+            prefs().edit().putString(FILES_OUT, keep.toString()).apply();
+        }
+    }
+
+    /** A photo or recording from the partner. Never replaces a file this phone already has (the proof stays as it came). */
+    private void takeFileLetter(String peer, String text) {
+        Object[] f = Mailbox.readFileLetter(text);
+        if (f == null) return;
+        String id = (String) f[0];
+        ProofFiles files = proofFiles(ctx);
+        if (files.has(id) || files.list().size() >= MAX_PROOF_FILES) return;
+        try { files.write(id, (byte[]) f[1]); }
+        catch (IOException e) { Log.w(TAG, "proof file not saved: " + e.getClass().getSimpleName()); return; }
+        emit("mediaArrived", "peer", peer, "id", id);
     }
 
     private void ring(String peer) {

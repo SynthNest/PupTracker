@@ -925,6 +925,11 @@ public class AppActivity extends Activity {
             return out.toString();
         }
 
+        /** Send a hand-in's files to the partner who checks it, as letters kept at the relay (2.24.7). */
+        @JavascriptInterface public boolean sendProofFiles(String peer, String idsJson) {
+            return trusted() && lanSync.sendProofFiles(peer, idList(idsJson));
+        }
+
         /** Ask a partner's phone for these files; "mediaReady" reports what arrived. */
         @JavascriptInterface public boolean fetchMedia(String peer, String idsJson) {
             return trusted() && lanSync.fetchMedia(peer, idList(idsJson));

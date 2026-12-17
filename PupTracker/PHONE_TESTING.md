@@ -427,6 +427,12 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zzs. Proof files wait at the relay (2.24.7, both phones need it)
+- [ ] With the checking phone's app closed (Live off), hand in a task with a voice recording and a photo. Then close the
+      handing-in phone's app too (or switch on flight mode). Open the checking phone: the hand-in plays and shows at once.
+- [ ] Hand in with no internet on the handing-in phone, then turn it back on and open the app: the files go out then.
+- [ ] Checking phone on an older app: the hand-in still arrives and the files load as before (fetched from the phone).
+
 ## 4zzr. Proof files after a Wi-Fi change (2.24.6, the checking phone needs it)
 - [ ] A partner hands in a voice recording or photo while the two phones are on different Wi-Fi: open it on the checking
       phone. It plays, or says "Getting it…" / "Couldn't reach…" until their phone is reachable, never "doesn't have it

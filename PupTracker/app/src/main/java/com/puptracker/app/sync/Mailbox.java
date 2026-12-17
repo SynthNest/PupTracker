@@ -32,6 +32,15 @@ public final class Mailbox {
     public static final byte PLACES = 'P';
     /** Location sharing (2.11): a question or an answer, only ever in slot 0 (never kept). Older phones ignore it. */
     public static final byte LOCATION = 'L';
+    /**
+     * A proof photo or recording, sent with the hand-in (2.24.7) so it waits at the relay for the partner who checks it
+     * (kept 30 days), even when the phone that took it is off by then. Kept in slots 3..9 in turn: an eighth file before
+     * the first was collected replaces it (that one is then fetched from the phone as before). Older phones throw it
+     * away unread (they keep only syncs and replies) and fetch the file as before.
+     */
+    public static final byte FILE = 'F';
+    public static final int SLOT_FILE_FIRST = 3, FILE_SLOTS = 7;
+    private static final String FILE_HEAD = "PUPFILE1\n";
 
     private static final byte[] POST_LABEL = ascii("PUPPOST1"), POST_CHECK_LABEL = ascii("PUPPOSTH");
     private static final byte[] CLAIM_LABEL = ascii("PUPCLAIM1"), INBOX_LABEL = ascii("PUPIN1"), KEY_LABEL = ascii("PUPMAILKEY1"), AAD_LABEL = ascii("PUPMB1");
@@ -127,6 +136,56 @@ public final class Mailbox {
         } catch (IOException e) {
             throw new GeneralSecurityException("damaged letter");
         }
+    }
+
+    /** The text of a FILE letter: the id and the bytes (base64; letters carry text). */
+    public static String fileLetter(String id, byte[] data) {
+        if (!ProofFiles.looksRight(id, data)) throw new IllegalArgumentException("not a proof file");
+        return FILE_HEAD + id + "\n" + base64(data);
+    }
+
+    /** Reads a FILE letter: { id, bytes }, or null when it isn't one or the bytes aren't what the id says. */
+    public static Object[] readFileLetter(String text) {
+        if (text == null || !text.startsWith(FILE_HEAD)) return null;
+        int nl = text.indexOf('\n', FILE_HEAD.length());
+        if (nl < 0) return null;
+        String id = text.substring(FILE_HEAD.length(), nl);
+        byte[] data = unbase64(text, nl + 1);
+        return data != null && ProofFiles.looksRight(id, data) ? new Object[]{id, data} : null;
+    }
+
+    private static final char[] B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
+
+    static String base64(byte[] b) {
+        StringBuilder sb = new StringBuilder((b.length + 2) / 3 * 4);
+        for (int i = 0; i < b.length; i += 3) {
+            int n = (b[i] & 0xff) << 16 | (i + 1 < b.length ? (b[i + 1] & 0xff) << 8 : 0) | (i + 2 < b.length ? b[i + 2] & 0xff : 0);
+            sb.append(B64[n >> 18 & 63]).append(B64[n >> 12 & 63]).append(i + 1 < b.length ? B64[n >> 6 & 63] : '=').append(i + 2 < b.length ? B64[n & 63] : '=');
+        }
+        return sb.toString();
+    }
+
+    /** Strict base64 from position `from` to the end: null on anything else. */
+    static byte[] unbase64(String s, int from) {
+        int len = s.length() - from;
+        if (len <= 0 || len % 4 != 0 || len / 4 * 3 > ProofFiles.MAX_AUDIO_BYTES + 3) return null;
+        int pad = s.charAt(s.length() - 1) == '=' ? (s.charAt(s.length() - 2) == '=' ? 2 : 1) : 0;
+        byte[] out = new byte[len / 4 * 3 - pad];
+        int o = 0;
+        for (int i = from; i < s.length(); i += 4) {
+            int n = 0;
+            for (int j = 0; j < 4; j++) {
+                char c = s.charAt(i + j);
+                int v = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+                if (c == '=' && i + 4 == s.length() && j >= 4 - pad) v = 0;
+                if (v < 0) return null;
+                n = n << 6 | v;
+            }
+            out[o++] = (byte) (n >> 16);
+            if (o < out.length) out[o++] = (byte) (n >> 8);
+            if (o < out.length) out[o++] = (byte) n;
+        }
+        return out;
     }
 
     private static long readLong(ByteArrayInputStream in) throws IOException {

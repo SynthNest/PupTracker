@@ -3351,6 +3351,10 @@
     const res = C.submitProof(state, draft.taskId, { photos: draft.photos, audio: draft.audio, note: $("#handin-note").value, walkId: draft.walkId || undefined }, ctx());
     if (!res.ok) { $("#err-handin").textContent = res.errors[0].message; return; }
     draft.submitted = true;
+    // The photos and recording go to the partner who checks them now, through the relay (2.24.7): they wait there even
+    // if this phone is off when they look. The usual fetch from this phone stays as the fallback.
+    const files = C.proofMediaIds([res.submission]);
+    if (files.length && state.partner && R().mode !== "solo" && !res.completed) callNative("sendProofFiles", state.partner.deviceId, JSON.stringify(files));
     $("#handin-dialog").close();
     save(); renderAll();
     if (res.completed) { playSound(); toast(`Good job! +${res.points} pts 🐾`); }
@@ -7133,6 +7137,10 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
         break;
       case "mediaReady":
         onMediaReady(data);
+        break;
+      case "mediaArrived": // a photo or recording came by letter (2.24.7)
+        mediaFetch.gone.delete(String(data.id || ""));
+        if (reviewingId && $("#review-dialog").open) renderReview();
         break;
       case "gpxAccess":
         gpxAccessAnswered(!!data.ok);

@@ -238,6 +238,11 @@ server and no third-party service**.
   - Proof photos are taken live with the camera (2.10.1): there's no "choose a photo", so an old picture can't be handed in.
   - Photos never go to the gallery and the app never uploads anything: the files stay in the app's private storage on the pup's phone and are copied to the owner's phone directly over your Wi-Fi, encrypted. They're kept while waiting to be checked and deleted 30 days after being checked (2.24.3: for every partner; before, a phone with more than one partner deleted the photos sent to the others after 6 hours); backups contain only the record, not the files.
   - The microphone is only used while you're recording, and Android asks first. Leaving the app stops a recording.
+  - **Sent with the hand-in (2.24.7):** when you use a relay, the photos and recording also go out right away as sealed
+    letters (only your two phones can open them). The relay keeps them for up to 30 days until the checking phone
+    collects them, so they're there even if the pup's phone is off by then. Without a relay line at that moment they
+    wait on the pup's phone (up to a week) and go when one comes up. Fetching from the pup's phone stays as the
+    fallback, and an older app on the checking side just fetches as before. A file that has arrived is never replaced.
 - **Routines** (Tasks → Routines; set up by the owner, or by you on your own): a checklist for the morning or evening, on the days you choose, all due by one time.
   - Up to 10 steps, each with its own points, and each can ask for proof (photos and/or a recording) like any task.
   - Each day's steps are set out as tasks the day before, so reminders, proof and the "Missed tasks" agreement work as usual. The phone gives one countdown for the whole routine, not one per step.
@@ -694,7 +699,7 @@ you is in the message. After that, their app updates itself like yours.
 - Both paired phones must run the same version. The sync format changed in 1.4, 1.6, 1.7, 1.8 and 1.9: a 1.9 phone refuses to sync with 1.8 or older and says so. 2.0 keeps the 1.9 format, so a 2.0 phone syncs with 1.9–1.12 phones.
 - Up to 8 partners per phone. With several partners, a backup holds all of them; importing it puts each back with the same partner.
 - Routine steps are set out a day ahead whenever either app runs. If neither app is opened for two days, the day in between has no steps: it doesn't count towards the streak, and doesn't break it either.
-- Proof photos and recordings travel only when the phones can reach each other (same Wi-Fi, or internet sync) with the pup's app open (or Live notifications on). If the pup's phone can't be reached, the owner sees what was handed in as soon as it can, and the check screen keeps trying.
+- Proof photos and recordings travel only when the phones can reach each other (same Wi-Fi, or internet sync) with the pup's app open (or Live notifications on), or (2.24.7) through the relay's mailbox when a relay is set up. If the pup's phone can't be reached, the owner sees what was handed in as soon as it can, and the check screen keeps trying.
 - A missed task is recorded when the app runs (a minute after the deadline if it's open, otherwise the next time it opens), dated at the deadline. The "missed" notification comes on time either way.
 
 See `PHONE_TESTING.md` for installing on real phones and a test checklist, and `CLAUDE_HANDOFF_AND_TEST_PLAN.md` for the architecture, data model, security model and test results.
