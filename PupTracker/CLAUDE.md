@@ -30,7 +30,8 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
   GitHub releases; never stop or restart it yourself unless the owner asks (they close it from its tray icon, or it
   restarts itself after an update). Test relays run on **48401** only. No relay
   auto-start, no firewall/router changes, never approve UAC prompts, never accept terms for the owner.
-- **Never commit the home IP addresses** listed in `CLAUDE.local.md`; run the check there before every commit.
+- **Never commit the home IP addresses or the private names** listed in `CLAUDE.local.md` (the public repo gets made-up
+  names only); run both checks there before every commit.
 - **Never commit signing secrets**: `keystore.properties`, `*.keystore`, `*.jks` are gitignored.
 - Commit to `main` and push (`origin` = github.com/SynthNest/PupTracker, private). End commit messages with
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
@@ -122,7 +123,7 @@ stopped before believing a failure. Never claim a test passed without running it
    From the PowerShell tool run the script as `cmd /c "powershell -ExecutionPolicy Bypass -File publish-update.ps1 … 2>&1"`.
 4. Verify `latest.json` via `curl http://127.0.0.1:48400/pup-update/latest.json`, then copy every changed file to the
    clone (`diff -rq app/src /f/Tools/tmp/repo/PupTracker/app/src`, and the same for `tests`, `relay` and the docs,
-   finds ones you forgot), `git add -A`, run the home-IP check from `CLAUDE.local.md`, commit and push.
+   finds ones you forgot), `git add -A`, run the home-IP and private-name checks from `CLAUDE.local.md`, commit and push.
 5. `powershell -ExecutionPolicy Bypass -File publish-update.ps1 -GitHubOnly -NoBuild -UpdatesDir <same folder> -Notes "What's new" [-RelayNotes "..."]`
    (`-GitHubOnly` takes the APK and `latest.json` from the updates folder: without the same `-UpdatesDir` it says
    "Nothing published … yet"):
@@ -155,7 +156,7 @@ exe the way people start it too: double-click / no options (2.9.0 crashed only t
 
 ## Emulator testing
 - Start tools only from PowerShell after `. F:\Tools\env.ps1`. AVDs: `PupTest33` (emulator-5554, "Pup", phone A),
-  `PupTest33b` (emulator-5556, "Wren", B), `PupTest35`. A and B are paired (equal mode; A paused).
+  `PupTest33b` (emulator-5556, B; its in-app name is in `CLAUDE.local.md`), `PupTest35`. A and B are paired (equal mode; A paused).
   `Start-Process F:\Android\Sdk\emulator\emulator.exe -ArgumentList "-avd PupTest33 -no-snapshot-save -no-boot-anim -no-audio"`.
   The emulator reaches the PC at `10.0.2.2`. When done: `adb emu kill`, `adb kill-server`, clean C:.
 - Helpers in `F:\Tools` (bash):
@@ -172,7 +173,7 @@ exe the way people start it too: double-click / no options (2.9.0 crashed only t
   `--key <file> --log <file> --no-update-check`; the phones' relay address is then `10.0.2.2:48401#<first line of the
   key file>`. In JS: set `#remote-relay`, click `#remote-relay-save`. Stop it afterwards (the java process whose
   command line has `--port 48401`).
-- Which emulator is "Pup" and which "Wren" depends on start order (emulator-5554 isn't always A): check
+- Which emulator is A and which B depends on start order (emulator-5554 isn't always A): check
   `JSON.parse(localStorage.pup_state_v2).deviceId` before trusting `j.sh A|B`.
 - Two-phone checks (A = `PORT=9335`, B = `PORT=9336`): a change syncs through the relay in seconds; `#sync-now` forces
   it and `#sync-msg` says how it went. To test notifications with the app closed: Live on (`#live-toggle`), A unpaused
