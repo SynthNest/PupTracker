@@ -142,6 +142,19 @@ public class RelayLineTest {
         // A real photo goes through too.
         byte[] jpeg = SyncCrypto.randomBytes(random, 5000); jpeg[0] = (byte) 0xFF; jpeg[1] = (byte) 0xD8;
         assertArrayEquals(jpeg, (byte[]) Mailbox.readFileLetter(Mailbox.fileLetter("ph-Abcdefgh123", jpeg))[1]);
+        // Chat pictures (2.25.0): GIF, PNG and WebP keep their own kind under "im-"; anything else isn't taken.
+        byte[] gif = SyncCrypto.randomBytes(random, 3000); System.arraycopy("GIF89a".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 0, gif, 0, 6);
+        byte[] png = SyncCrypto.randomBytes(random, 3000); png[0] = (byte) 0x89; png[1] = 'P'; png[2] = 'N'; png[3] = 'G';
+        byte[] webp = SyncCrypto.randomBytes(random, 3000); System.arraycopy("RIFF".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 0, webp, 0, 4); System.arraycopy("WEBP".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 0, webp, 8, 4);
+        assertEquals("image/gif", ProofFiles.mime("im-Abcdefgh123", gif));
+        assertEquals("image/png", ProofFiles.mime("im-Abcdefgh123", png));
+        assertEquals("image/webp", ProofFiles.mime("im-Abcdefgh123", webp));
+        assertEquals("image/jpeg", ProofFiles.mime("im-Abcdefgh123", jpeg));
+        for (byte[] b : new byte[][]{gif, png, webp, jpeg}) assertArrayEquals(b, (byte[]) Mailbox.readFileLetter(Mailbox.fileLetter("im-Abcdefgh123", b))[1]);
+        assertFalse("a recording isn't a picture", ProofFiles.looksRight("im-Abcdefgh123", recording(3000)));
+        assertFalse("a GIF isn't a JPEG photo", ProofFiles.looksRight("ph-Abcdefgh123", gif));
+        byte[] huge = new byte[ProofFiles.MAX_IMAGE_BYTES + 1]; System.arraycopy(gif, 0, huge, 0, 12);
+        assertFalse("too big", ProofFiles.looksRight("im-Abcdefgh123", huge));
     }
 
     @Test public void aBigRecordingWaitsAtTheRelayForAnOfflinePhone() throws Exception {

@@ -244,6 +244,7 @@
     if (state.partner && !noSync) dirty.add(state.partner.deviceId);
     // A group's hub keeps every copy current (a pack board's numbers change with every task, 2.10).
     if (!noSync) C.relayGroups(allRels(), state.deviceId, Date.now()).forEach((st) => dirty.add(relOf(st)));
+    if (!noSync) queueChatFiles(); // pictures and voice messages to pass on (2.25.0)
     persist();
     pushReminders();
     pushSnapshot();
@@ -3336,7 +3337,7 @@
       callNative("deleteMedia", JSON.stringify([drop.dataset.dropPhoto]));
       renderHandIn(); return;
     }
-    if (e.target.closest("#rec-start")) { callNative("startRecording"); return; }
+    if (e.target.closest("#rec-start")) { recTarget = "proof"; callNative("startRecording"); return; }
     if (e.target.closest("#rec-stop")) { callNative("stopRecording"); return; }
     if (e.target.closest("#rec-cancel")) { callNative("cancelRecording"); stopRecordingUi(); renderHandIn(); }
   });
@@ -3370,6 +3371,7 @@
   }
 
   function onRecording(data) {
+    if (recTarget === "chat") { onChatRecording(data); return; }
     if (data.state === "started") {
       if (!draft) { callNative("cancelRecording"); return; }
       stopRecordingUi();
@@ -3387,6 +3389,7 @@
   }
 
   function onProofAudio(data) {
+    if (recTarget === "chat") { onChatAudio(data); return; }
     stopRecordingUi();
     if (!data.ok) { if (data.error) toast(String(data.error)); renderHandIn(); return; }
     const id = String(data.id || "");
@@ -3486,6 +3489,7 @@
 
   function onMediaReady(data) {
     mediaFetch.busy = false;
+    if ($("#chat-dialog").open) setTimeout(() => { if ($("#chat-dialog").open) renderChat(false); }, 0);
     const missing = Array.isArray(data.missing) ? data.missing : [];
     // Their phone answered but has no such file: asking again won't help.
     if (data.ok) { for (const id of missing) mediaFetch.gone.add(id); for (const id of data.got || []) mediaFetch.gone.delete(id); }
@@ -3531,7 +3535,8 @@
    */
   function pruneProofMedia() {
     if (!native || headless || startupNotice) return;
-    const keep = C.proofKeepIdsAll(allRels().concat(book.solo ? [book.solo] : []), Date.now()).concat(draft ? draft.photos.concat(draft.audio ? [draft.audio] : []) : []);
+    const keep = C.proofKeepIdsAll(allRels().concat(book.solo ? [book.solo] : []), Date.now()).concat(draft ? draft.photos.concat(draft.audio ? [draft.audio] : []) : [])
+      .concat(C.chatFileIds(allRels(), state.deviceId, Date.now()), chatFile ? [chatFile.id] : []);
     callNative("pruneMedia", JSON.stringify(keep));
   }
 
@@ -3723,6 +3728,14 @@
   // bonus points with a message. The rules are in core.js (sendChatMessage, reactTo, relayGroups…).
 
   let chatKey = "";       // the open chat ("p:<partner>" or "g:<group>")
+  // Pictures and voice messages (2.25.0): the one waiting to be sent, a recording in progress, and which screen the
+  // microphone records for (the recorder is shared with proof hand-ins).
+  let chatFile = null;    // { id, kind, ms? }
+  let chatRec = null;     // { started, timer }
+  let recTarget = "proof";
+  const mediaCache = new Map();  // id -> data: URL (re-reading a GIF on every redraw is slow)
+  const chatAsked = new Map();   // "peer|id" -> when this phone last asked for a missing file
+  let chatWants = new Map();     // peer -> [ids] found missing while drawing
   let replyTo = null;     // { id, name, text } while replying
   let msgFor = null;      // the message the options sheet is for
   function myId() { return state.deviceId; }
@@ -3780,14 +3793,19 @@
 
   function openChat(key) {
     if (!C.chatHome(allRels(), key, myId())) return;
-    if (chatKey !== key) { replyTo = null; $("#chat-text").value = ""; fitChatText(); }
+    if (chatKey !== key) { replyTo = null; $("#chat-text").value = ""; fitChatText(); dropChatFile(); }
     chatKey = key;
     showExtras(false);
     $("#err-chat").textContent = "";
     if (!$("#chat-dialog").open) openDialog($("#chat-dialog"));
     renderChat(true);
   }
-  $("#chat-dialog").addEventListener("close", () => { chatKey = ""; replyTo = null; renderChats(); renderNavBadges(); });
+  $("#chat-dialog").addEventListener("close", () => {
+    if ($("#chat-dialog").open) return;
+    if (chatRec) callNative("cancelRecording");
+    dropChatFile(); showAttach(false); callNative("chatTyping", false);
+    chatKey = ""; replyTo = null; renderChats(); renderNavBadges();
+  });
 
   /** A one-to-one chat's relationship (for clicks and points), or null in a group. */
   function chatRel() { const h = C.chatHome(allRels(), chatKey, myId()); return h && h.kind === "pair" ? h.states[0] : null; }
@@ -3825,6 +3843,7 @@
     if (!plus) showExtras(false);
     syncChatExtras();
     renderReplyBar();
+    renderAttach();
 
     const log = $("#chat-log");
     const nearEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
@@ -3850,9 +3869,11 @@
         return `<button type="button" class="${meToo ? "me" : ""}" data-react="${esc(emoji)}" data-react-msg="${esc(n.id)}" aria-label="${esc(emoji)} from ${esc(andList(names))}" title="${esc(andList(names))}">${esc(emoji)}${list.length > 1 ? ` ${list.length}` : ""}</button>`;
       }).join("");
       const style = group && !mineMsg ? ` style="${pcStyle(n.by)}"` : "";
+      const media = n.file ? `<div class="msg-media">${chatMediaHtml(n, home, mine)}</div>` : "";
       html += `<li class="msg ${mineMsg ? "mine" : "theirs"}${cont ? " cont" : ""}"${style}>`
         + (group && !mineMsg && !cont ? `<span class="msg-name">${esc(nameOf(n))}</span>` : "")
-        + `<button type="button" class="bubble" data-msg="${esc(n.id)}" aria-label="${esc(nameOf(n))}: ${esc(n.text || "Click")}. Tap for options">${quote}${esc(n.text || "🔔 Click!")}${extras ? `<span class="extras">${extras}</span>` : ""}</button>`
+        + media
+        + `<button type="button" class="bubble${n.file && n.fileOnly ? " file-label" : ""}" data-msg="${esc(n.id)}" aria-label="${esc(nameOf(n))}: ${esc(n.text || "Click")}. Tap for options">${quote}${esc(n.text || "🔔 Click!")}${extras ? `<span class="extras">${extras}</span>` : ""}</button>`
         + (chips ? `<span class="msg-reactions">${chips}</span>` : "")
         + (endOfRun ? `<span class="msg-time">${esc(new Date(n.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))}</span>` : "")
         + `</li>`;
@@ -3860,8 +3881,17 @@
     const seen = invited ? [] : C.seenBy(rels, chatKey, mine, now);
     if (seen.length) html += `<li class="msg-seen">✓ Seen${group ? ` by ${esc(andList(seen.map((id) => (people.find((p) => p.id === id) || {}).name || "someone")))}` : ""}</li>`;
     if (!msgs.length && !invited) html += `<li class="chat-sys">${group && home.hub && !home.states.length ? "Waiting for people to join. You can write once someone says yes." : "No messages yet. Say hello 👋"}</li>`;
+    // Keep pictures and voice messages that are already there (a redraw would stop one that's playing).
+    const had = new Map();
+    log.querySelectorAll("[data-media-key]").forEach((el) => had.set(el.dataset.mediaKey, el));
     log.innerHTML = html;
-    if (toEnd || nearEnd) log.scrollTop = log.scrollHeight;
+    log.querySelectorAll("[data-media-key]").forEach((el) => { const old = had.get(el.dataset.mediaKey); if (old && old.tagName === el.tagName) el.replaceWith(old); });
+    askForChatFiles();
+    if (toEnd || nearEnd) {
+      log.scrollTop = log.scrollHeight;
+      // A picture gets its height when it has loaded: stay at the end then too.
+      log.querySelectorAll("img").forEach((im) => { if (!im.complete) im.addEventListener("load", () => { log.scrollTop = log.scrollHeight; }, { once: true }); });
+    }
     if (!invited && document.visibilityState === "visible") {
       const changed = C.markChatSeen(rels, chatKey, ctx());
       if (changed.length) { changed.forEach((st) => dirty.add(relOf(st))); save({ noSync: true }); renderNavBadges(); renderChats(); }
@@ -3869,6 +3899,190 @@
   }
   /** A name as one relationship knows it ("You" for this phone). */
   function memberNameIn(st, id) { return st ? withRel(st, () => memberName(id)) : "Partner"; }
+
+  // ------------------------------------------------------------ pictures and voice in chats (2.25.0)
+
+  function cachedMedia(id) {
+    if (mediaCache.has(id)) return mediaCache.get(id);
+    const url = mediaUrl(id);
+    if (url) { mediaCache.set(id, url); if (mediaCache.size > 40) mediaCache.delete(mediaCache.keys().next().value); }
+    return url;
+  }
+
+  /** The relationship a message came through (in a group, the hub's, or the member's on the hub's phone). */
+  function noteRel(home, n) { return home.all.find((st) => (st.notes || []).some((x) => x.id === n.id)) || home.all[0]; }
+
+  function chatMediaHtml(n, home, mine) {
+    const st = noteRel(home, n), label = C.fileLabel(n.file);
+    if (n.by !== mine && st && !C.takesMediaFrom(st)) return `<span class="msg-file-wait">${esc(label)}: not shown, you've turned these off for ${esc(partnerNameOf(st))}</span>`;
+    const url = native ? cachedMedia(n.file.id) : "";
+    if (!url) {
+      const gone = mediaFetch.gone.has(n.file.id);
+      if (n.by !== mine && st && st.partner && !gone) { const p = st.partner.deviceId; chatWants.set(p, (chatWants.get(p) || []).concat(n.file.id)); }
+      const why = !native ? "open the app on your phone to see it" : n.by === mine || gone ? "not on this phone any more" : "getting it…";
+      return `<span class="msg-file-wait" data-media-key="w:${esc(n.file.id)}">${esc(label)} · ${esc(why)}</span>`;
+    }
+    if (n.file.kind === "voice") return `<audio class="msg-voice" controls preload="metadata" src="${esc(url)}" data-media-key="${esc(n.file.id)}" aria-label="Voice message"></audio>`;
+    return `<button type="button" class="msg-img" data-view-img="${esc(n.file.id)}" data-media-key="${esc(n.file.id)}" aria-label="${esc(label)}. Tap to see it bigger"><img src="${esc(url)}" alt=""></button>`;
+  }
+
+  /** Ask the phone each missing file came through for it (at most once a minute per file). */
+  function askForChatFiles() {
+    const wants = chatWants;
+    chatWants = new Map();
+    if (!native) return;
+    const now = Date.now();
+    for (const [peer, ids] of wants) {
+      const fresh = Array.from(new Set(ids)).filter((id) => now - (chatAsked.get(peer + "|" + id) || 0) > 60000);
+      if (!fresh.length) continue;
+      fresh.forEach((id) => chatAsked.set(peer + "|" + id, now));
+      callNative("fetchMedia", peer, JSON.stringify(fresh.slice(0, 30)));
+    }
+  }
+
+  /**
+   * Send the files of chat messages on to the partners who should have them: mine to everyone I wrote to, and as a
+   * group's hub, members' files to the other members. Through the relay (kept there until their phone collects it),
+   * once each; fetching stays as the fallback. Not to a partner who turned them off.
+   */
+  function queueChatFiles() { if (native && !headless) { clearTimeout(window.__pupChatFiles); window.__pupChatFiles = setTimeout(sendChatFiles, 800); } }
+  function sendChatFiles() {
+    let sent;
+    try { sent = new Set(JSON.parse(storageGet("pup_chat_files_sent") || "[]")); } catch (e) { sent = new Set(); }
+    const rels = allRels(), now = Date.now(), want = new Map(), hubOf = new Map();
+    const iAmHub = (gid) => { if (!hubOf.has(gid)) { const h = C.chatHome(rels, "g:" + gid, myId()); hubOf.set(gid, !!(h && h.hub)); } return hubOf.get(gid); };
+    for (const st of rels) {
+      if (!st.partner || !C.partnerTakesMedia(st)) continue;
+      const p = st.partner.deviceId;
+      for (const n of st.notes || []) {
+        if (!n.file || n.deleted || n.by === p || now - n.at > 7 * 86400000 || sent.has(p + "|" + n.file.id)) continue;
+        if (n.by !== st.deviceId && !(n.chat && iAmHub(n.chat))) continue;
+        if (!want.has(p)) want.set(p, []);
+        want.get(p).push(n.file.id);
+      }
+    }
+    let changed = false;
+    for (const [p, ids] of want) {
+      const missing = new Set(nativeJson("missingMedia", JSON.stringify(ids)) || []);
+      const have = ids.filter((id) => !missing.has(id));
+      if (have.length && callNative("sendProofFiles", p, JSON.stringify(have))) { have.forEach((id) => sent.add(p + "|" + id)); changed = true; }
+    }
+    if (changed) storageSet("pup_chat_files_sent", JSON.stringify(Array.from(sent).slice(-600)));
+  }
+
+  function showAttach(on) {
+    $("#chat-attach").hidden = !on;
+    $("#chat-clip").setAttribute("aria-expanded", on ? "true" : "false");
+  }
+  $("#chat-clip").addEventListener("click", () => { showAttach($("#chat-attach").hidden); renderAttach(); });
+
+  function renderAttach() {
+    const st = chatRel();
+    const takes = st ? withRel(st, () => C.partnerTakesMedia(state)) : true;
+    for (const b of ["#chat-camera", "#chat-gallery", "#chat-voice"]) $(b).disabled = !native || !takes || !!chatRec || recording !== null;
+    $("#chat-attach-note").textContent = !native ? "Pictures and voice messages work in the app on a phone."
+      : !takes ? `${partnerNameOf(st)} has turned off pictures and voice messages from you.`
+      : "GIFs and stickers: use your keyboard's GIF or sticker button while typing.";
+    $("#chat-take-box").hidden = !st;
+    if (st) { $("#chat-take").checked = C.takesMediaFrom(st); $("#chat-take-text").textContent = `Let ${partnerNameOf(st)} send me pictures and voice messages`; }
+    renderChatFile();
+  }
+
+  function renderChatFile() {
+    const box = $("#chat-file");
+    if (chatRec) {
+      box.hidden = false;
+      box.innerHTML = `<div class="rec-live"><span class="rec-dot" aria-hidden="true"></span><span id="chat-rec-time">Recording ${fmtSecs((Date.now() - chatRec.started) / 1000)} / ${fmtSecs(MAX_REC_MS / 1000)}</span></div>
+        <button type="button" class="primary small" id="chat-rec-stop">⏹ Stop</button><button type="button" class="secondary small" id="chat-rec-cancel">Cancel</button>`;
+      return;
+    }
+    if (!chatFile) { box.hidden = true; box.innerHTML = ""; return; }
+    const url = cachedMedia(chatFile.id), label = C.fileLabel(chatFile);
+    box.hidden = false;
+    box.innerHTML = (chatFile.kind === "voice" ? `<audio controls preload="metadata" src="${esc(url)}" aria-label="Your voice message"></audio>`
+      : `<img src="${esc(url)}" alt="${esc(label)}"><span class="grow muted tiny">${esc(label)}: add words if you like, then send.</span>`)
+      + `<button type="button" class="icon-button" id="chat-file-drop" aria-label="Don't send it">✕</button>`;
+  }
+
+  /** Throw away a picture or recording that wasn't sent. */
+  function dropChatFile() {
+    if (chatFile) callNative("deleteMedia", JSON.stringify([chatFile.id]));
+    chatFile = null;
+    renderChatFile();
+  }
+
+  function setChatFile(f) {
+    if (chatFile && chatFile.id !== f.id) callNative("deleteMedia", JSON.stringify([chatFile.id]));
+    chatFile = f;
+    showAttach(false);
+    renderChatFile();
+    $("#err-chat").textContent = "";
+  }
+
+  /** A picture is allowed in this chat now (else says why). */
+  function chatTakesFiles() {
+    if (!$("#chat-dialog").open || !chatKey) return "Pictures, GIFs and stickers can be sent in a chat.";
+    const st = chatRel();
+    if (st && !withRel(st, () => C.partnerTakesMedia(state))) return `${partnerNameOf(st)} has turned off pictures and voice messages from you.`;
+    return "";
+  }
+
+  function onChatImage(data) {
+    if (!data.ok) { if (data.error) toast(String(data.error).slice(0, 140)); return; }
+    const id = String(data.id || "");
+    const why = chatTakesFiles();
+    if (why) { callNative("deleteMedia", JSON.stringify([id])); toast(why); return; }
+    setChatFile({ id, kind: ["photo", "gif", "sticker"].includes(data.kind) ? data.kind : "photo" });
+  }
+
+  function onChatRecording(data) {
+    if (data.state === "started") {
+      if (!$("#chat-dialog").open) { callNative("cancelRecording"); return; }
+      if (chatRec) clearInterval(chatRec.timer);
+      chatRec = { started: Date.now(), timer: setInterval(() => {
+        const el = $("#chat-rec-time");
+        if (el && chatRec) el.textContent = `Recording ${fmtSecs((Date.now() - chatRec.started) / 1000)} / ${fmtSecs(MAX_REC_MS / 1000)}`;
+      }, 500) };
+    } else {
+      if (chatRec) clearInterval(chatRec.timer);
+      chatRec = null;
+      if (data.error) toast(String(data.error).slice(0, 140));
+    }
+    if ($("#chat-dialog").open) renderAttach();
+  }
+
+  function onChatAudio(data) {
+    recTarget = "proof";
+    if (chatRec) clearInterval(chatRec.timer);
+    chatRec = null;
+    if (!data.ok) { if (data.error) toast(String(data.error)); if ($("#chat-dialog").open) renderAttach(); return; }
+    const id = String(data.id || "");
+    const why = chatTakesFiles();
+    if (why) { callNative("deleteMedia", JSON.stringify([id])); toast(why); return; }
+    setChatFile({ id, kind: "voice", ms: Math.max(0, Math.min(180000, Math.round(Number(data.ms) || 0))) });
+    renderAttach();
+  }
+
+  $("#chat-camera").addEventListener("click", () => callNative("takeChatPhoto", "camera"));
+  $("#chat-gallery").addEventListener("click", () => callNative("takeChatPhoto", "gallery"));
+  $("#chat-voice").addEventListener("click", () => { if (chatRec || recording) return; recTarget = "chat"; callNative("startRecording"); });
+  $("#chat-file").addEventListener("click", (e) => {
+    if (e.target.closest("#chat-rec-stop")) callNative("stopRecording");
+    else if (e.target.closest("#chat-rec-cancel")) callNative("cancelRecording");
+    else if (e.target.closest("#chat-file-drop")) dropChatFile();
+  });
+  $("#chat-take").addEventListener("change", () => {
+    const st = chatRel();
+    if (!st) return;
+    const on = $("#chat-take").checked;
+    C.setTakeMedia(allRels(), st.partner.deviceId, on, ctx());
+    chatChanged(allRels().filter((x) => x.partner));
+    toast(on ? `${partnerNameOf(st)} can send you pictures and voice messages` : `Pictures and voice messages from ${partnerNameOf(st)} are off. Their words still come.`);
+    renderChat(false);
+  });
+  // The keyboard may offer GIFs and stickers only while this box is being typed in.
+  $("#chat-text").addEventListener("focus", () => callNative("chatTyping", true));
+  $("#chat-text").addEventListener("blur", () => callNative("chatTyping", false));
 
   function showExtras(on) {
     $("#chat-extras").hidden = !on;
@@ -3913,8 +4127,10 @@
     const st = chatRel(), extras = !!st && !$("#chat-extras").hidden;
     const withClick = extras && !$("#chat-click-box").hidden && !$("#chat-click").disabled && $("#chat-click").checked;
     const points = extras && !$("#chat-points-box").hidden ? $("#chat-points").value : 0;
-    const res = C.sendChatMessage(allRels(), chatKey, { text: $("#chat-text").value, reply: replyTo, points, clicks: withClick ? 1 : 0 }, ctx());
+    if (chatRec) { $("#err-chat").textContent = "Stop the recording first."; return; }
+    const res = C.sendChatMessage(allRels(), chatKey, { text: $("#chat-text").value, reply: replyTo, points, clicks: withClick ? 1 : 0, file: chatFile || undefined }, ctx());
     if (!res.ok) { $("#err-chat").textContent = res.errors[0].message; return; }
+    if (chatFile) { chatFile = null; renderChatFile(); queueChatFiles(); }
     $("#err-chat").textContent = "";
     $("#chat-text").value = ""; fitChatText(); replyTo = null; showExtras(false);
     if (withClick && state.settings.sound !== "off") playSound("clicker");
@@ -3943,6 +4159,8 @@
     if (res.ok) { chatChanged(res.changed); renderChat(false); }
   }
   $("#chat-log").addEventListener("click", (e) => {
+    const im = e.target.closest("[data-view-img]");
+    if (im) { $("#photo-viewer-img").src = cachedMedia(im.dataset.viewImg); openDialog($("#photo-viewer")); return; }
     const chip = e.target.closest("[data-react]");
     if (chip) { react(chip.dataset.reactMsg, chip.dataset.react); return; }
     const b = e.target.closest("[data-msg]");
@@ -4108,6 +4326,7 @@
   /** As a group's hub: pass on what members wrote (after every merge, also with the app closed). */
   function relayGroupsNow() {
     const changed = C.relayGroups(allRels(), myId(), Date.now());
+    queueChatFiles();
     if (!changed.length) return;
     changed.forEach((st) => dirty.add(relOf(st)));
     persist();
@@ -4634,7 +4853,7 @@
     { tab: "tasks", el: "#tasks", from: "#tasks > .section-head", name: "Tasks", title: "Tasks and routines", text: "Once or repeating, and some ask for a photo, a voice recording, a walk or a number of steps. Ticking one off earns points. Routines go step by step. 🙋 Ask is for requests, like a reward or a change to a task." },
     { tab: "rewards", el: "#rewards", name: "Rewards", title: "Spend your points", text: "Treats you agree on together. Use one now, save it for later, or gift one to each other." },
     { tab: "connect", el: "#checkin-form", name: "Check-in", title: "Say how you are", text: "Any time, with a few words if you like. Yellow means slow down and talk. Red stops everything, no questions asked, and only you can resume." },
-    { tab: "connect", el: "#chats-panel", name: "Check-in", title: "Messages and letters", text: "Chat with each partner, or in a group. Below it are sealed letters, which open when you choose." },
+    { tab: "connect", el: "#chats-panel", name: "Check-in", title: "Messages and letters", text: "Chat with each partner, or in a group, with pictures, GIFs and voice messages (📎) if you like. Below it are sealed letters, which open when you choose." },
     { tab: "agreements", el: "#agreements", name: "Agreements", title: "What you both said yes to", text: "Rules, limits, aftercare, and anything that could cost points. Nothing here counts until you both agree, and either of you can withdraw." },
     { more: true, el: "#more-menu", name: "More", title: "Four more pages", text: "Progress, Tracker, Profile and Settings are in this menu. Let's look at each." },
     { tab: "history", el: "#history", name: "Progress", title: "See how far you've come", text: "Streaks, badges, training goals and what happened lately." },
@@ -7141,6 +7360,11 @@ Download PupRelay-…-windows.zip, right-click it → Extract All, open PupRelay
       case "mediaArrived": // a photo or recording came by letter (2.24.7)
         mediaFetch.gone.delete(String(data.id || ""));
         if (reviewingId && $("#review-dialog").open) renderReview();
+        if ($("#chat-dialog").open) renderChat(false);
+        queueChatFiles(); // as a group's hub: pass it on
+        break;
+      case "chatImage": // a picture for a chat message: camera, photo picker or the keyboard (2.25.0)
+        onChatImage(data);
         break;
       case "gpxAccess":
         gpxAccessAnswered(!!data.ok);

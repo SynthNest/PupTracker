@@ -2072,6 +2072,90 @@ test("messages: a phone on an older version still gets plain notes, and loses no
   assert.equal(bad.ok, false);
 });
 
+test("messages: pictures, GIFs and voice messages, the per-partner switch, and what's kept (2.25.0)", () => {
+  const { a, b } = linked();
+  a.profile.name = "Ash"; b.profile.name = "Bee";
+  const key = "p:d-b", keyB = "p:d-a";
+  // A GIF by itself: its label is the text (an older app shows that), and the page knows it's file-only.
+  const gif = C.sendChatMessage([a], key, { text: "", file: { id: "im-Gif12345678", kind: "gif" } }, as("d-a", "2026-03-01T10:00"));
+  assert.ok(gif.ok);
+  assert.deepEqual(gif.note.file, { id: "im-Gif12345678", kind: "gif" });
+  assert.equal(gif.note.text, "GIF"); assert.equal(gif.note.fileOnly, true);
+  const voice = C.sendChatMessage([a], key, { text: "listen", file: { id: "au-Voice1234567", kind: "voice", ms: 4200 } }, as("d-a", "2026-03-01T10:01")).note;
+  assert.equal(voice.text, "listen"); assert.equal(voice.fileOnly, undefined); assert.equal(voice.file.ms, 4200);
+  // Kinds must match the file: a "photo" can't be a recording, a voice message can't be a picture.
+  for (const f of [{ id: "au-Voice1234567", kind: "photo" }, { id: "im-Gif12345678", kind: "voice" }, { id: "ph-Photo123456", kind: "gif" }, { id: "../etc/passwd", kind: "photo" }, { id: "au-Voice1234567", kind: "voice", ms: 999999 }]) {
+    assert.equal(C.sendChatMessage([a], key, { text: "x", file: f }, as("d-a", "2026-03-01T10:02")).ok, false, JSON.stringify(f));
+  }
+  syncBoth(a, b, at("2026-03-01T10:03"));
+  const got = C.chatMessages([b], keyB, "d-b", at("2026-03-01T10:03"));
+  assert.deepEqual(got.map((n) => n.file && n.file.id), ["im-Gif12345678", "au-Voice1234567"]);
+  assert.deepEqual(C.chatFileIds([b], "d-b", at("2026-03-01T10:03")).sort(), ["au-Voice1234567", "im-Gif12345678"]);
+  // Bee turns pictures and voice from Ash off: Ash's phone learns it and can't send more; Bee lets the files go.
+  C.setTakeMedia([b], "d-a", false, as("d-b", "2026-03-01T10:04"));
+  assert.deepEqual(C.chatFileIds([b], "d-b", at("2026-03-01T10:04")), [], "not kept on Bee's phone");
+  syncBoth(a, b, at("2026-03-01T10:05"));
+  assert.equal(C.partnerTakesMedia(a), false);
+  const no = C.sendChatMessage([a], key, { text: "", file: { id: "ph-Photo123456", kind: "photo" } }, as("d-a", "2026-03-01T10:06"));
+  assert.equal(no.ok, false);
+  assert.match(no.errors[0].message, /turned off pictures/);
+  assert.ok(C.sendChatMessage([a], key, { text: "words still go" }, as("d-a", "2026-03-01T10:06")).ok);
+  assert.deepEqual(C.chatFileIds([a], "d-a", at("2026-03-01T10:06")).sort(), ["au-Voice1234567", "im-Gif12345678"], "the sender keeps its own");
+  C.setTakeMedia([b], "d-a", true, as("d-b", "2026-03-01T10:07"));
+  syncBoth(a, b, at("2026-03-01T10:08"));
+  assert.equal(C.partnerTakesMedia(a), true);
+  // Turning it off for someone else changes nothing for Ash, and Ash isn't told about that other partner.
+  C.setTakeMedia([b], "d-zz", false, as("d-b", "2026-03-01T10:08"));
+  assert.equal(b.members["d-b"].noMedia, undefined);
+  assert.ok(!JSON.stringify(C.syncPayload(b, at("2026-03-01T10:08"))).includes("d-zz"), "the list itself never travels");
+  C.setTakeMedia([b], "d-zz", true, as("d-b", "2026-03-01T10:08"));
+  // Unsend: the file goes from the record on every phone.
+  assert.ok(C.unsendMessage([a], key, gif.note.id, as("d-a", "2026-03-01T10:09")).ok);
+  syncBoth(a, b, at("2026-03-01T10:10"));
+  assert.ok(!b.notes.find((n) => n.id === gif.note.id).file);
+  assert.deepEqual(C.chatFileIds([b], "d-b", at("2026-03-01T10:10")), ["au-Voice1234567"]);
+  // Removed here, or older than "Keep for": let go.
+  C.hideNote(b, voice.id, as("d-b", "2026-03-01T10:11"));
+  assert.deepEqual(C.chatFileIds([b], "d-b", at("2026-03-01T10:11")), []);
+  assert.deepEqual(C.chatFileIds([a], "d-a", at("2026-03-01T10:11")), ["au-Voice1234567"]);
+  a.settings.notesKeep = "1w";
+  assert.deepEqual(C.chatFileIds([a], "d-a", at("2026-03-20T10:00")), [], "older than Keep for");
+  // A backup round trip keeps the file record; a forged one doesn't validate.
+  const back = C.loadState(C.serializeState(a), null, { now: at("2026-03-01T10:12") }).state;
+  assert.deepEqual(back.notes.find((n) => n.id === voice.id).file, { id: "au-Voice1234567", kind: "voice", ms: 4200 });
+  const p = JSON.parse(JSON.stringify(C.syncPayload(a, at("2026-03-01T10:13"))));
+  p.data.notes.push({ ...voice, id: "n-bad", file: { id: "im-x", kind: "gif" } });
+  assert.equal(C.validateSyncPayload(p).ok, false);
+  // An older phone drops the file and sends its copy back: ours keeps the file.
+  const old = JSON.parse(JSON.stringify(C.syncPayload(b, at("2026-03-01T10:14"))));
+  old.data.notes = old.data.notes.map(({ file, fileOnly, ...n }) => n);
+  const v = C.validateSyncPayload(old);
+  assert.ok(v.ok);
+  C.applyMerge(a, C.mergeShared(a, v.data), at("2026-03-01T10:15"));
+  assert.ok(a.notes.find((n) => n.id === voice.id).file, "our file record is kept");
+});
+
+test("group chats: a picture is passed on by the hub like any message (2.25.0)", () => {
+  const { hb, hc, b, c, hub } = groupOf();
+  const t = (s) => at("2026-03-01T" + s);
+  const g = C.createGroup(hub, { name: "Pack", members: ["d-b", "d-c"] }, as("d-h", "2026-03-01T10:00")).group;
+  const key = "g:" + g.id;
+  syncBoth(hb, b, t("10:01")); syncBoth(hc, c, t("10:01"));
+  C.answerGroup([b], g.id, "joined", as("d-b", "2026-03-01T10:02")); C.answerGroup([c], g.id, "joined", as("d-c", "2026-03-01T10:02"));
+  syncBoth(hb, b, t("10:03")); syncBoth(hc, c, t("10:03")); C.relayGroups(hub, "d-h", t("10:03")); syncBoth(hb, b, t("10:04")); syncBoth(hc, c, t("10:04"));
+  // Even if Bee turned pictures off for the hub, a group message isn't refused by the sender's phone.
+  const m = C.sendChatMessage([b], key, { text: "", file: { id: "im-Sticker12345", kind: "sticker" } }, as("d-b", "2026-03-01T10:05"));
+  assert.ok(m.ok);
+  assert.equal(m.note.text, "Sticker");
+  syncBoth(hb, b, t("10:06")); C.relayGroups(hub, "d-h", t("10:06")); syncBoth(hc, c, t("10:07"));
+  const atCat = C.chatMessages([c], key, "d-c", t("10:07")).find((n) => n.id === m.note.id);
+  assert.deepEqual(atCat.file, { id: "im-Sticker12345", kind: "sticker" });
+  assert.ok(C.chatFileIds(hub, "d-h", t("10:07")).includes("im-Sticker12345"), "the hub keeps it to pass on");
+  assert.ok(C.chatFileIds([c], "d-c", t("10:07")).includes("im-Sticker12345"));
+  C.setTakeMedia([c], "d-h", false, as("d-c", "2026-03-01T10:08"));
+  assert.ok(!C.chatFileIds([c], "d-c", t("10:07")).includes("im-Sticker12345"), "Cat turned them off for the hub");
+});
+
 function groupOf() {
   const mk = (me, name, partner, pname, role) => {
     const s = C.createState({ now: at("2026-03-01T09:00"), deviceId: me, empty: true });

@@ -3796,3 +3796,41 @@ offline, A handed in a recording (relay log "slot 3: nobody there, kept"), A for
 byte-identical (md5), review showed the player. B on the published 2.24.6: a file letter was handed over, acked and
 dropped (no kept files left at the relay), no crash, sync went on. Test task deleted, files removed, relays set back.
 **Not verified:** Samsung, real photos/recordings over mobile data, the week-long wait for a line.
+
+## 116. v2.25.0: pictures, GIFs, stickers and voice messages in chats (2026-12-17)
+**Asked by the owner** (a friend's idea): GIFs, pictures and recordings in the messenger, using the phone's own
+keyboard; "there is already a setting for how long messages are kept so it can use the same logic".
+
+**Design:**
+- A message may carry `file: { id, kind: photo|gif|sticker|voice, ms? }` (`cleanFile`: the id prefix must match the
+  kind). With no words, the label ("📷 Photo", "GIF", "Sticker", "🎙️ Voice message") is the text and `fileOnly: true`, so an
+  older app (it drops unknown fields) still shows something and its validation (text required) passes. Unsend drops the
+  file from the record. Older partners send back copies without `file`; our own record wins the tie (`newer`).
+- Files: `ph-` (JPEG), `au-` (recording), new `im-` (GIF, or a keyboard's PNG/WebP sticker, as it came; up to 6 MB,
+  `ProofFiles.imageType` sniffs the type, `mediaUrl` uses it). Camera and gallery pictures (and keyboard JPEGs) go
+  through `PhotoCrop.toProofJpeg`, so EXIF/location never travels. Gallery uses the system photo picker.
+- Keyboard: `KeyboardWebView` overrides `onCreateInputConnection` and sets `EditorInfo.contentMimeTypes` only while the
+  page says the chat box has focus (`chatTyping`, with `imm.restartInput`), wrapping the connection so
+  `commitContent` reads the content URI (with the keyboard's read grant) on a thread → "chatImage" { id, kind }.
+- Delivery: the same as proof since 2.24.7 (sealed `Mailbox.FILE` letters, `sendProofFiles`, fetch as fallback).
+  app.js `sendChatFiles` (debounced, after saves, relays and arrivals; `pup_chat_files_sent` remembers what went):
+  my files to each partner I wrote to, and as a group's hub, members' files to the other members. Missing files are
+  fetched from the relationship the message came through (`askForChatFiles`, once a minute per file).
+- Consent: `settings.noMediaFrom` = partners who may not send me files. Settings are copied to every relationship
+  (`shareProfile`), so it's a list, changed in all of them (`setTakeMedia(states, partner, on)`); each relationship
+  tells only its own partner (`members[me].noMedia`), and the list itself never travels. Off: words still come,
+  files aren't shown, fetched or kept, and the partner's buttons are grey. Groups: the sender's phone doesn't refuse.
+- Keeping: `chatFileIds` (messages shown here, within "Keep for" = `notesKeep`, mine always, others' only when taken)
+  joins the proof keep list in `pruneMedia`. Up to 1000 files in the folder.
+- Chat screen: 📎 opens Camera / Photo / Voice, the keyboard hint and the switch; a chosen file shows before sending;
+  pictures open full size (`#photo-viewer`); a redraw keeps playing audio and loaded pictures (`data-media-key`).
+
+**Verified:** Node 189 (2 new: files, labels, kinds, switch and privacy of the list, keeping, unsend, older partner,
+backup; a group sticker through the hub), JVM 212 (picture types, file letters for GIF/PNG/WebP/JPEG), lint 0 errors /
+24 warnings. Emulators (API 33, debug 2.25.0) on a private test relay: gallery picture (a PNG → fresh JPEG) sent and
+shown on B; voice recorded on A (real mic), sent while B was closed, A then stopped, B opened: file byte-identical,
+plays (0:05); Gboard showed GIF/sticker buttons in the chat box (`dumpsys input_method`: contentMimeTypes set only
+there), a real Gboard GIF arrived as `im-` and played on B (md5 equal); switch off on B: "not shown" on B, A's
+buttons grey, a keyboard GIF refused; B on the published 2.24.7: words shown, file letter dropped, no crash, sync went on.
+Test messages unsent, files removed, relays set back. **Not verified:** Samsung Keyboard (the owner's phones), camera
+photos (emulator camera not used), group chats with files on phones (one partner per emulator), stickers from a keyboard.

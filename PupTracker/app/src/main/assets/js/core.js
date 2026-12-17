@@ -324,7 +324,8 @@
       notificationPrivacy: "generic",
       paused: false, pausedAt: 0,
       roleNames: "organizer", checkinReminder: false, checkinTime: "20:00",
-      live: false, bgCheck: true, activityKeep: "forever", notesKeep: "forever", checkinsKeep: "forever", doneKeep: "forever", widgetNames: true, clockManual: false, shareLocation: false
+      live: false, bgCheck: true, activityKeep: "forever", notesKeep: "forever", checkinsKeep: "forever", doneKeep: "forever", widgetNames: true, clockManual: false, shareLocation: false,
+      noMediaFrom: [] // 2.25.0: partners who may not send me pictures, GIFs or voice messages (the same in every relationship)
     };
   }
 
@@ -420,7 +421,8 @@
     // only comes on again when I switch it on myself (2.11).
     if (state.settings.shareLocation && !locationAgreement(state, now)) state.settings.shareLocation = false;
     const prev = state.members[state.deviceId];
-    state.members[state.deviceId] = { ...memberFromProfile(state.profile, state.settings, nextStamp(prev && prev.updatedAt, now)), locShare: state.settings.shareLocation === true };
+    state.members[state.deviceId] = { ...memberFromProfile(state.profile, state.settings, nextStamp(prev && prev.updatedAt, now)), locShare: state.settings.shareLocation === true,
+      ...(!takesMediaFrom(state) ? { noMedia: true } : {}) };
   }
 
   // ------------------------------------------------------------ location sharing (2.11)
@@ -443,6 +445,79 @@
     touchMember(state, ctx.now);
     addActivity(state, { at: ctx.now, by: ctx.by, type: on ? "location-on" : "location-off", ref: "", text: "" });
     return { ok: true };
+  }
+
+  // ------------------------------------------------------------ pictures and voice in chats (2.25.0)
+
+  /**
+   * A message can carry one picture or voice message: file = { id, kind, ms? }. The file itself stays out of the
+   * synced data: it goes phone to phone like proof (a sealed relay letter, or fetched). Each person decides per
+   * partner whether that partner may send them pictures, GIFs and voice messages (settings.noMedia, shown to the
+   * partner as members[me].noMedia). Off: their messages still come, with the words only, and the files aren't
+   * fetched or kept.
+   */
+  const FILE_KINDS = Object.freeze({ photo: "📷 Photo", gif: "GIF", sticker: "Sticker", voice: "🎙️ Voice message" });
+  const FILE_ID_RE = /^(ph|au|im)-[A-Za-z0-9_-]{8,40}$/;
+  const MAX_VOICE_MS = 180000;
+
+  function cleanFile(f) {
+    if (!isObj(f) || typeof f.id !== "string" || !FILE_ID_RE.test(f.id) || !Object.prototype.hasOwnProperty.call(FILE_KINDS, f.kind)) return null;
+    const pre = f.id.slice(0, 2);
+    if (f.kind === "voice" ? pre !== "au" : f.kind === "photo" ? pre === "au" : pre !== "im") return null;
+    const out = { id: f.id, kind: f.kind };
+    if (f.kind === "voice" && f.ms !== undefined) {
+      if (!Number.isInteger(f.ms) || f.ms < 0 || f.ms > MAX_VOICE_MS + 5000) return null;
+      out.ms = f.ms;
+    }
+    return out;
+  }
+
+  /** The words shown for a file by itself (and all that an older app shows). */
+  function fileLabel(f) { return (f && FILE_KINDS[f.kind]) || "📎 File"; }
+
+  /** Whether this relationship's partner lets me send them pictures and voice messages. */
+  function partnerTakesMedia(state) {
+    const p = state.partner && state.members && state.members[state.partner.deviceId];
+    return !(p && p.noMedia === true);
+  }
+
+  /** Whether I take pictures and voice messages from this relationship's partner (from: another id to ask about). */
+  function takesMediaFrom(state, from) {
+    const id = from || (state.partner && state.partner.deviceId);
+    return !(id && ((state.settings && state.settings.noMediaFrom) || []).includes(id));
+  }
+
+  /**
+   * My choice for one partner: may they send me pictures, GIFs and voice messages? Settings are the same in every
+   * relationship on a phone, so the list changes in all of them; each tells its own partner only about them.
+   */
+  function setTakeMedia(states, partnerId, on, ctx) {
+    for (const st of states) {
+      const list = ((st.settings && st.settings.noMediaFrom) || []).filter((x) => x !== partnerId);
+      if (!on) list.push(partnerId);
+      st.settings.noMediaFrom = list;
+      touchMember(st, ctx.now);
+    }
+    return { ok: true };
+  }
+
+  /**
+   * Chat files this phone keeps: of messages still shown here (not unsent, not removed here, within "Keep for"),
+   * the ones I sent, and the ones from partners I take them from. Everything else is let go (pruneMedia).
+   */
+  function chatFileIds(states, me, now) {
+    const out = [];
+    for (const st of states || []) {
+      if (!st) continue;
+      const from = activityCutoff({ activityKeep: st.settings && st.settings.notesKeep }, now);
+      const hidden = new Set(st.hiddenNotes || []);
+      const takes = takesMediaFrom(st);
+      for (const n of st.notes || []) {
+        if (!n.file || n.deleted || hidden.has(n.id) || n.at < from) continue;
+        if (n.by === me || n.by === st.deviceId || takes) out.push(n.file.id);
+      }
+    }
+    return out;
   }
 
   // ------------------------------------------------------------ roles (owner / pup)
@@ -2969,7 +3044,12 @@
   function sendNote(state, input, ctx) {
     const i = input || {};
     const errors = [];
-    const text = cleanText(i.text, LIMITS.noteText);
+    const file = i.file ? cleanFile(i.file) : null;
+    if (i.file && !file) errors.push({ field: "_", message: "That file can't be sent." });
+    if (file && !partnerTakesMedia(state) && !(typeof i.chat === "string" && i.chat)) errors.push({ field: "_", message: `${state.partner ? cleanText(state.partner.name, LIMITS.name) || "Your partner" : "Your partner"} has turned off pictures and voice messages from you.` });
+    const typed = cleanText(i.text, LIMITS.noteText);
+    // A file by itself still has words, for older apps (they show only the words) and the chat list.
+    const text = typed || (file ? fileLabel(file) : "");
     const clicks = i.clicks === undefined || i.clicks === null || i.clicks === "" ? 0 : Number(i.clicks);
     if (!Number.isInteger(clicks) || clicks < 0 || clicks > LIMITS.clicks) errors.push({ field: "clicks", message: `Send 1–${LIMITS.clicks} clicks at a time.` });
     if (!text && !clicks) errors.push({ field: "text", message: "Write a few kind words." });
@@ -2993,6 +3073,7 @@
       ...(clicks > 0 ? { clicks } : {}),
       ...(chat ? { chat, name: cleanText(state.profile.name, LIMITS.name) } : {}),
       ...(reply ? { reply } : {}),
+      ...(file ? { file, ...(typed ? {} : { fileOnly: true }) } : {}),
       updatedAt: ctx.now, updatedBy: ctx.by, deleted: false
     };
     state.notes.push(note);
@@ -3327,6 +3408,7 @@
     const n = state.notes.find((x) => x.id === id && !x.deleted);
     if (!n || n.by !== ctx.by) return { ok: false };
     Object.assign(n, { deleted: true, text: "", updatedAt: Math.max(ctx.now, n.updatedAt + 1), updatedBy: ctx.by });
+    delete n.file; delete n.fileOnly; // an unsent picture or voice message goes from every phone
     return { ok: true };
   }
 
@@ -4908,11 +4990,14 @@
     if (n.chat && (n.clicks || n.points)) fail(errors, `${path}.chat`, "no clicks or points in a group");
     if (n.name !== undefined && (typeof n.name !== "string" || n.name.length > LIMITS.name)) fail(errors, `${path}.name`, "invalid");
     if (n.reply !== undefined && !cleanReply(n.reply)) fail(errors, `${path}.reply`, "invalid");
+    if (n.file !== undefined && !cleanFile(n.file)) fail(errors, `${path}.file`, "invalid");
+    if (n.fileOnly !== undefined && typeof n.fileOnly !== "boolean") fail(errors, `${path}.fileOnly`, "invalid");
   }
 
   function cleanNote(n) {
     return { id: n.id, at: n.at, by: n.by, to: n.to, text: cleanText(n.text, LIMITS.noteText), emoji: n.emoji, points: n.points, ...(n.clicks ? { clicks: n.clicks } : {}),
       ...(n.chat ? { chat: n.chat } : {}), ...(n.name ? { name: cleanText(n.name, LIMITS.name) } : {}), ...(n.reply ? { reply: cleanReply(n.reply) } : {}),
+      ...(n.file && !n.deleted ? { file: cleanFile(n.file), ...(n.fileOnly === true ? { fileOnly: true } : {}) } : {}),
       updatedAt: n.updatedAt, updatedBy: String(n.updatedBy || n.by), deleted: n.deleted };
   }
 
@@ -5085,6 +5170,7 @@
     const bool = (k) => { if (s[k] !== undefined) { if (typeof s[k] !== "boolean") fail(errors, `${path}.${k}`, "must be true/false"); else out[k] = s[k]; } };
     const pick = (k, list) => { if (s[k] !== undefined) { if (!list.includes(s[k])) fail(errors, `${path}.${k}`, "unsupported value"); else out[k] = s[k]; } };
     bool("notifications"); bool("quietEnabled"); bool("paused"); bool("checkinReminder"); bool("live"); bool("countdown"); bool("bgCheck"); bool("widgetNames"); bool("clockManual"); bool("shareLocation");
+    if (s.noMediaFrom !== undefined) { if (!Array.isArray(s.noMediaFrom) || s.noMediaFrom.length > 16 || !s.noMediaFrom.every((x) => typeof x === "string" && ID_RE.test(x))) fail(errors, `${path}.noMediaFrom`, "invalid"); else out.noMediaFrom = Array.from(new Set(s.noMediaFrom)); }
     pick("sound", SOUNDS); pick("notificationPrivacy", PRIVACY); pick("roleNames", Object.keys(ROLE_NAMES));
     pick("activityKeep", Object.keys(ACTIVITY_KEEP));
     pick("notesKeep", Object.keys(ACTIVITY_KEEP));
@@ -5359,6 +5445,7 @@
         paused: v.paused === true,
         clockManual: v.clockManual === true,
         locShare: v.locShare === true,
+        ...(v.noMedia === true ? { noMedia: true } : {}),
         updatedAt: Number.isFinite(v.updatedAt) ? v.updatedAt : 0
       };
     }
@@ -5811,6 +5898,7 @@
     validateRewardInput, saveReward, deleteReward, redeemReward,
     computeReminders, activeNoticeIds, applyQuietHours, describeLead, checkinReminderId,
     validateCheckinInput, addCheckin, deleteCheckin, hasCheckinOn, latestCheckin, checkinHistory, partnerAlert,
+    cleanFile, fileLabel, partnerTakesMedia, setTakeMedia, takesMediaFrom, chatFileIds, FILE_KINDS,
     sendNote, deleteNote, visibleNotes, hideNote, pruneNotes, isPlainClick,
     REACTIONS, parseChat, chatKeyOf, chatHome, chatItems, chatMessages, chatList, unreadCount, mySeen, seenBy, groupPeople,
     sendChatMessage, reactTo, unsendMessage, markChatSeen, createGroup, editGroup, endGroup, answerGroup, relayGroups,

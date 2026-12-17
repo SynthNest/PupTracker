@@ -427,6 +427,16 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zzt. Pictures, GIFs and voice in chats (2.25.0, both phones need it)
+- [ ] In a chat, tap the message box: Samsung Keyboard's GIF/sticker button (and Gboard's) sends a GIF into the chat
+      box; it shows before sending and plays on the other phone.
+- [ ] 📎 → Camera, Photo (pick one from the gallery) and Voice (record, stop, listen, send) all arrive on the other phone,
+      also with its app closed (then it's there when it opens).
+- [ ] Other text boxes (task title, notes) don't offer GIFs from the keyboard.
+- [ ] 📎 → untick "Let <name> send me pictures…": their next picture shows as "not shown"; on their phone the buttons
+      are grey with a note. Tick it again: works again.
+- [ ] Unsend a picture: gone on both phones. Group chat: a member's GIF reaches the others through the hub.
+
 ## 4zzs. Proof files wait at the relay (2.24.7, both phones need it)
 - [ ] With the checking phone's app closed (Live off), hand in a task with a voice recording and a photo. Then close the
       handing-in phone's app too (or switch on flight mode). Open the checking phone: the hand-in plays and shows at once.

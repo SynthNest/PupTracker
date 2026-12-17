@@ -968,8 +968,19 @@
         <p class="muted tiny" id="chat-click-why" hidden></p>
         <label class="chat-points" id="chat-points-box">⭐ Bonus points <input id="chat-points" type="number" min="0" max="50" inputmode="numeric" value="0"></label>
       </div>
+      <div class="chat-attach" id="chat-attach" hidden>
+        <div class="chat-attach-buttons">
+          <button type="button" class="secondary small" id="chat-camera">📷 Camera</button>
+          <button type="button" class="secondary small" id="chat-gallery">🖼️ Photo</button>
+          <button type="button" class="secondary small" id="chat-voice">🎙️ Voice</button>
+        </div>
+        <p class="muted tiny" id="chat-attach-note">GIFs and stickers: use your keyboard's GIF or sticker button while typing.</p>
+        <label class="check" id="chat-take-box"><input type="checkbox" id="chat-take"> <span id="chat-take-text">Let them send me pictures and voice messages</span></label>
+      </div>
+      <div class="chat-file" id="chat-file" hidden></div>
       <p class="field-error" id="err-chat" role="alert"></p>
       <div class="chat-row">
+        <button type="button" class="icon-button chat-plus" id="chat-clip" aria-label="Add a picture or voice message" aria-expanded="false">📎</button>
         <button type="button" class="icon-button chat-plus" id="chat-plus" aria-label="Add a click or points" aria-expanded="false">＋</button>
         <label for="chat-text" class="sr-only">Message</label>
         <textarea id="chat-text" rows="1" maxlength="200" placeholder="Message"></textarea>

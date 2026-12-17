@@ -18,9 +18,12 @@ import java.util.regex.Pattern;
  * (.m4a) recording. Plain Java on a directory, so it is unit tested on the JVM.
  */
 public final class ProofFiles {
-    public static final Pattern ID = Pattern.compile("^(ph|au)-[A-Za-z0-9_-]{8,40}$");
+    /** ph: a JPEG photo, au: a recording, im (2.25.0): a chat picture as it came (GIF, PNG or WebP sticker, JPEG). */
+    public static final Pattern ID = Pattern.compile("^(ph|au|im)-[A-Za-z0-9_-]{8,40}$");
     public static final int MAX_PHOTO_BYTES = 3 * 1024 * 1024;
     public static final int MAX_AUDIO_BYTES = 6 * 1024 * 1024;
+    /** The largest chat picture (a keyboard GIF): one relay letter holds it (see RelayLineTest). */
+    public static final int MAX_IMAGE_BYTES = 6 * 1024 * 1024;
     private static final Object LOCK = new Object();
 
     private final File dir;
@@ -39,12 +42,32 @@ public final class ProofFiles {
         return s.toString();
     }
 
+    public static boolean isImage(String id) { return id.startsWith("im-"); }
+
     public static String mime(String id) { return isPhoto(id) ? "image/jpeg" : "audio/mp4"; }
+
+    /** The type of a stored file: from its bytes for a chat picture (several kinds share "im-"). */
+    public static String mime(String id, byte[] b) {
+        if (!isImage(id)) return mime(id);
+        String m = imageType(b);
+        return m == null ? "application/octet-stream" : m;
+    }
+
+    /** "image/gif", "image/png", "image/webp" or "image/jpeg" from the first bytes, or null for anything else. */
+    public static String imageType(byte[] b) {
+        if (b == null || b.length < 12) return null;
+        if (b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8') return "image/gif";
+        if ((b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return "image/png";
+        if (b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') return "image/webp";
+        if ((b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8) return "image/jpeg";
+        return null;
+    }
 
     /** True when the bytes look like what the id says (a JPEG, or an MP4/M4A container) and fit the limit. */
     public static boolean looksRight(String id, byte[] b) {
         if (!validId(id) || b == null || b.length < 12) return false;
         if (isPhoto(id)) return b.length <= MAX_PHOTO_BYTES && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8;
+        if (isImage(id)) return b.length <= MAX_IMAGE_BYTES && imageType(b) != null;
         return b.length <= MAX_AUDIO_BYTES && b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p';
     }
 

@@ -205,6 +205,17 @@ server and no third-party service**.
     paused shows as "taking a break", without a place. The numbers come from the Dom's phone, so nobody can change
     their own. Everyone needs 2.10.
   - Each phone keeps messages for as long as its owner picks (**Messages stay on this phone for**: 1 day to Always).
+  - **Pictures, GIFs and voice messages (2.25.0):** 📎 next to the message box: **📷 Camera**, **🖼️ Photo** (Android's
+    photo picker; no storage permission) or **🎙️ Voice** (up to 3 minutes). GIFs and stickers come from the phone's own
+    keyboard (Samsung Keyboard, Gboard…): its GIF or sticker button works while typing in a chat. The keyboard does the
+    searching; the app only gets the finished file and talks to nobody new. Photos are made into a fresh JPEG (nothing
+    else in the file, such as where it was taken, goes along); GIFs and stickers stay as they are, up to 6 MB.
+    You see it before sending and can add words. Files travel like proof: sealed through your relay (they wait there
+    for a closed phone) or fetched from the other phone. In groups the hub's phone passes them on.
+  - **Your choice per partner:** 📎 → **Let <name> send me pictures and voice messages**. Off: their words still
+    come, pictures and voice messages show as "not shown", aren't kept, and their app tells them you've turned these off.
+  - Files follow **Messages stay on this phone for**, and go when a message is unsent or removed from this phone. They
+    never go to the gallery. Both phones need 2.25: an older app shows only the words ("📷 Photo", "GIF"…).
 - **Agreements:**
   - **Rules and protocols** count only when both partners agree to the current wording. Any change asks for fresh agreement, and either person can withdraw at any time.
   - **Hard limits**, **soft limits** and **aftercare needs** belong to the person who sets them. They apply straight away, only that person can change or remove them, and the partner can acknowledge them.

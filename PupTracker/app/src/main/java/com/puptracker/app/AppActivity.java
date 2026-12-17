@@ -55,6 +55,8 @@ public class AppActivity extends Activity {
     private static final int REQ_PHOTO = 53;
     private static final int REQ_PROOF_CAMERA = 54;
     private static final int REQ_PROOF_PICK = 55;
+    private static final int REQ_CHAT_CAMERA = 56; // a picture for a chat message (2.25.0)
+    private static final int REQ_CHAT_PICK = 57;
     private static final int REQ_MIC = 42;
     private static final int REQ_LOCATION = 43;
     private static final int REQ_STEPS = 57;
@@ -112,7 +114,9 @@ public class AppActivity extends Activity {
         takeOpenRequest(getIntent());
 
         FrameLayout root = new FrameLayout(this);
-        webView = new WebView(this);
+        KeyboardWebView page = new KeyboardWebView(this);
+        if (Build.VERSION.SDK_INT >= 25) page.setImageListener(this::takeKeyboardImage); // GIFs and stickers in chats
+        webView = page;
         root.addView(webView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
         rootView = root;
@@ -479,6 +483,15 @@ public class AppActivity extends Activity {
                     } catch (JSONException ignored) { }
                     sendEvent("proofPhoto", r);
                 }, "proof-photo").start();
+            } else if (requestCode == REQ_CHAT_CAMERA || requestCode == REQ_CHAT_PICK) {
+                if (resultCode != RESULT_OK) return; // cancelled
+                final boolean fromCamera = requestCode == REQ_CHAT_CAMERA;
+                final Uri src = fromCamera ? Uri.fromFile(CaptureProvider.shotFile(this)) : uri;
+                if (src == null) return;
+                new Thread(() -> {
+                    try { storeChatImage(src, fromCamera ? "camera" : "gallery", false); }
+                    finally { if (fromCamera) CaptureProvider.shotFile(this).delete(); }
+                }, "chat-photo").start();
             } else if (requestCode == REQ_ALL_FILES) {
                 sendGpxAccess(); // back from Android's "All files access" page, whatever was chosen there
             } else if (requestCode == REQ_GPX) {
@@ -546,6 +559,77 @@ public class AppActivity extends Activity {
     }
 
     // ----------------------------------------------------------------- proof recordings
+
+    // ----------------------------------------------------------------- chat pictures (2.25.0)
+
+    /** A GIF or sticker from the keyboard: read it while Android lets us, then store it like a picked one. */
+    @android.annotation.TargetApi(25)
+    private void takeKeyboardImage(final android.view.inputmethod.InputContentInfo info, int flags) {
+        final boolean grant = (flags & android.view.inputmethod.InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0;
+        if (grant) {
+            try { info.requestPermission(); }
+            catch (Exception e) { chatImageEvent(null, "The keyboard didn't let the app read that picture.", "keyboard"); return; }
+        }
+        new Thread(() -> {
+            try { storeChatImage(info.getContentUri(), "keyboard", true); }
+            finally { if (grant) { try { info.releasePermission(); } catch (Exception ignored) { } } }
+        }, "keyboard-image").start();
+    }
+
+    /**
+     * Keep a chat picture: a GIF as it is (and a keyboard's PNG/WebP sticker, which needs its see-through parts);
+     * anything else becomes a fresh JPEG like a proof photo. Reports "chatImage". On a background thread.
+     */
+    private void storeChatImage(Uri src, String source, boolean keepStickers) {
+        com.puptracker.app.sync.ProofFiles files = LanSync.proofFiles(this);
+        String id = null, error = null, kind = "photo";
+        try {
+            byte[] head = readStart(src, com.puptracker.app.sync.ProofFiles.MAX_IMAGE_BYTES + 1);
+            String type = com.puptracker.app.sync.ProofFiles.imageType(head);
+            boolean asIs = "image/gif".equals(type) || (keepStickers && ("image/png".equals(type) || "image/webp".equals(type)));
+            if (asIs && head.length <= com.puptracker.app.sync.ProofFiles.MAX_IMAGE_BYTES) {
+                id = com.puptracker.app.sync.ProofFiles.newId("im", random);
+                files.write(id, head);
+                kind = "image/gif".equals(type) ? "gif" : "sticker";
+            } else if ("image/gif".equals(type)) {
+                error = "That GIF is too big to send (over 6 MB).";
+            } else {
+                byte[] jpeg = PhotoCrop.toProofJpeg(getContentResolver(), src);
+                id = com.puptracker.app.sync.ProofFiles.newId("ph", random);
+                files.write(id, jpeg);
+            }
+        } catch (Exception | OutOfMemoryError e) {
+            id = null;
+            error = "That picture couldn't be used. Try another one.";
+        }
+        chatImageEvent(id, error, source, kind);
+    }
+
+    /** Up to max bytes of a picture (max + 1 read means it's too big). */
+    private byte[] readStart(Uri src, int max) throws java.io.IOException {
+        try (InputStream in = getContentResolver().openInputStream(src)) {
+            if (in == null) throw new java.io.IOException("unreadable");
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            byte[] b = new byte[64 << 10];
+            int n;
+            while (buf.size() < max && (n = in.read(b, 0, Math.min(b.length, max - buf.size()))) > 0) buf.write(b, 0, n);
+            return buf.toByteArray();
+        }
+    }
+
+    private void chatImageEvent(String id, String error, String source) { chatImageEvent(id, error, source, "photo"); }
+
+    private void chatImageEvent(String id, String error, String source, String kind) {
+        JSONObject r = new JSONObject();
+        try {
+            r.put("ok", id != null);
+            r.put("kind", kind);
+            if (id != null) r.put("id", id);
+            if (error != null) r.put("error", error);
+            r.put("source", source);
+        } catch (JSONException ignored) { }
+        sendEvent("chatImage", r);
+    }
 
     private void recordingEvent(String state, String error) {
         JSONObject d = new JSONObject();
@@ -893,6 +977,46 @@ public class AppActivity extends Activity {
             });
         }
 
+        /**
+         * A picture for a chat message (2.25.0): "camera" takes one, "gallery" opens the photo picker (no storage
+         * permission). It arrives as "chatImage" { ok, id }. Photos are made into a fresh JPEG, so nothing else in the
+         * file (where it was taken) goes along; a GIF stays as it is.
+         */
+        @JavascriptInterface public void takeChatPhoto(String source) {
+            if (!trusted()) return;
+            final boolean camera = "camera".equals(source);
+            runOnUiThread(() -> {
+                Intent i;
+                int req;
+                if (camera) {
+                    CaptureProvider.shotFile(AppActivity.this).delete();
+                    Uri out = CaptureProvider.shotUri(AppActivity.this);
+                    i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, out)
+                            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    i.setClipData(android.content.ClipData.newRawUri("", out));
+                    req = REQ_CHAT_CAMERA;
+                } else {
+                    i = Build.VERSION.SDK_INT >= 33 ? new Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*")
+                            : new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
+                    req = REQ_CHAT_PICK;
+                }
+                try { startActivityForResult(i, req); }
+                catch (ActivityNotFoundException e) {
+                    if (!camera) {
+                        try { startActivityForResult(new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), REQ_CHAT_PICK); return; }
+                        catch (ActivityNotFoundException ignored) { }
+                    }
+                    chatImageEvent(null, camera ? "No camera app found." : "No photo picker found.", camera ? "camera" : "gallery");
+                }
+            });
+        }
+
+        /** The chat's message box has the focus (or lost it): only then may the keyboard send GIFs and stickers. */
+        @JavascriptInterface public void chatTyping(boolean on) {
+            if (!trusted()) return;
+            runOnUiThread(() -> { if (webView instanceof KeyboardWebView) ((KeyboardWebView) webView).setTakesImages(on); });
+        }
+
         /** Starts recording (asking for the microphone the first time). Progress arrives as "recording" events. */
         @JavascriptInterface public void startRecording() {
             if (!trusted()) return;
@@ -913,7 +1037,7 @@ public class AppActivity extends Activity {
             if (!trusted() || !com.puptracker.app.sync.ProofFiles.validId(id)) return "";
             byte[] b = LanSync.proofFiles(AppActivity.this).read(id);
             if (b == null) return "";
-            return "data:" + com.puptracker.app.sync.ProofFiles.mime(id) + ";base64," + android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP);
+            return "data:" + com.puptracker.app.sync.ProofFiles.mime(id, b) + ";base64," + android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP);
         }
 
         /** Of these ids, the ones this phone doesn't have. */

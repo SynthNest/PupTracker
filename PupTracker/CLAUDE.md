@@ -84,6 +84,9 @@ or get free points (e.g. the sound-test loophole closed in 2.5.11).
     ids, never paths (`readGpxFile`). Keep it read-only and .gpx-only: that's what the person is told.
   - Welcome tour (2.23.1): `TOUR` in app.js, one entry per step (`tab`, `el` = what lights up). A new page or big feature
     gets a step there; keep the privacy texts true.
+  - Chat pictures (2.25.0): `KeyboardWebView` (the page's WebView) takes GIFs/stickers from the keyboard (commitContent,
+    only while `#chat-text` has focus: `chatTyping`); `takeChatPhoto`; files `im-` (GIF/PNG/WebP as they came) besides `ph-`/`au-`;
+    rules `cleanFile`, `chatFileIds`, `settings.noMediaFrom` (a list: settings are copied to every relationship) in core.js.
   - Widgets (2.5.11): `ClickerWidget`, `TasksWidget`, `CheckinWidget`, `WidgetTapReceiver` (not exported),
     `WidgetRunner` (headless WebView when the app is closed), `Widgets`, `WidgetPickActivity`.
   - Updates (2.5.12–13): `Updater`, `UpdateResultReceiver`.
@@ -106,7 +109,7 @@ JS tests (bash; node isn't on bash's PATH, and `--test` needs the file glob):
 ```bash
 /f/Tools/node-v22.12.0-win-x64/node.exe --test tests/*.test.js
 ```
-Expect (2.24.7, relay 2.9.11): Node 187+ pass, JVM 212+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
+Expect (2.25.0, relay 2.9.11): Node 189+ pass, JVM 212+ pass, lint 0 errors (about 24 warnings is normal). Count JVM results from
 `app\build\test-results\testDebugUnitTest\*.xml`, lint from `app\build\reports\lint-results-debug.txt`.
 `RemotePairTest`/`RelayLinkTest`/`UdpLinkTest` timing tests can flake while emulators load the PC; rerun with emulators
 stopped before believing a failure. Never claim a test passed without running it.

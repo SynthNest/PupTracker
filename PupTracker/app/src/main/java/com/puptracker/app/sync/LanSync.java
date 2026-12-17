@@ -3399,7 +3399,7 @@ public final class LanSync {
     private static final int MAX_FILES_OUT = 60;
     private static final long FILE_OUT_MS = 7L * 24 * 3600 * 1000;
     /** A partner can't fill this phone: files beyond this many aren't taken (the app lets go of old ones). */
-    private static final int MAX_PROOF_FILES = 400;
+    private static final int MAX_PROOF_FILES = 1000;
     private final ExecutorService fileWork = Executors.newSingleThreadExecutor();
     private final Object filesOutLock = new Object();
 
