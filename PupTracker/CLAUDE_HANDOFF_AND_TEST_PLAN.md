@@ -3754,3 +3754,24 @@ options in dialogs.
 Done opened, to Rewards and back: routines and Done folded; one opened again by tap, to Check-in and back: folded; the
 Check-in page's sections opened, left: closed; the one-partner group stays open. A's `pup_routine_folds` put back to {}.
 **Not verified:** two or more groups/shelves and "Show all" lists (emulators have one partner), Samsung.
+
+## 114. v2.24.6: a phone never asks itself for its partner's things (2026-12-17)
+**Reported by the owner** (screenshot): a voice hand-in from a partner, opened a minute after it was handed in, said
+"Recording not kept any more" and "<partner>'s phone doesn't have it any more"; that partner's older hand-ins still played.
+
+**Cause:** `LanSync` remembers each partner's last Wi-Fi address (`peerHost`) and tries it first for syncs, proof files
+and location questions. When the network later gives this phone that same address, the request goes to this phone's own
+server, which has the pair key too (`SyncProtocol.open` tries every partner's key), so it answers: no such file
+(`mediaReady` ok + missing, shown since 2.24.3 as "doesn't have it any more"), a "sync" that never left the phone, or its
+own location as the partner's. Reproduced on PupTest33b (2.24.3): file only on A, B's `peerHost` for A set to B's own
+wlan address, `fetchMedia` → `{ok:true, missing:[id]}` at once.
+
+**Change:** `lanAddress(host)` = `parseAllowedHost` but null when the address is one of `localAddresses()`; used for
+syncs, proof files and location (the three `peerHost` reads). An incoming Wi-Fi sync no longer stores the sender's
+address when it is one of ours. Discovery already skipped our own addresses. Only the asking phone needs the update.
+
+**Verified:** Node 187, JVM 210, lint 0 errors / 24 warnings. Emulators (API 33, debug 2.24.6), private test relay on
+48401: the same setup on B with the fix → B skipped its own address and got the file from A through the relay (~50 s,
+`{ok:true, got:[id]}`); the same the other way on A. Test files deleted, `peerHost`s and relay settings put back.
+**Not verified:** Samsung, and that this is what happened on the owner's phone (no logs from it); the reviewer seeing
+"Getting it…" until the partner's phone is reachable is the expected result now.

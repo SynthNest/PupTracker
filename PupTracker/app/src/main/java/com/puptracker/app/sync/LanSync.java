@@ -602,7 +602,7 @@ public final class LanSync {
             if (!isPeer(peer)) return false;
             key = loadKey(peer);
             SharedPreferences p = peerPrefs(peer);
-            addr = parseAllowedHost(p.getString("peerHost", ""));
+            addr = lanAddress(p.getString("peerHost", ""));
             port = p.getInt("peerPort", DEFAULT_PORT);
             remote = remoteOn();
         }
@@ -683,7 +683,7 @@ public final class LanSync {
             if (!isPeer(peer)) return false;
             key = loadKey(peer);
             SharedPreferences p = peerPrefs(peer);
-            addr = parseAllowedHost(p.getString("peerHost", ""));
+            addr = lanAddress(p.getString("peerHost", ""));
             port = p.getInt("peerPort", DEFAULT_PORT);
             remote = remoteOn();
         }
@@ -893,8 +893,8 @@ public final class LanSync {
             synchronized (mergeLock) { reply = listener.mergeFromPartner(p, payloadJson); }
             SharedPreferences.Editor e = peerPrefs(p).edit().putLong("lastSync", System.currentTimeMillis());
             lastActiveAt = System.currentTimeMillis();
-            if (lan && knock == null) {
-                // Learn the partner's current address so syncing from this side also works.
+            if (lan && knock == null && !localAddresses().contains(remoteHost)) {
+                // Learn the partner's current address so syncing from this side also works (never our own).
                 e.putString("peerHost", remoteHost);
                 lastRoutes.put(p, "wifi");
             }
@@ -3140,7 +3140,7 @@ public final class LanSync {
             if (!isPeer(peer)) return false;
             key = loadKey(peer);
             SharedPreferences p = peerPrefs(peer);
-            addr = parseAllowedHost(p.getString("peerHost", ""));
+            addr = lanAddress(p.getString("peerHost", ""));
             port = p.getInt("peerPort", DEFAULT_PORT);
         }
         if (key == null) return false;
@@ -4139,6 +4139,16 @@ public final class LanSync {
     private static void closeQuietly(Socket s) { try { s.close(); } catch (IOException ignored) { } }
 
     /** Only IPv4 literals on the local network: never a hostname, never a public address. */
+    /**
+     * The partner's remembered Wi-Fi address, unless it is now this phone's own (2.24.6): the network may have given
+     * us the address the partner had before, and this phone would then answer its own requests with the partner's key
+     * (a proof file "not on their phone any more", a sync that never left, our own location as theirs).
+     */
+    InetAddress lanAddress(String host) {
+        InetAddress a = parseAllowedHost(host);
+        return a != null && localAddresses().contains(a.getHostAddress()) ? null : a;
+    }
+
     InetAddress parseAllowedHost(String host) {
         if (host == null || !IPV4.matcher(host.trim()).matches()) return null;
         try {

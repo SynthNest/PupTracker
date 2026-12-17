@@ -427,6 +427,11 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zzr. Proof files after a Wi-Fi change (2.24.6, the checking phone needs it)
+- [ ] A partner hands in a voice recording or photo while the two phones are on different Wi-Fi: open it on the checking
+      phone. It plays, or says "Getting it…" / "Couldn't reach…" until their phone is reachable, never "doesn't have it
+      any more" while their phone still has it.
+
 ## 4zzq. Everything folds (2.24.5)
 - [ ] With partners in two groups ("Their tasks"): both groups start folded; unfold one, change tab and back: folded.
 - [ ] Routines, done or not: unfold one, change tab and back: folded. Tap to open still works.
