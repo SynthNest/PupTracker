@@ -99,7 +99,7 @@ server and no third-party service**.
 - **Navigation:** a bar at the bottom with Tasks, Rewards, Check-in, Agreements, and More (Progress, Profile, Settings).
   - **Profile:** your name, picture, avatar, collar or ring, badge, accent theme, and your role.
   - **Settings:** pairing, taking a break, sounds, reminders, Live notifications and your data.
-  - Leaving a page folds up what you unfolded on it (sections, "Not syncing?", the relay set-up, the connection diary), so it's tidy when you come back (2.24.4). A routine you folded stays folded; a pairing under way stays open.
+  - Leaving a page folds up everything you unfolded on it (sections, people's task groups and reward shelves, routines, "Show all" lists, "Not syncing?", the relay set-up, the connection diary), so it's tidy when you come back (2.24.4, 2.24.5). Groups and shelves start folded when there are two or more people; a single person's stays open. A pairing under way stays open.
 - **Avatars:** pick a premade look (owner looks such as 👑 🦁 🐉 🗝️, or pup looks), a style (a collar for pups or a glowing ring for owners by default), a colour and a small badge. You can also **use your own photo**: it is picked with Android's photo picker (no storage permission), cropped to a small square on the phone, and shared only with your paired partner.
 - **Separate points:** every point belongs to one person. In owner/pup mode only the pup earns and spends points.
 - **Tasks:** create, edit and delete tasks with a due date and time, points and a note. Input is validated, and titles and notes are shown as plain text.

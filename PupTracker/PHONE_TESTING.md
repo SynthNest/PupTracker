@@ -427,6 +427,11 @@ The relay must have been started with the 2.6.1 start-relay.ps1 (it makes admin-
       relay" (the relay noticed their connection was gone), never a false "connected" for long. When they open the
       app or change something, it arrives within seconds.
 
+## 4zzq. Everything folds (2.24.5)
+- [ ] With partners in two groups ("Their tasks"): both groups start folded; unfold one, change tab and back: folded.
+- [ ] Routines, done or not: unfold one, change tab and back: folded. Tap to open still works.
+- [ ] Check-in "Show all" (more than 5 partners) and the people "Show all" at the top go back to the short list.
+
 ## 4zzp. Tidy pages, Live notification stays (2.24.4, each phone on its own)
 - [ ] Unfold something (Done, a person's tasks with three partners, Recent check-ins, a reward shelf, Not syncing?, the
       connection diary), go to another tab and back: it's folded again. With one or two partners, their task groups

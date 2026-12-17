@@ -2539,7 +2539,7 @@
       const today = C.todayCounts(state, now, state.deviceId, ["theirs"]);
       const next = rows.find((x) => x.at >= now);
       // Unfolded when you opened it; with one or two people, unless you folded it. What waits shows in the summary.
-      const unfold = !closedGroups.has(id) && (openGroups.has(id) || groups.length <= 2);
+      const unfold = !closedGroups.has(id) && (openGroups.has(id) || groups.length === 1); // 2.24.5: two fold too
       const bits = [`${rows.length} open`];
       if (today.due) bits.push(`${today.done}/${today.due} today`);
       if (check) bits.push(`📸 ${check} to check`);
@@ -2777,7 +2777,7 @@
         const title = `<strong>${name}</strong>`;
         const tp = theirPoints(now);
         const pts = iAmOwner() ? `has <b>${sum.balance} pts</b>` : `you have <b>${sum.balance} pts</b>${tp === null ? "" : `, ${name} has ${tp}`}`;
-        const unfold = !closedShops.has(id) && (openShops.has(id) || shops <= 2);
+        const unfold = !closedShops.has(id) && (openShops.has(id) || shops === 1);
         return `<details class="rel-shop person-group" data-rel="${esc(id)}" data-shop="${esc(id)}" style="${pcStyle(id)}"${unfold ? " open" : ""}>
           <summary>${miniAvatar(id)}<span class="group-name"><span>${title}</span><small>${pts} · ${count} reward${count === 1 ? "" : "s"} · ${esc(roleTag(state))}</small></span></summary>
           <div class="reward-grid">${rewardCards(sum)}</div></details>`;
@@ -2969,15 +2969,16 @@
     if (id === "tracker") renderTracker(); else stopLooking();
   }
   /**
-   * Leaving a page folds up what was opened on it, so it's tidy when you come back (2.24.4): every unfolded section,
-   * "Not syncing?", the relay set-up and the connection diary. Groups that start open (one or two people) open again;
-   * a routine you folded stays folded. A pairing that's under way stays open.
+   * Leaving a page folds up everything that was opened on it, so it's tidy when you come back (2.24.4; 2.24.5 also
+   * groups and shelves of two people, routines with steps still to do, and "Show all" lists): every unfolded section,
+   * "Not syncing?", the relay set-up and the connection diary. A single person's group stays open (it's all there is).
+   * A pairing that's under way stays open.
    */
   function foldAway(viewId) {
     const v = document.getElementById(viewId);
     if (!v) return;
     const pairingBusy = !!(pairing || pairView || syncStatus.remoteInvite || syncStatus.remoteJoin || syncStatus.nearby || joinBusy);
-    let tasks = false, shops = false;
+    let tasks = false, shops = false, connect = false;
     v.querySelectorAll("details[open]").forEach((d) => {
       if (d.dataset.group) { tasks = true; return; } // drawn again below, as they start
       if (d.dataset.shop) { shops = true; return; }
@@ -2986,14 +2987,16 @@
     });
     if (v.querySelector("[data-group]") && (openGroups.size || closedGroups.size)) tasks = true;
     if (v.querySelector("[data-shop]") && (openShops.size || closedShops.size)) shops = true;
-    // Routines opened today after they were all done fold again; ones folded by hand stay folded.
-    if (viewId === "tasks" && Object.keys(routineFolds).some((k) => routineFolds[k] !== "c")) {
-      Object.keys(routineFolds).forEach((k) => { if (routineFolds[k] !== "c") delete routineFolds[k]; });
-      storageSet("pup_routine_folds", JSON.stringify(routineFolds));
-      tasks = true;
-    }
+    // Every routine folds, done or not: it opens again with a tap.
+    const keys = new Set([...v.querySelectorAll("button[data-fold-routine]")].map((b) => b.dataset.foldRoutine));
+    let routines = false;
+    keys.forEach((k) => { if (routineFolds[k] !== "c") { routineFolds[k] = "c"; routines = true; } });
+    if (routines) { storageSet("pup_routine_folds", JSON.stringify(routineFolds)); tasks = true; }
     if (tasks) { openGroups.clear(); closedGroups.clear(); renderTasks(); }
     if (shops) { openShops.clear(); closedShops.clear(); renderRewards(); }
+    if (checkinAll && v.querySelector("#checkin-people")) { checkinAll = false; connect = true; }
+    if (connect) renderConnect();
+    if (peopleAll) { peopleAll = false; renderHeader(); } // the "Show all" of the people at the top
     v.querySelectorAll("[data-peer-help]").forEach((b) => {
       const box = b.closest("[data-rel]") && b.closest("[data-rel]").querySelector(".peer-help");
       if (box) box.hidden = true;

@@ -3734,3 +3734,23 @@ later, notification still listed; Live off: gone, and stays gone. PupTest33 A (A
 and back: folded; connection diary + "Not syncing?" opened, to Tasks and back: both closed; the person group folded by
 hand opened again after leaving (one partner: starts open). No console errors. Live left off on PupTest35.
 **Not verified:** Samsung (One UI 6+), three partners' groups and reward shelves (emulators have one partner each).
+
+## 113. v2.24.5: everything folds when a page is left (2026-12-17)
+**Reported by the owner** (screenshots, three partners): after 2.24.4 the two "Their tasks" groups and
+routines with steps still to do stayed open.
+
+**Cause:** 2.24.4 put things back to how they start, and they start open: person groups and reward shelves with two or
+fewer people, routines not yet all done.
+
+**Change:** groups and shelves start folded from two people on (`groups.length === 1` / `shops === 1` instead of `<= 2`);
+`foldAway` marks every routine on the page left as folded (`routineFolds[key] = "c"`), done or not; "Show all" lists go
+back to short (`checkinAll` on Check-in, `peopleAll` in the people bar at the top). Audit of everything that can unfold:
+all `<details>` (Done, Missed, Recent check-ins, person groups, shelves, letters "What you wrote", partner list pairing
+boxes, GPX list in its dialog), routines, "Not syncing?", relay set-up, connection diary, the More menu (closed by
+`selectTab` already), the two "Show all" lists. Left alone: chat ＋ extras (inside the chat dialog, a form), form
+options in dialogs.
+
+**Verified:** Node 187, JVM 210, lint 0 errors / 24 warnings. PupTest33 A (API 33, debug 2.24.5): two open routines,
+Done opened, to Rewards and back: routines and Done folded; one opened again by tap, to Check-in and back: folded; the
+Check-in page's sections opened, left: closed; the one-partner group stays open. A's `pup_routine_folds` put back to {}.
+**Not verified:** two or more groups/shelves and "Show all" lists (emulators have one partner), Samsung.
